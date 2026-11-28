@@ -124,6 +124,22 @@ internal sealed class SessionInfo
         return null;
     }
 
+    public const string RubberCarriedOver = "carry over";
+
+    public (string State, bool Carried) RubberFor(int number)
+    {
+        int at = -1;
+        for (int i = 0; i < Sessions.Count; i++)
+            if (Sessions[i].Number == number) { at = i; break; }
+        if (at < 0) return ("", false);
+        for (int i = at; i >= 0; i--)
+        {
+            string state = Sessions[i].Rubber;
+            if (state.Length > 0 && !state.Equals(RubberCarriedOver, StringComparison.OrdinalIgnoreCase)) return (state, i != at);
+        }
+        return (Sessions[at].Rubber, false);
+    }
+
     public static SessionKind KindOf(string type)
     {
         string t = type.ToLowerInvariant();

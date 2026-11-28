@@ -27,12 +27,17 @@ internal sealed class HeadToHeadWidget : HudWidget
         TitleRow,
         HudOption.Number("within", "Show a car within", 2, 0.5, 10, 0.1, Units.S, "A car shows once the gap to it is this small, and goes again a little after it grows past it"),
         HudOption.Choice("cars", "Cars", "both", new HudChoice("both", "Ahead and behind"), new HudChoice("ahead", "Only the car ahead"), new HudChoice("behind", "Only the car behind")),
+        HudOption.Choice("sectors", "Sectors", "all", new HudChoice("all", "Every sector line"), new HudChoice("3", "Merge to 3", "Joins iRacing's sector lines into three parts of the lap")),
     };
 
     private readonly DuelSnapshot _ahead = new(), _behind = new();
     private readonly MySectors _mine = new();
     private bool _stickyAhead, _stickyBehind, _showAhead, _showBehind;
     private long _seq = long.MinValue;
+    private IReadOnlyList<double>? _rawStarts;
+    private int _target = -1;
+    private int[] _groups = Array.Empty<int>();
+    private IReadOnlyList<double> _starts = Array.Empty<double>();
     private readonly PointF[] _tri = new PointF[3];
     private readonly List<(string Text, Font Font, Color Color, bool Space)> _runs = new();
     private readonly HudMapSource _maps = new();
@@ -47,7 +52,13 @@ internal sealed class HeadToHeadWidget : HudWidget
     {
         if (DrawWaiting(p, v, "Head to head")) return;
         Refresh(v, p.IsPreview);
-        switch (v.Options.Choice("style"))
+        string style = v.Options.Choice("style");
+        if (style != Ticker && p.Bounds.Height < p.PillHeight + 64 * p.Density)
+        {
+            DrawTicker(p, v);
+            return;
+        }
+        switch (style)
         {
             case Ticker: DrawTicker(p, v); break;
             case Corners: DrawCorners(p, v); break;
@@ -61,6 +72,16 @@ internal sealed class HeadToHeadWidget : HudWidget
     private void Refresh(HudView v, bool preview)
     {
         var f = v.Frame;
+        int target = v.Options.Choice("sectors") == "3" ? 3 : 0;
+        var raw = v.Race.Duels.SectorStarts;
+        if (!ReferenceEquals(raw, _rawStarts) || target != _target)
+        {
+            _rawStarts = raw;
+            _target = target;
+            _groups = DuelSectors.Groups(raw, target);
+            _starts = _groups.Select(i => raw[i]).ToArray();
+            _seq = long.MinValue;
+        }
         if (f.Sequence != _seq)
         {
             _seq = f.Sequence;
@@ -72,6 +93,9 @@ internal sealed class HeadToHeadWidget : HudWidget
             log.Fill(_ahead, me, a, race, now, a >= 0 && f.CarOnPitRoad[a]);
             log.Fill(_behind, me, b, race, now, b >= 0 && f.CarOnPitRoad[b]);
             log.FillMine(_mine, me, now);
+            MergeSectors(_ahead);
+            MergeSectors(_behind);
+            _mine.Count = DuelSectors.Merge(_mine.Sector, _mine.Count, _groups);
             string cars = v.Options.Choice("cars");
             double within = v.Options.Number("within");
             _stickyAhead = Visible(_ahead, cars != "behind", within, _stickyAhead);
@@ -85,6 +109,12 @@ internal sealed class HeadToHeadWidget : HudWidget
             _showAhead = cars != "behind" && _ahead.HasGap;
             _showBehind = cars != "ahead" && _behind.HasGap;
         }
+    }
+
+    private void MergeSectors(DuelSnapshot s)
+    {
+        DuelSectors.Merge(s.LastSector, s.Sectors, _groups);
+        s.Sectors = DuelSectors.Merge(s.Sector, s.Sectors, _groups);
     }
 
     private static bool Visible(DuelSnapshot s, bool allowed, double within, bool was)
@@ -258,8 +288,8 @@ internal sealed class HeadToHeadWidget : HudWidget
         }
         bool ahead = r == DuelRole.Ahead;
         double closing = s.Closing(r);
-        if (closing > Even) Run(PooledText.Number(ahead ? "Closing " : "Catching you ", closing, "0.00", Inv, " a lap"), p.SmallBold, ahead ? p.P.GoodText : p.P.DangerText);
-        else if (closing < -Even) Run(PooledText.Number(ahead ? "Pulling away " : "Dropping back ", -closing, "0.00", Inv, " a lap"), p.SmallBold, ahead ? p.P.DangerText : p.P.GoodText);
+        if (closing > Even) Run(PooledText.Number(ahead ? "Closing " : "Catching you ", closing, "0.00", Inv, PerLap), p.SmallBold, ahead ? p.P.GoodText : p.P.DangerText);
+        else if (closing < -Even) Run(PooledText.Number(ahead ? "Pulling away " : "Dropping back ", -closing, "0.00", Inv, PerLap), p.SmallBold, ahead ? p.P.DangerText : p.P.GoodText);
         else Run("Steady", p.SmallBold, p.P.Muted);
         if (!withRange) return;
         double gap = Math.Abs(s.Gap);
@@ -275,6 +305,8 @@ internal sealed class HeadToHeadWidget : HudWidget
             Run(ahead ? "in range" : "right behind you", p.Small, faint);
         }
     }
+
+    private const string PerLap = " " + Units.S + " a lap";
 
     private void DrawEmpty(HudPainter p, HudView v, string title)
     {
@@ -300,9 +332,9 @@ internal sealed class HeadToHeadWidget : HudWidget
         return p.Measure(text, font) <= room ? text : SectorName(v, a);
     }
 
-    private static string SectorName(HudView v, double pct) => PooledText.Number("S", LapMath.SectorAt(v.Race.Duels.SectorStarts, pct) + 1);
+    private string SectorName(HudView v, double pct) => PooledText.Number("S", LapMath.SectorAt(_starts, pct) + 1);
 
-    private static string NextTurn(HudView v, int to)
+    private string NextTurn(HudView v, int to)
     {
         double b = (to + 1) / (double)DuelLog.Pieces;
         var turns = v.Race.Turns.All;
@@ -346,7 +378,7 @@ internal sealed class HeadToHeadWidget : HudWidget
         var font = p.Body;
         var bold = p.Bold;
         var cellFont = p.SmallBold;
-        int n = Math.Max(1, v.Race.Duels.SectorStarts.Count);
+        int n = Math.Max(1, _starts.Count);
         float gap = 6 * d, lead = 3 * d + 6 * d, cellGap = 3 * d;
         float posW = MathF.Ceiling(p.Measure("00", bold) + 8 * d);
         float numW = MathF.Ceiling(p.Measure("#000", font) + 2 * d);
@@ -358,11 +390,16 @@ internal sealed class HeadToHeadWidget : HudWidget
         float subH = MathF.Ceiling(p.LineHeight(p.Small) + 3 * d);
         float headH = MathF.Ceiling(p.LineHeight(p.Tiny) + 4 * d);
         float fixedW = lead + posW + gap + numW + gap + gap + n * cellW + (n - 1) * cellGap + gap + lastW + gap + gapW;
+        bool none = !_showAhead && !_showBehind;
+        float content = headH + rowH + (_showAhead ? rowH + subH : 0) + (_showBehind ? rowH + subH : 0) + (none ? subH : 0);
+        if (!none && (p.Bounds.Width < fixedW + nameMin + 16 * d || p.HeaderBody().Height < content - 1))
+        {
+            DrawTicker(p, v);
+            return;
+        }
         p.NeedWidth(fixedW + nameMin + 16 * d);
         float full = headH + (rowH + subH) * 2 + rowH;
         p.NeedBelow(p.HeaderBody(), full);
-        bool none = !_showAhead && !_showBehind;
-        float content = headH + rowH + (_showAhead ? rowH + subH : 0) + (_showBehind ? rowH + subH : 0) + (none ? subH : 0);
         var area = p.Header("Head to head", WithinText(v), null, content);
         float nameW = Math.Max(40, area.Width - fixedW);
         float sectorsW = n * cellW + (n - 1) * cellGap;
@@ -439,7 +476,7 @@ internal sealed class HeadToHeadWidget : HudWidget
         float h = MathF.Ceiling(p.LineHeight(p.SmallBold) + 12 * d), between = 4 * d;
         var gapFont = p.Bold;
         float natural = 3 * d + pad + WidestTag(p) + 8 * d + p.Measure("#000", p.SmallBold) + 6 * d + p.Measure("−0.000", gapFont) + 6 * d + ChipWidth(p, "Off track")
-            + sepGap * 2 + p.Measure("S10 −0.00", p.SmallBold) + sepGap * 2 + p.Measure("Dropping back 0.00", p.SmallBold) + pad;
+            + sepGap * 2 + p.Measure("S10 −0.00", p.SmallBold) + sepGap * 2 + p.Measure("Dropping back 0.00" + PerLap, p.SmallBold) + pad;
         p.Need(MathF.Ceiling(natural), h * 2 + between);
         float y = 0;
         bool any = false, register = true;
@@ -533,7 +570,7 @@ internal sealed class HeadToHeadWidget : HudWidget
         float chartH = shown == 2 ? twoChart : oneChart;
         var area = p.Header("Corners", WithinText(v), null, Block(chartH) * shown - 8 * d);
         float y = area.Y;
-        int n = Math.Max(1, v.Race.Duels.SectorStarts.Count);
+        int n = Math.Max(1, _starts.Count);
         Span<float> sizes = stackalloc float[] { headH, chartH, labelsH + 4 * d, boxH + 6 * d, footH * 2 };
         Span<RectangleF> parts = stackalloc RectangleF[5];
         bool register = true;
@@ -583,7 +620,7 @@ internal sealed class HeadToHeadWidget : HudWidget
     {
         float d = p.Density, radius = p.CornerRadius(4);
         p.Fill(r, p.Solid(p.Sunken(0.35), 230), radius);
-        var starts = v.Race.Duels.SectorStarts;
+        var starts = _starts;
         for (int i = 1; i < starts.Count; i++)
         {
             float x = r.X + (float)starts[i] * r.Width;
@@ -615,7 +652,7 @@ internal sealed class HeadToHeadWidget : HudWidget
         float right = float.NegativeInfinity;
         if (turns.Count == 0)
         {
-            var starts = v.Race.Duels.SectorStarts;
+            var starts = _starts;
             for (int i = 0; i < starts.Count; i++)
             {
                 double end = i + 1 < starts.Count ? starts[i + 1] : 1;
@@ -782,7 +819,7 @@ internal sealed class HeadToHeadWidget : HudWidget
                     g.DrawLines(p.FlatPen(color, w), lanes[i]);
                 }
             }
-            var starts = v.Race.Duels.SectorStarts;
+            var starts = _starts;
             for (int i = 0; i < starts.Count; i++)
             {
                 var at = MapPoint(starts[i], out var nrm);
@@ -978,6 +1015,17 @@ internal sealed class HeadToHeadWidget : HudWidget
         }
     }
 
+    internal static double TrendTick(double maxGap)
+    {
+        double want = maxGap * 0.8;
+        foreach (double step in TrendSteps) if (step >= want * 0.6 && step <= want) return step;
+        double best = TrendSteps[0];
+        foreach (double step in TrendSteps) if (step <= want) best = step;
+        return best;
+    }
+
+    private static readonly double[] TrendSteps = { 0.2, 0.5, 1, 2, 5 };
+
     private readonly PointF[][] _history = Enumerable.Range(0, DuelSnapshot.HistoryLaps + 2).Select(n => new PointF[n]).ToArray();
 
     private void DrawTrend(HudPainter p, HudView v)
@@ -1012,7 +1060,9 @@ internal sealed class HeadToHeadWidget : HudWidget
                 maxGap = Math.Max(maxGap, Math.Min(8, Math.Abs(s.HistoryGap[i]) * 1.1));
             }
         }
-        float axis = MathF.Ceiling(p.Measure("YOU", p.Tiny) + 8 * d);
+        double tick = TrendTick(maxGap);
+        string tickText = PooledText.Number("", tick, tick < 1 ? "0.0" : "0", Inv, " " + Units.S);
+        float axis = MathF.Ceiling(Math.Max(p.Measure("YOU", p.Tiny), p.Measure(PooledText.Concat("+", tickText), p.Tiny)) + 8 * d);
         var chart = new RectangleF(area.X + axis, parts[0].Y, area.Width - axis, chartH);
         double l0 = Math.Max(0, Math.Floor(maxX) - 7), l1 = l0 + 8;
         float X(double x) => chart.X + 4 * d + (float)((x - l0) / (l1 - l0)) * (chart.Width - 8 * d);
@@ -1023,8 +1073,12 @@ internal sealed class HeadToHeadWidget : HudWidget
         p.Line(chart.X + 1, mid, chart.Right - 1, mid, p.P.Accent, 1.5f);
         float lh = p.LineHeight(p.Tiny);
         p.Text(p.LabelText("You"), p.Tiny, p.P.AccentText, new RectangleF(area.X, mid - lh / 2, axis - 4 * d, lh), HAlign.Right, VAlign.Center, false);
-        foreach (double g in stackalloc double[] { maxGap * 0.8, -maxGap * 0.8 })
-            p.Text(PooledText.Number(g > 0 ? "+" : "−", Math.Abs(g), "0.0", Inv), p.Tiny, p.P.Faint, new RectangleF(area.X, Y(g) - lh / 2, axis - 4 * d, lh), HAlign.Right, VAlign.Center, false);
+        foreach (double g in stackalloc double[] { tick, -tick })
+        {
+            float gy = Y(g);
+            p.Line(chart.X + 1, gy, chart.Right - 1, gy, HudPalette.Alpha(p.P.LineStrong, 90), 1);
+            p.Text(PooledText.Concat(g > 0 ? "+" : "−", tickText), p.Tiny, p.P.Muted, new RectangleF(area.X, gy - lh / 2, axis - 4 * d, lh), HAlign.Right, VAlign.Center, false);
+        }
         float lastRight = float.NegativeInfinity;
         for (double l = l0; l <= l1; l++)
         {
@@ -1057,9 +1111,11 @@ internal sealed class HeadToHeadWidget : HudWidget
         {
             if (!Shown(role)) continue;
             string label = PooledText.Concat(p.LabelText(RoleWord(role)), " ", Number(f, Of(role).Car));
-            float w = p.Measure(label, p.Label) + 2;
-            float ly = role == DuelRole.Ahead ? chart.Y + 3 * d : chart.Bottom - 3 * d - p.LineHeight(p.Label);
-            p.Text(label, p.Label, RoleColor(p, role), new RectangleF(chart.Right - w - 5 * d, ly, w, p.LineHeight(p.Label)), HAlign.Left, VAlign.Center, false);
+            string now = GapText(role, Of(role).Gap);
+            float w = p.Measure(label, p.Label) + 2, nw = p.Measure(now, p.SmallBold) + 2, lh2 = p.LineHeight(p.SmallBold);
+            float ly = role == DuelRole.Ahead ? chart.Y + 3 * d : chart.Bottom - 3 * d - lh2;
+            p.Text(now, p.SmallBold, RoleColor(p, role), new RectangleF(chart.Right - nw - 5 * d, ly, nw, lh2), HAlign.Left, VAlign.Center, false);
+            p.Text(label, p.Label, RoleColor(p, role), new RectangleF(chart.Right - nw - w - 11 * d, ly, w, lh2), HAlign.Left, VAlign.Center, false);
         }
         float y = parts[1].Y;
         if (lines == 0)

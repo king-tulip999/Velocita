@@ -103,6 +103,12 @@ internal sealed class BurnZonesWidget : HudWidget
 
     private static string FuelText(double litres, HudView v) => RaceFormat.Fuel(litres, v.Units);
 
+    private static string TargetText(HudView v, FuelSaveTarget? t, string fallback) =>
+        t is { Spare: false } s ? PooledText.Concat("Need ", PooledText.Concat(RaceFormat.Signed(-RaceFormat.FuelValue(s.Save, v.Units), "0.00", Inv), PooledText.Concat(" ", PooledText.Concat(RaceFormat.FuelUnit(v.Units), "/lap"))))
+        : t is { Spare: true } ? "On target" : fallback;
+
+    private static Color TargetColor(HudPainter p, FuelSaveTarget? t) => t is null ? p.P.Muted : t.Value.Spare ? p.P.GoodText : p.P.WarnText;
+
     private void DrawMap(HudPainter p, HudView v)
     {
         float d = p.Density;
@@ -262,9 +268,7 @@ internal sealed class BurnZonesWidget : HudWidget
         p.NeedBelow(p.HeaderBody(), body);
         var t = Target(v);
         bool learned = v.Race.Burn.CleanLaps > 0;
-        string? right = t is { Spare: false } s ? PooledText.Concat("Need ", PooledText.Concat(RaceFormat.Signed(-RaceFormat.FuelValue(s.Save, v.Units), "0.00", Inv), PooledText.Concat(" ", PooledText.Concat(RaceFormat.FuelUnit(v.Units), "/lap"))))
-            : t is { Spare: true } ? "On target" : LapsText(v);
-        var area = p.Header("Fuel by stretch", right, t is null ? p.P.Muted : t.Value.Spare ? p.P.GoodText : p.P.WarnText, body);
+        var area = p.Header("Fuel by stretch", TargetText(v, t, LapsText(v)), TargetColor(p, t), body);
         float y = area.Y + 4 * d;
         if (!learned)
         {
@@ -348,61 +352,86 @@ internal sealed class BurnZonesWidget : HudWidget
         int gears = Math.Clamp(Math.Max(burn.TopGear, v.Frame.Session.ForwardGears ?? 0), 1, BurnZones.MaxGears);
         float headH = p.LineHeight(p.Label) + 6 * d, rowH = p.LineHeight(p.Bold) + 7 * d;
         float body = headH + rowH * gears + 2 * d;
+        float footH = p.LineHeight(p.Bold) + p.LineHeight(p.Small) + 10 * d;
         p.NeedWidth(250 * d);
         p.NeedBelow(p.HeaderBody(), body);
-        var area = p.Header("Gear economy", "This session", p.P.Muted, body);
+        bool tip = burn.GearTimeTotal > 0 && p.HeaderBody().Height >= body + footH + 8 * d;
+        if (tip) body += footH + 8 * d;
+        var t = burn.GearTimeTotal > 0 ? Target(v) : null;
+        var area = p.Header("Gear economy", TargetText(v, t, "This session"), TargetColor(p, t), body);
         if (burn.GearTimeTotal <= 0)
         {
             p.Text("Shows once you're driving", p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center);
             return;
         }
-        float gearW = 40 * d, timeW = 46 * d, shareW = 50 * d, shiftW = 66 * d, gap = 8 * d;
+        float gearW = 40 * d, timeW = 46 * d, shareW = 46 * d, shiftW = 62 * d, gap = 8 * d;
         float barX = area.X + gearW + timeW + gap, barRight = area.Right - shareW - shiftW - gap;
-        bool shift = barRight - barX >= 60 * d;
+        bool shift = barRight - barX >= 70 * d;
         if (!shift) barRight = area.Right - shareW - gap;
         Span<RectangleF> boxes = stackalloc RectangleF[2];
         p.Arrange(v, "burn.gears", area, false, 2 * d, GearParts, stackalloc float[] { headH, 0 }, boxes);
         float y = boxes[0].Y;
         var head = new RectangleF(area.X, y, area.Width, headH);
-        p.Text(p.LabelText(GearHeads[0]), p.Label, p.LabelColor, new RectangleF(area.X + 4 * d, y, gearW, headH), HAlign.Left, VAlign.Center, false);
+        string rateHead = PooledText.Concat(RaceFormat.FuelUnit(v.Units), " / min");
+        p.Text(p.LabelText(GearHeads[0]), p.Label, p.LabelColor, new RectangleF(area.X + 8 * d, y, gearW, headH), HAlign.Left, VAlign.Center, false);
         p.Text(p.LabelText(GearHeads[1]), p.Label, p.LabelColor, new RectangleF(area.X + gearW, y, timeW, headH), HAlign.Right, VAlign.Center, false);
-        p.Text(p.LabelText(GearHeads[2]), p.Label, p.LabelColor, new RectangleF(barX, y, barRight - barX - 4 * d, headH), HAlign.Left, VAlign.Center);
+        p.Text(p.LabelText(rateHead), p.Label, p.LabelColor, new RectangleF(barX, y, barRight - barX, headH), HAlign.Right, VAlign.Center);
         float shareX = barRight + gap;
         p.Text(p.LabelText(GearHeads[3]), p.Label, p.LabelColor, new RectangleF(shareX, y, shareW, headH), HAlign.Right, VAlign.Center, false);
         if (shift) p.Text(p.LabelText(GearHeads[4]), p.Label, p.LabelColor, new RectangleF(shareX + shareW, y, shiftW, headH), HAlign.Right, VAlign.Center, false);
         p.Line(head.X, MathF.Round(head.Bottom) - 0.5f, head.Right, MathF.Round(head.Bottom) - 0.5f, p.P.Line, 1);
         y = boxes[1].Y;
 
-        int fit = Math.Clamp((int)((area.Height - headH - 2 * d + 1) / rowH), 0, gears);
+        int fit = Math.Clamp((int)((area.Height - (tip ? footH + 8 * d : 0) - headH - 2 * d + 1) / rowH), 0, gears);
         int shown = Rows(burn, gears, fit);
         double most = 0;
         for (int g = 1; g <= gears; g++)
             if (burn.GearTime(g) > 0) most = Math.Max(most, burn.GearFuel(g) / burn.GearTime(g));
+        double average = burn.GearFuelTotal / burn.GearTimeTotal;
+        float rw = p.Measure("0.00", p.SmallBold) + 4 * d;
         for (int k = 0; k < shown; k++)
         {
             int g = _gearRows[k];
             var row = new RectangleF(area.X, y, area.Width, rowH);
             bool now = burn.Gear == g;
-            if (now) p.Fill(row, p.Solid(HudPalette.Alpha(p.P.Player, 90)), p.CornerRadius(3));
             double time = burn.GearTime(g), fuel = burn.GearFuel(g);
-            p.Text(RaceFormat.Gear(g), p.Bold, now ? p.P.PlayerText : p.P.Heading, new RectangleF(row.X + 8 * d, row.Y, gearW - 8 * d, rowH), HAlign.Left, VAlign.Center, false);
-            p.Text(time > 0 ? PooledText.Number("", time / burn.GearTimeTotal * 100, "0", Inv, "%") : RaceFormat.Missing, p.Body, now ? p.P.Text : p.P.Muted, new RectangleF(row.X + gearW, row.Y, timeW, rowH), HAlign.Right, VAlign.Center, false);
-            double rate = time > 0 ? fuel / time * 60 : 0;
-            string rateText = time > 0 ? PooledText.Number("", RaceFormat.FuelValue(rate, v.Units), "0.00", Inv) : RaceFormat.Missing;
-            float rw = p.Measure("0.00", p.SmallBold) + 4 * d;
-            var track = RectangleF.FromLTRB(barX, row.Y + rowH / 2 - 3 * d, barRight - rw - 4 * d, row.Y + rowH / 2 + 3 * d);
-            if (track.Width > 8 * d) p.Bar(track, most > 0 ? rate / most : 0, now ? p.P.Accent : Ramp(p, most > 0 ? rate / most : 0), HudPalette.Alpha(p.P.LineStrong, 70));
-            p.Text(rateText, p.SmallBold, now ? p.P.Text : p.P.Muted, new RectangleF(barRight - rw, row.Y, rw, rowH), HAlign.Right, VAlign.Center, false);
-            string share = burn.GearFuelTotal > 0 && time > 0 ? PooledText.Number("", fuel / burn.GearFuelTotal * 100, "0", Inv, "%") : RaceFormat.Missing;
-            p.Text(share, p.Bold, now ? p.P.PlayerText : p.P.Heading, new RectangleF(shareX, row.Y, shareW, rowH), HAlign.Right, VAlign.Center, false);
+            double timeShare = time / burn.GearTimeTotal;
+            bool used = timeShare >= 0.005;
+            if (now)
+            {
+                p.Fill(row, p.Solid(HudPalette.Mix(p.Raised(0.04), p.P.Player, 0.3)), p.CornerRadius(3));
+                p.Fill(new RectangleF(row.X, row.Y, 3 * d, row.Height), p.P.Player);
+            }
+            var dim = used ? p.P.Muted : p.P.Faint;
+            p.Text(RaceFormat.Gear(g), p.Bold, now ? p.P.PlayerText : used ? p.P.Heading : p.P.Faint, new RectangleF(row.X + 8 * d, row.Y, gearW - 8 * d, rowH), HAlign.Left, VAlign.Center, false);
+            p.Text(time > 0 ? Percent(timeShare) : RaceFormat.Missing, p.Body, now ? p.P.Text : dim, new RectangleF(row.X + gearW, row.Y, timeW, rowH), HAlign.Right, VAlign.Center, false);
+            double rate = time > 0 ? fuel / time : 0;
+            string rateText = used ? PooledText.Number("", RaceFormat.FuelValue(rate * 60, v.Units), "0.00", Inv) : RaceFormat.Missing;
+            var track = RectangleF.FromLTRB(barX, row.Y + rowH / 2 - 3.5f * d, barRight - rw - 6 * d, row.Y + rowH / 2 + 3.5f * d);
+            if (track.Width > 8 * d)
+            {
+                var tone = rate > average * 1.1 ? p.P.Danger : rate < average * 0.9 ? p.P.Good : p.P.Warn;
+                p.Bar(track, used && most > 0 ? rate / most : 0, tone, HudPalette.Alpha(p.P.LineStrong, 70));
+                if (most > 0 && average > 0)
+                {
+                    float ax = p.Snap(track.X + (float)Math.Clamp(average / most, 0, 1) * track.Width);
+                    p.Line(ax, track.Y - 2 * d, ax, track.Bottom + 2 * d, HudPalette.Alpha(p.P.Heading, 200), 1.5f);
+                }
+            }
+            p.Text(rateText, p.SmallBold, now ? p.P.Heading : used ? p.P.Text : p.P.Faint, new RectangleF(barRight - rw, row.Y, rw, rowH), HAlign.Right, VAlign.Center, false);
+            string share = burn.GearFuelTotal > 0 && used ? Percent(fuel / burn.GearFuelTotal) : RaceFormat.Missing;
+            p.Text(share, p.Bold, now ? p.P.PlayerText : used ? p.P.Heading : p.P.Faint, new RectangleF(shareX, row.Y, shareW, rowH), HAlign.Right, VAlign.Center, false);
             if (shift)
             {
                 string rpm = burn.UpshiftRpm(g) is { } r ? PooledText.Number("", r, "#,0", Inv) : RaceFormat.Missing;
-                p.Text(rpm, p.Body, now ? p.P.Text : p.P.Muted, new RectangleF(shareX + shareW, row.Y, shiftW, rowH), HAlign.Right, VAlign.Center, false);
+                p.Text(rpm, p.Body, now ? p.P.Text : dim, new RectangleF(shareX + shareW, row.Y, shiftW, rowH), HAlign.Right, VAlign.Center, false);
             }
             y += rowH;
         }
+        if (tip) Tip(p, v, t, new RectangleF(area.X, area.Bottom - footH, area.Width, footH));
     }
+
+    private static string Percent(double share) => share > 0 && share < 0.005 ? "<1%" : PooledText.Number("", share * 100, "0", Inv, "%");
 
     private int Rows(BurnZones burn, int gears, int fit)
     {

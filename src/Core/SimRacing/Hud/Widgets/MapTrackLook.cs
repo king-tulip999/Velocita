@@ -17,6 +17,8 @@ internal static class MapTrackLook
 
     public static bool Picking(HudOptions o) => o.Choice("trackLook") == Custom;
 
+    public static Color Pit(HudPainter p) => p.P.MapPit ?? HudPalette.Mix(p.P.Surface, p.P.Text, 0.45);
+
     public static (Color Track, Color Edge) Colors(HudPainter p, HudOptions o)
     {
         var track = p.P.MapTrack ?? HudPalette.Mix(p.P.Surface, p.P.Text, 0.3);

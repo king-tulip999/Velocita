@@ -63,6 +63,9 @@ internal static class VrEditorPainter
                     p.Fill(new RectangleF(e.Box.X, mid - 3, x - e.Box.X, 6), p.P.Accent, 3);
                     p.Dot(x, mid, hover ? 9 : 7, p.P.Accent);
                     break;
+                case VrEditorPart.ShowAll:
+                    Toggle(p, e.Box, "Show every widget, even hidden ones", editor.ShowAll, hover);
+                    break;
                 case VrEditorPart.Curve when editor.Picked is { } c:
                     Toggle(p, e.Box, "Curve around your head", c.VrCurve, hover);
                     break;

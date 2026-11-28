@@ -7,7 +7,7 @@ internal sealed class IncidentsWidget : HudWidget
 {
     public const string Budget = "budget", Chips = "chips", Line = "line", Timeline = "timeline";
     private const double RowEntrance = 0.35, Flash = 1.4, CellEntrance = 0.4, PinEntrance = 0.45, RingEase = 0.6;
-    private const int BudgetRows = 3;
+    private const int BudgetRows = 3, MaxBudgetRows = 12;
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
@@ -52,18 +52,28 @@ internal sealed class IncidentsWidget : HudWidget
 
     private static int? Limit(HudView v) => v.Frame.Session.IncidentLimit is > 0 and var l ? l : null;
 
+    internal static int Margin(HudView v) => v.Race.Alerts.Threshold("incidents.limit") is >= 1 and var t ? (int)Math.Round(t) : IncidentBudget.DefaultMargin;
+
+    private static bool RulesKnown(HudView v) => v.Frame.Session.Sessions.Count > 0;
+
+    internal static BudgetState StateOf(HudView v) => IncidentBudget.State(Total(v), Limit(v), Margin(v));
+
     private static (Color Fill, Color Text) Kind(HudPainter p, int points) =>
         points >= 4 ? (p.P.Danger, p.P.DangerText) : points >= 2 ? (p.P.Warn, p.P.WarnText) : (p.P.Good, p.P.GoodText);
 
-    private static Color TotalColor(HudPainter p, HudView v) => IncidentBudget.State(Total(v), Limit(v)) switch
+    internal static Color StateText(HudPainter p, BudgetState state, Color clear) => state switch
     {
         BudgetState.Over => p.P.DangerText,
         BudgetState.Warn => p.P.WarnText,
-        _ => p.P.GoodText,
+        _ => clear,
     };
 
+    private static Color TotalColor(HudPainter p, HudView v) => StateText(p, StateOf(v), p.P.Heading);
+
     private static string TotalText(HudView v) =>
-        v.Frame.Incidents is not { } inc ? RaceFormat.Missing : Limit(v) is { } lim ? PooledText.Number("", inc, "/", lim, "x") : PooledText.Number("", inc, "x");
+        v.Frame.Incidents is not { } inc ? RaceFormat.Missing : Limit(v) is { } lim ? PooledText.Number("", inc, "x / ", lim, "x") : PooledText.Number("", inc, "x");
+
+    private static string NoLimitText(HudView v) => RulesKnown(v) ? "No limit" : "Limit unknown";
 
     private static double Age(HudView v, IncidentRecord e) => v.Frame.SessionTime is { } now ? Math.Max(0, now - e.SessionTime) : double.PositiveInfinity;
 
@@ -114,26 +124,21 @@ internal sealed class IncidentsWidget : HudWidget
         p.Arrange(v, "incidents.budget", area, false, 0, BudgetParts, stackalloc float[] { 4 * d + bigH + 10 * d, cellH + 12 * d, 0 }, boxes);
         float top = boxes[0].Y + 4 * d;
 
-        var state = IncidentBudget.State(total, limit);
+        var state = IncidentBudget.State(total, limit, Margin(v));
         string big = v.Frame.Incidents is { } inc ? PooledText.Number("", inc, "x") : RaceFormat.Missing;
         float bigW = p.DisplaySize(big, bigPx).Width;
-        var bigColor = state switch { BudgetState.Over => p.P.DangerText, BudgetState.Warn => p.P.WarnText, _ => p.P.Heading };
-        p.Display(big, bigPx, bigColor, new RectangleF(area.X, top, bigW + 2, bigH), HAlign.Left, VAlign.Top);
+        p.Display(big, bigPx, StateText(p, state, p.P.Heading), new RectangleF(area.X, top, bigW + 2, bigH), HAlign.Left, VAlign.Top);
         var ofFont = p.Font(16f, true);
-        var sideFont = p.Font(13f, true);
         float baseY = top + bigH;
         float x = area.X + bigW + 10 * d;
         if (limit is { } lim)
         {
             string of = PooledText.Number("of ", lim, "x");
             float ow = p.Measure(of, ofFont);
-            float ofCap = ofFont.Size * 0.72f;
-            p.Text(of, ofFont, p.P.Muted, new RectangleF(x, baseY - ofCap / 2 - p.LineHeight(ofFont) / 2, ow + 2, p.LineHeight(ofFont)), HAlign.Left, VAlign.Center, false);
+            Baseline(p, of, ofFont, p.P.Muted, x, baseY, ow + 2, HAlign.Left);
             x += ow + 10 * d;
         }
-        string side = IncidentBudget.SideText(total, limit);
-        float sideCap = sideFont.Size * 0.72f;
-        p.Text(side, sideFont, state == BudgetState.Over ? p.P.DangerText : p.P.Muted, new RectangleF(x, baseY - sideCap / 2 - p.LineHeight(sideFont) / 2, Math.Max(0, area.Right - x), p.LineHeight(sideFont)), HAlign.Right, VAlign.Center);
+        Allowance(p, v, total, limit, state, RectangleF.FromLTRB(x, top, area.Right, baseY));
 
         DrawCells(p, v, list, total, limit, new RectangleF(area.X, boxes[1].Y, area.Width, cellH));
 
@@ -141,35 +146,70 @@ internal sealed class IncidentsWidget : HudWidget
         float y = rows.Y;
         var font = p.Font(13f, true);
         if (list.Count == 0) { Empty(p, new RectangleF(area.X, y, area.Width, Math.Max(rowH, rows.Bottom - y))); return; }
-        float gap = 8 * d, timeW = 52 * d, lapW = 34 * d;
+        float gap = 10 * d, pillW = p.Measure("4x", font) + 12 * d, pillH = Math.Min(rowH - 8 * d, p.LineHeight(font) + 2 * d);
         var clip = p.G.Save();
         p.G.SetClip(new RectangleF(area.X, y, area.Width, Math.Max(0, rows.Bottom - y)));
-        for (int n = 0, i = list.Count - 1; i >= 0 && n < BudgetRows; i--, n++)
+        for (int n = 0, i = list.Count - 1; i >= 0 && n < MaxBudgetRows; i--, n++)
         {
             if (y + rowH > rows.Bottom + 1) break;
             var e = list[i];
             var r = new RectangleF(area.X, y + Slide(p, v, e), area.Width, rowH);
             p.Line(area.X, MathF.Round(y) + 0.5f, area.Right, MathF.Round(y) + 0.5f, p.P.Line, 1);
             Flashed(p, v, e, r);
-            string pts = PooledText.Number("", e.Points, "x");
-            float pw = p.Measure(pts, font);
-            p.Text(RaceFormat.Clock(e.SessionTime), font, p.P.Muted, new RectangleF(r.X, r.Y, timeW, rowH), HAlign.Left, VAlign.Center, false);
-            p.Text(LapText(e), font, p.P.Text, new RectangleF(r.X + timeW + gap, r.Y, lapW, rowH), HAlign.Left, VAlign.Center, false);
-            float nx = r.X + timeW + gap + lapW + gap;
-            p.Text(Name(e.Points), font, p.P.Text, new RectangleF(nx, r.Y, Math.Max(0, r.Right - pw - gap - nx), rowH), HAlign.Left, VAlign.Center);
-            p.Text(pts, font, Kind(p, e.Points).Text, new RectangleF(r.Right - pw - 1, r.Y, pw + 1, rowH), HAlign.Right, VAlign.Center, false);
+            Severity(p, e.Points, new RectangleF(r.X, r.Y + (rowH - pillH) / 2, pillW, pillH), font);
+            string where = Where(e);
+            float ww = p.Measure(where, font) + 1;
+            p.Text(where, font, p.P.Muted, new RectangleF(r.Right - ww, r.Y, ww, rowH), HAlign.Right, VAlign.Center, false);
+            float nx = r.X + pillW + gap;
+            p.Text(Name(e.Points), font, n == 0 ? p.P.Heading : p.P.Text, new RectangleF(nx, r.Y, Math.Max(0, r.Right - ww - gap - nx), rowH), HAlign.Left, VAlign.Center);
             y += rowH;
         }
         p.G.Restore(clip);
+    }
+
+    private static void Baseline(HudPainter p, string text, Font font, Color color, float x, float baseY, float width, HAlign align)
+    {
+        float cap = font.Size * 0.72f;
+        p.Text(text, font, color, new RectangleF(x, baseY - cap / 2 - p.LineHeight(font) / 2, width, p.LineHeight(font)), align, VAlign.Center, false);
+    }
+
+    private static void Severity(HudPainter p, int points, RectangleF r, Font font)
+    {
+        p.Fill(r, Kind(p, points).Fill, p.CornerRadius(4));
+        p.Text(PooledText.Number("", points, "x"), font, p.P.Bg, r, HAlign.Center, VAlign.Center, false);
+    }
+
+    private static void Allowance(HudPainter p, HudView v, int total, int? limit, BudgetState state, RectangleF r)
+    {
+        float d = p.Density;
+        if (limit is not { } l)
+        {
+            var nf = p.Font(13f, true);
+            Baseline(p, NoLimitText(v), nf, p.P.Muted, r.X, r.Bottom, r.Width, HAlign.Right);
+            return;
+        }
+        int left = l - total;
+        const float ValuePx = 24f;
+        string value = left >= 0 ? PooledText.Number("", left, "x") : PooledText.Number("+", -left, "x");
+        string label = left > 0 ? "To limit" : left == 0 ? "At limit" : "Over limit";
+        var size = p.DisplaySize(value, ValuePx);
+        float lh = p.LineHeight(p.Label);
+        float valueTop = r.Bottom - size.Height;
+        string caps = p.LabelText(label);
+        float lw = p.Measure(caps, p.Label) + 2;
+        if (Math.Max(lw, size.Width) > r.Width) return;
+        p.Display(value, ValuePx, StateText(p, state, p.P.Heading), new RectangleF(r.Right - size.Width - 1, valueTop, size.Width + 1, size.Height), HAlign.Right, VAlign.Top);
+        p.Text(caps, p.Label, state == BudgetState.Clear ? p.LabelColor : StateText(p, state, p.LabelColor), new RectangleF(r.Right - lw, valueTop - 5 * d - lh, lw, lh), HAlign.Right, VAlign.Center, false);
     }
 
     private void DrawCells(HudPainter p, HudView v, IReadOnlyList<IncidentRecord> list, int total, int? limit, RectangleF bar)
     {
         float d = p.Density, gap = 3 * d, radius = p.Look.Corner > 0 ? 2 * d : 0;
         var w = IncidentBudget.Window(total, limit);
+        int? warnFrom = w.Limit is { } wl ? IncidentBudget.WarnFrom(wl, Margin(v)) : null;
         float cw = Math.Max(1, (bar.Width - gap * (w.Size - 1)) / w.Size), step = cw + gap;
         var empty = HudPalette.Alpha(p.P.Text, 15);
-        var warnEdge = HudPalette.Alpha(p.P.Warn, 89);
+        var warnEdge = HudPalette.Alpha(p.P.Warn, 150);
         var older = HudPalette.Alpha(p.P.Muted, 150);
         int listed = 0;
         foreach (var e in list) listed += e.Points;
@@ -194,6 +234,7 @@ internal sealed class IncidentsWidget : HudWidget
             float x = X(point);
             var cell = new RectangleF(x, bar.Y, cw, bar.Height);
             Color c;
+            if (point >= total && w.Limit is null) break;
             if (point >= total) c = empty;
             else if (point < unknown) c = older;
             else
@@ -206,8 +247,8 @@ internal sealed class IncidentsWidget : HudWidget
             int fromLeft = point - w.First;
             if (w.First > 0 && fromLeft < 2) c = HudPalette.Alpha(c, (int)(c.A * (fromLeft <= 0 ? 0.35f : 0.7f)));
             p.Fill(cell, c, radius);
-            if (w.WarnFrom is { } wf && w.Limit is { } lim && point >= wf && point < lim)
-                p.Fill(new RectangleF(x, bar.Bottom - 2 * d, cw, 2 * d), warnEdge);
+            if (warnFrom is { } wf && w.Limit is { } lim && point >= wf && point < lim)
+                p.Fill(new RectangleF(x, bar.Bottom - 2 * d, cw, 2 * d), point == lim - 1 ? p.P.Danger : warnEdge);
         }
         if (w.Limit is { } l && total > l)
         {
@@ -275,7 +316,7 @@ internal sealed class IncidentsWidget : HudWidget
         var list = v.Race.Incidents;
         int total = Total(v);
         int? limit = Limit(v);
-        var state = IncidentBudget.State(total, limit);
+        var state = IncidentBudget.State(total, limit, Margin(v));
         float cy = area.Y + area.Height / 2;
         const float numFont = 20f;
         var unitFont = p.Font(13f, true);
@@ -286,7 +327,7 @@ internal sealed class IncidentsWidget : HudWidget
         float ringX = boxes[0].X;
         var ringBox = new RectangleF(ringX + 2 * d + 2.5f * d, cy - ring / 2 + 2.5f * d, ring - 5 * d, ring - 5 * d);
         p.G.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.Text, 20), 5 * d), ringBox);
-        double target = limit is { } lim ? Math.Min(1, total / (double)lim) : total > 0 ? 1 : 0;
+        double target = limit is { } lim ? Math.Min(1, total / (double)lim) : 0;
         if (double.IsNegativeInfinity(_ringAt))
         {
             _ringFrom = _ringTo = target;
@@ -301,7 +342,7 @@ internal sealed class IncidentsWidget : HudWidget
         double shown = p.ReducedMotion ? target : RingShown(v.Now);
         var ringColor = state switch { BudgetState.Over => p.P.Danger, BudgetState.Warn => p.P.Warn, _ => p.P.Good };
         if (shown > 0.002) p.G.DrawArc(p.Pen(ringColor, 5 * d), ringBox, -90, (float)(360 * shown));
-        p.Display(v.Frame.Incidents is { } inc ? PooledText.Number("", inc) : RaceFormat.Missing, 17f, p.P.Heading, new RectangleF(ringX + 2 * d, cy - ring / 2, ring, ring), HAlign.Center, VAlign.Center);
+        p.Display(v.Frame.Incidents is { } inc ? PooledText.Number("", inc, "x") : RaceFormat.Missing, 17f, StateText(p, state, p.P.Heading), new RectangleF(ringX + 2 * d, cy - ring / 2, ring, ring), HAlign.Center, VAlign.Center);
 
         float countsX = boxes[2].X + 14 * d;
         float numH = p.DisplaySize("0", numFont).Height, unitH = p.LineHeight(unitFont), stack = numH + 3 * d + unitH;
@@ -327,8 +368,8 @@ internal sealed class IncidentsWidget : HudWidget
         IncidentRecord? last = list.Count > 0 ? list[^1] : null;
         float slide = last is { } le ? Slide(p, v, le) : 0;
         ty += slide;
-        string head = PooledText.Concat("LAST · ", IncidentBudget.SideText(total, limit, true));
-        p.Text(head, kFont, state == BudgetState.Over ? p.P.DangerText : p.TitleColor, new RectangleF(tx, ty, tw, p.LineHeight(kFont)), HAlign.Left, VAlign.Top);
+        string head = PooledText.Concat("LAST · ", limit is null ? p.LabelText(NoLimitText(v)) : IncidentBudget.SideText(total, limit, true));
+        p.Text(head, kFont, StateText(p, state, p.TitleColor), new RectangleF(tx, ty, tw, p.LineHeight(kFont)), HAlign.Left, VAlign.Top);
         ty += p.LineHeight(kFont) + 2 * d;
         if (last is { } e2)
         {
@@ -436,8 +477,15 @@ internal static class IncidentBudget
     public const int MaxCells = 40, OpenCells = 20;
     private static readonly int[] NiceSteps = { 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000 };
 
+    public const int DefaultMargin = 4;
+
     public static BudgetState State(int total, int? limit) =>
         limit is not { } l ? BudgetState.Clear : total > l ? BudgetState.Over : total >= l * 0.75 ? BudgetState.Warn : BudgetState.Clear;
+
+    public static BudgetState State(int total, int? limit, int margin) =>
+        limit is not { } l ? BudgetState.Clear : total >= l ? BudgetState.Over : total >= WarnFrom(l, margin) ? BudgetState.Warn : BudgetState.Clear;
+
+    public static int WarnFrom(int limit, int margin) => Math.Max(1, limit - Math.Max(1, margin));
 
     public static BudgetWindow Window(int total, int? limit)
     {

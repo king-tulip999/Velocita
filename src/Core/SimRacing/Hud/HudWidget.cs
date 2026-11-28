@@ -238,6 +238,7 @@ internal abstract class HudWidget : IDisposable
     public void Paint(HudPainter p, HudView v)
     {
         p.TitleRowShown = v.Def.Option(TitleRow.Key) is null || v.Options.Bool(TitleRow.Key);
+        p.UseWidget(v.Config);
         Draw(p, v);
     }
 

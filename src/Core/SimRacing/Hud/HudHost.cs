@@ -66,6 +66,7 @@ internal sealed class HudHost : IDisposable
         public long CountSince = Stopwatch.GetTimestamp();
         public double PerSecond;
         public bool Empty;
+        public long LastContent;
         public float BandPx;
         public bool BandTop;
         public bool DragBandTop;
@@ -494,13 +495,16 @@ internal sealed class HudHost : IDisposable
         SyncNight(HudNight.IsNight(Settings, frame));
         _tickPalette = CurrentPalette();
         ResolveLayout(force: false);
-        bool show = !_app.Demo && (_editing || _preview || (Settings.Enabled || HeadsetOnly) && !_hidden && ShowWhen(frame));
+        bool normal = (Settings.Enabled || HeadsetOnly) && !_hidden && ShowWhen(frame);
+        bool vrAll = _editor is { ShowAll: true };
+        bool show = !_app.Demo && (_editing || _preview || normal || vrAll);
         int fastest = 0;
         bool anyShown = false;
         long now = Stopwatch.GetTimestamp();
         foreach (var s in _slots.Values)
         {
-            bool visible = show && s.Config.Enabled && (_editing || !HiddenByKeybind(s.Config)) && (_editing || frame.Status != SimStatus.Connected
+            bool forced = _editing || vrAll && s.Config.Vr != HudVrPlacement.Off;
+            bool visible = show && (forced || _preview || normal) && s.Config.Enabled && (forced || !HiddenByKeybind(s.Config)) && (forced || frame.Status != SimStatus.Connected
                 || s.Config.ShowsIn(frame.SessionKind.ToString()) && !(s.Config.HideInReplay && frame.IsReplayPlaying) && !(s.Config.OnlyOnTrack && !frame.Driving))
                 && (!AppIdentity.SimHub || _vr.Wants(s.Config));
             if (!visible)
@@ -513,12 +517,15 @@ internal sealed class HudHost : IDisposable
             if (s.Widget.Animating) hz = Math.Max(hz, s.Def.MovingHz);
             fastest = Math.Max(fastest, hz);
             bool due = Stopwatch.GetElapsedTime(s.LastDraw, now).TotalMilliseconds >= 1000.0 / hz - 4;
-            if (!_editing && frame.Status == SimStatus.Connected && s.Def.Hides(s.Config))
+            if (!forced && frame.Status == SimStatus.Connected && s.Def.Hides(s.Config))
             {
                 if (s.Dirty || due && s.LastSeq != frame.Sequence)
                 {
-                    try { s.Empty = !s.Widget.HasContent(new HudView { Frame = frame, Race = Race, Settings = Settings, Config = s.Config, Options = s.Options, Def = s.Def }); }
-                    catch (Exception ex) { LogOnce(s.Def.Kind, ex); s.Empty = true; }
+                    bool has;
+                    try { has = s.Widget.HasContent(new HudView { Frame = frame, Race = Race, Settings = Settings, Config = s.Config, Options = s.Options, Def = s.Def }); }
+                    catch (Exception ex) { LogOnce(s.Def.Kind, ex); has = false; }
+                    if (has) s.LastContent = now;
+                    s.Empty = !ShowHold.Shows(has, s.Empty, Stopwatch.GetElapsedTime(s.LastContent, now).TotalSeconds);
                     if (s.Empty) { s.Dirty = false; s.LastSeq = frame.Sequence; s.LastDraw = Stopwatch.GetTimestamp(); }
                 }
                 if (s.Empty)
@@ -1073,11 +1080,16 @@ internal sealed class HudHost : IDisposable
         p.Fill(tag, p.P.Accent, 4);
         p.Text(label, p.SmallBold, p.P.OnAccent, tag, HAlign.Center, VAlign.Center);
         if (!s.Config.Locked)
+        {
             for (int i = 0; i < 3; i++)
             {
                 float o = 4 + i * 4;
                 p.Line(b.Right - o, b.Bottom - 3, b.Right - 3, b.Bottom - o, p.P.AccentText, 1.5f);
             }
+            float mid = b.X + b.Width / 2;
+            p.Line(mid - 12, b.Bottom - 7, mid + 12, b.Bottom - 7, p.P.AccentText, 1.5f);
+            p.Line(mid - 8, b.Bottom - 3.5f, mid + 8, b.Bottom - 3.5f, p.P.AccentText, 1.5f);
+        }
     }
 
     private void CloseWindows()
@@ -1694,6 +1706,7 @@ internal sealed class HudHost : IDisposable
         h.Add(options);
         h.Add(Settings.Appearance.Density);
         h.Add(Settings.Appearance.FontScale);
+        h.Add(c.Font ?? Settings.Appearance.Font, StringComparer.OrdinalIgnoreCase);
         h.Add(Settings.Units);
         return h.ToHashCode();
     }
@@ -1783,4 +1796,11 @@ internal sealed class HudHost : IDisposable
         if (_holding) { _holding = false; _app.Telemetry.Release(Consumer); }
         Race.Profile.Keep();
     }
+}
+
+internal static class ShowHold
+{
+    public const double Seconds = 1.5;
+
+    public static bool Shows(bool hasContent, bool wasEmpty, double sinceContent) => hasContent || !wasEmpty && sinceContent < Seconds;
 }

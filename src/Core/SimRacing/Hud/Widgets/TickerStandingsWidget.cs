@@ -39,11 +39,13 @@ internal sealed class TickerStandingsWidget : HudWidget
     {
         if (DrawWaiting(p, v, "Horizontal standings")) return;
         RectangleF area;
-        if (p.TitleRowShown) area = p.Header("Standings");
+        float d0 = p.Density;
+        if (p.TitleRowShown && p.Bounds.Height - p.PillHeight - 1 - 6 * d0 >= p.LineHeight(p.Small) + 4 * d0)
+            area = RectangleF.Inflate(p.Header("Standings"), 0, 3 * d0);
         else
         {
             p.Panel();
-            area = p.Bounds.Inflated(-4 * p.Density, -4 * p.Density);
+            area = p.Bounds.Inflated(-4 * d0, -3 * d0);
         }
         var standings = v.Race.Standings;
         if (standings.Count == 0)
@@ -64,9 +66,15 @@ internal sealed class TickerStandingsWidget : HudWidget
     private static string Number(TelemetryFrame f, int car) =>
         f.Session.ByCar.TryGetValue(car, out var d) && d.CarNumber.Length > 0 ? PooledText.Concat("#", d.CarNumber) : RaceFormat.Missing;
 
+    private static Color OnMe(HudPainter p) => HudPalette.On(p.P.Player);
+
     private static Color ClassColor(HudPainter p, TelemetryFrame f, int car) => p.ClassColor(f.Session, FieldOrder.ClassOf(f, car));
 
-    private Font ItemFont(HudPainter p, float h) => p.Fitting("0", 999, h - 6 * p.Density, p.Body, p.Small, p.Tiny);
+    private Font ItemFont(HudPainter p, float h) => p.Fitting("0", 999, h, p.Body, p.Small, p.Tiny);
+
+    private static readonly string[] PosSamples = { "0", "00" }, GapSamples = { "+00.0", "+00L" };
+
+    private float _posW, _numW, _gapW;
 
     private static bool ClassGap(HudView v, bool byClass) => byClass || v.Frame.Session.NumCarClasses > 1;
 
@@ -92,13 +100,13 @@ internal sealed class TickerStandingsWidget : HudWidget
 
     private void DrawTicker(HudPainter p, HudView v, RectangleF area, IReadOnlyList<StandingRow> standings)
     {
-        float d = p.Density, gap = 3 * d, pad = 8 * d, bar = 3 * d;
+        float d = p.Density, gap = 3 * d, pad = 7 * d, bar = 3 * d;
         var f = v.Frame;
         var font = ItemFont(p, area.Height);
         var bold = p.BoldOf(font);
         bool byClass = ByClass(v);
         int n = Filter(v, standings);
-        p.Need(p.Bounds.Width, p.LineHeight(font) + 6 * d + p.Bounds.Height - area.Height);
+        p.Need(p.Bounds.Width, p.LineHeight(font) + 2 * d + p.Bounds.Height - area.Height);
 
         int fastestCar = FieldOrder.FastestLap(f, byClass ? f.Session.Player?.ClassId : null)?.Car ?? -1;
         int leaderRow = n > 0 ? standings[_rows[0]].CarIdx : -1;
@@ -118,6 +126,10 @@ internal sealed class TickerStandingsWidget : HudWidget
         float x0 = boxes[1].X, room = boxes[1].Right - x0;
         int me = -1;
         float all = 0;
+        _posW = p.Measure(n >= 10 ? PosSamples[1] : PosSamples[0], bold);
+        _numW = 0;
+        for (int k = 0; k < n; k++) _numW = Math.Max(_numW, p.Measure(Number(f, standings[_rows[k]].CarIdx), font));
+        _gapW = Math.Max(p.Widest(GapSamples, font), p.Measure("PIT", p.Label) + 8 * d);
         for (int k = 0; k < n; k++)
         {
             var r = standings[_rows[k]];
@@ -188,9 +200,10 @@ internal sealed class TickerStandingsWidget : HudWidget
 
     private float ItemWidth(HudPainter p, HudView v, StandingRow r, Font font, Font bold, bool byClass, float pad, float bar)
     {
-        var f = v.Frame;
-        float w = pad * 2 + p.Measure(PooledText.Number("", Math.Max(0, Pos(r, byClass))), bold) + 7 * p.Density + bar + 5 * p.Density + p.Measure(Number(f, r.CarIdx), font) + 7 * p.Density;
-        float tail = f.CarOnPitRoad[r.CarIdx] ? p.Measure("PIT", p.Label) + 10 * p.Density : p.Measure(GapText(v, r, ClassGap(v, byClass)), font);
+        float d = p.Density;
+        float pos = Math.Max(_posW, p.Measure(PooledText.Number("", Math.Max(0, Pos(r, byClass))), bold));
+        float w = pad * 2 + pos + 6 * d + bar + 5 * d + _numW + 8 * d;
+        float tail = v.Frame.CarOnPitRoad[r.CarIdx] ? _gapW : Math.Max(_gapW, p.Measure(GapText(v, r, ClassGap(v, byClass)), font));
         return MathF.Ceiling(w + tail);
     }
 
@@ -201,28 +214,30 @@ internal sealed class TickerStandingsWidget : HudWidget
         bool me = r.CarIdx == f.PlayerCarIdx;
         if (me) p.Fill(box, p.Solid(p.P.Player, 230), p.CornerRadius(4));
         else p.Tile(box);
-        var ink = me ? p.P.PlayerText : p.P.Heading;
+        var ink = me ? OnMe(p) : p.P.Heading;
         float x = box.X + pad;
         string pos = PooledText.Number("", Math.Max(0, Pos(r, byClass)));
-        float pw = p.Measure(pos, bold);
-        p.Text(pos, bold, ink, new RectangleF(x, box.Y, pw + 2, box.Height), HAlign.Left, VAlign.Center, false);
-        x += pw + 7 * d;
+        float pw = Math.Max(_posW, p.Measure(pos, bold));
+        p.Text(pos, bold, ink, new RectangleF(x, box.Y, pw + 1, box.Height), HAlign.Right, VAlign.Center, false);
+        x += pw + 6 * d;
         float lh = p.LineHeight(font);
         p.Fill(new RectangleF(x, box.Y + (box.Height - lh) / 2 + 1, bar, lh - 2), ClassColor(p, f, r.CarIdx));
         x += bar + 5 * d;
         string num = Number(f, r.CarIdx);
-        float nw = p.Measure(num, font);
-        p.Text(num, font, me ? p.P.PlayerText : p.P.Text, new RectangleF(x, box.Y, nw + 2, box.Height), HAlign.Left, VAlign.Center, false);
-        x += nw + 7 * d;
+        p.Text(num, font, me ? HudPalette.Alpha(OnMe(p), 215) : p.P.Muted, new RectangleF(x, box.Y, _numW + 2, box.Height), HAlign.Left, VAlign.Center, false);
+        x += _numW + 8 * d;
+        var tail = new RectangleF(x, box.Y, box.Right - pad - x, box.Height);
+        if (fastest) p.Fill(new RectangleF(box.X + 2 * d, box.Bottom - 2 * d, box.Width - 4 * d, 2 * d), p.P.Fastest);
         if (f.CarOnPitRoad[r.CarIdx])
         {
             float cw = p.Measure("PIT", p.Label) + 8 * d, ch = p.LineHeight(p.Label) + 2 * d;
-            p.Pill(new RectangleF(x, box.Y + (box.Height - ch) / 2, cw, ch), "PIT", p.P.WarnSoft, p.Label, p.P.WarnText);
+            p.Pill(new RectangleF(tail.Right - cw, box.Y + (box.Height - ch) / 2, cw, ch), "PIT", p.P.WarnSoft, p.Label, p.P.WarnText);
             return;
         }
         string gap = GapText(v, r, ClassGap(v, byClass));
-        var c = me ? p.P.PlayerText : fastest ? p.P.Fastest : p.P.Muted;
-        p.Text(gap, font, c, new RectangleF(x, box.Y, box.Right - x, box.Height), HAlign.Left, VAlign.Center, false);
+        bool leader = (ClassGap(v, byClass) ? r.ClassPosition : r.Position) == 1;
+        var c = me ? OnMe(p) : leader ? p.P.Muted : p.P.Text;
+        p.Text(gap, font, c, tail, HAlign.Right, VAlign.Center, false);
     }
 
     private void Triangle(HudPainter p, float x, float cy, float side, bool down, Color c)
@@ -279,13 +294,13 @@ internal sealed class TickerStandingsWidget : HudWidget
         if (two)
         {
             float lh = p.LineHeight(p.Label), bh = p.LineHeight(p.Bold), top = box.Y + (box.Height - lh - bh) / 2;
-            p.Text(tag, p.Label, HudPalette.Alpha(p.P.PlayerText, 220), new RectangleF(box.X, top, box.Width, lh), HAlign.Center, VAlign.Center, false);
-            p.Text("You", p.Bold, p.P.PlayerText, new RectangleF(box.X, top + lh, box.Width, bh), HAlign.Center, VAlign.Center, false);
+            p.Text(tag, p.Label, HudPalette.Alpha(OnMe(p), 220), new RectangleF(box.X, top, box.Width, lh), HAlign.Center, VAlign.Center, false);
+            p.Text("You", p.Bold, OnMe(p), new RectangleF(box.X, top + lh, box.Width, bh), HAlign.Center, VAlign.Center, false);
         }
         else
         {
             string both = PooledText.Concat(tag, "  You");
-            p.Text(p.Measure(both, p.SmallBold) + 8 * d <= box.Width ? both : "You", p.SmallBold, p.P.PlayerText, box, HAlign.Center, VAlign.Center);
+            p.Text(p.Measure(both, p.SmallBold) + 8 * d <= box.Width ? both : "You", p.SmallBold, OnMe(p), box, HAlign.Center, VAlign.Center);
         }
     }
 
@@ -429,8 +444,8 @@ internal sealed class TickerStandingsWidget : HudWidget
             else p.Tile(box);
             string pos = PooledText.Number("", Math.Max(0, r.ClassPosition));
             float pw = p.Measure(pos, bold);
-            p.Text(pos, bold, isMe ? p.P.PlayerText : p.P.Heading, new RectangleF(box.X + pad, box.Y, pw + 2, box.Height), HAlign.Left, VAlign.Center, false);
-            p.Text(Number(f, r.CarIdx), font, isMe ? p.P.PlayerText : p.P.Text, new RectangleF(box.X + pad + pw + 5 * d, box.Y, box.Right - box.X - pad - pw - 5 * d, box.Height), HAlign.Left, VAlign.Center, false);
+            p.Text(pos, bold, isMe ? OnMe(p) : p.P.Heading, new RectangleF(box.X + pad, box.Y, pw + 2, box.Height), HAlign.Left, VAlign.Center, false);
+            p.Text(Number(f, r.CarIdx), font, isMe ? OnMe(p) : p.P.Text, new RectangleF(box.X + pad + pw + 5 * d, box.Y, box.Right - box.X - pad - pw - 5 * d, box.Height), HAlign.Left, VAlign.Center, false);
             x += _widths[k] + gap;
         }
         int hidden = n - shown;

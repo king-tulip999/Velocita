@@ -96,7 +96,7 @@ internal sealed partial class InputsWidget
             for (int i = 1; i < 4; i++)
             {
                 float gy = MathF.Round(inner.Y + inner.Height * i / 4) + 0.5f;
-                p.Line(inner.X, gy, inner.Right, gy, HudPalette.Alpha(p.P.InputTicks, 120), 1);
+                p.Line(inner.X, gy, inner.Right, gy, HudPalette.Alpha(p.P.InputTicks, i == 2 ? 200 : 110), 1);
             }
             var rounded = p.ClipEnds(inner, Math.Max(0, p.Look.Corner - 1), true, true);
             DialGraph(p, inner, live.Now);
@@ -128,10 +128,10 @@ internal sealed partial class InputsWidget
     {
         if (_throttle) Area(p, r, now, TraceSeconds, 0, HudPalette.Alpha(p.P.ThrottleInput, p.P.Night ? 28 : 55));
         if (_brake) Area(p, r, now, TraceSeconds, 1, HudPalette.Alpha(p.P.BrakeInput, 80));
-        if (_steering) Lines(p, r, now, TraceSeconds, 3, HudPalette.Alpha(p.P.SteerInput, 170), null, S(1.2f));
-        if (_clutch) Lines(p, r, now, TraceSeconds, 2, p.P.ClutchInput, null, S(1.5f));
-        if (_brake) Lines(p, r, now, TraceSeconds, 1, p.P.BrakeInput, _abs ? p.P.AbsInput : null, S(1.8f));
-        if (_throttle) Lines(p, r, now, TraceSeconds, 0, p.P.ThrottleInput, null, S(1.8f));
+        if (_steering) Lines(p, r, now, TraceSeconds, 3, HudPalette.Alpha(p.P.SteerInput, 200), null, S(1.4f));
+        if (_clutch) Lines(p, r, now, TraceSeconds, 2, p.P.ClutchInput, null, S(1.6f));
+        if (_brake) Lines(p, r, now, TraceSeconds, 1, p.P.BrakeInput, _abs ? p.P.AbsInput : null, S(2.2f));
+        if (_throttle) Lines(p, r, now, TraceSeconds, 0, p.P.ThrottleInput, null, S(2.2f));
     }
 
     private void GearDial(HudPainter p, HudView v, in Live live, RectangleF r)
@@ -161,7 +161,7 @@ internal sealed partial class InputsWidget
             float lh = p.LineHeight(font);
             float sy = _gear ? face.Y + d * 0.70f : face.Y + (d - lh) / 2;
             string value = v.Frame.Speed is { } ms ? PooledText.Number("", RaceFormat.SpeedValue(ms, v.Units), "0", CultureInfo.InvariantCulture) : RaceFormat.Missing;
-            p.Text(value, font, p.P.Muted, new RectangleF(face.X, sy, face.Width, lh), HAlign.Center, VAlign.Center, false);
+            p.Text(value, font, p.P.Text, new RectangleF(face.X, sy, face.Width, lh), HAlign.Center, VAlign.Center, false);
         }
     }
 
@@ -177,7 +177,8 @@ internal sealed partial class InputsWidget
         void One(double? value, Color color)
         {
             var label = new RectangleF(x - S(4), r.Y, S(DialBarW + 8), numbers);
-            p.Text(value is { } pv ? PooledText.Number("", (long)Math.Round(pv * 100)) : RaceFormat.Missing, font, p.P.Heading, label, HAlign.Center, VAlign.Center, false);
+            var ink = value is > 0.02 ? HudPalette.Mix(color, p.P.Heading, 0.45) : p.P.Faint;
+            p.Text(value is { } pv ? PooledText.Number("", (long)Math.Round(pv * 100)) : RaceFormat.Missing, font, ink, label, HAlign.Center, VAlign.Center, false);
             var bar = new RectangleF(x, r.Y + numbers + S(2), S(DialBarW), r.Height - numbers - S(2));
             p.Panel(bar);
             if (value is { } fv && fv > 0)

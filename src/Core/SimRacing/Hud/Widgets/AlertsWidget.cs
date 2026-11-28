@@ -7,7 +7,7 @@ namespace Core.SimRacing.Hud.Widgets;
 internal sealed class AlertsWidget : HudWidget
 {
     public const string Headline = "headline", Stripes = "stripes", Log = "log";
-    private const double EntranceSeconds = 0.38;
+    private const double EntranceSeconds = 0.38, PulseSeconds = 3;
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
@@ -19,13 +19,14 @@ internal sealed class AlertsWidget : HudWidget
     };
 
     private float _fade = 1;
-    private readonly List<HudAlert> _rows = new();
+    private readonly List<HudAlert> _rows = new(), _merged = new();
+    private readonly List<int> _repeats = new();
 
     public override bool HasContent(HudView v) => v.Race.Alerts.Visible(v.Now).Count > 0;
 
     public override void Draw(HudPainter p, HudView v)
     {
-        var list = v.Race.Alerts.Visible(v.Now);
+        var list = Merge(v.Race.Alerts.Visible(v.Now));
         int max = v.Options.Int("max");
         string style = v.Options.Choice("style");
         float pad = 6 * p.Density;
@@ -62,6 +63,42 @@ internal sealed class AlertsWidget : HudWidget
         _fade = 1;
     }
 
+    private List<HudAlert> Merge(IReadOnlyList<HudAlert> list)
+    {
+        _merged.Clear();
+        _repeats.Clear();
+        for (int i = 0; i < list.Count; i++)
+        {
+            int at = IndexOf(_merged, list[i].Id);
+            if (at >= 0) _repeats[at]++;
+            else
+            {
+                _merged.Add(list[i]);
+                _repeats.Add(1);
+            }
+        }
+        return _merged;
+    }
+
+    private static int IndexOf(List<HudAlert> list, string id)
+    {
+        for (int i = 0; i < list.Count; i++) if (list[i].Id == id) return i;
+        return -1;
+    }
+
+    private string? Repeats(HudAlert a)
+    {
+        int at = _merged.IndexOf(a);
+        return at >= 0 && _repeats[at] > 1 ? PooledText.Number("×", _repeats[at]) : null;
+    }
+
+    private static double TintOf(HudPainter p, AlertLevel level) => p.P.Night ? 0.1 : level switch
+    {
+        AlertLevel.Critical => 0.3,
+        AlertLevel.Warning => 0.24,
+        _ => 0.16,
+    };
+
     private static (Color Edge, Color Text) Level(HudPainter p, AlertLevel level) => level switch
     {
         AlertLevel.Critical => (p.P.Danger, p.P.DangerText),
@@ -89,7 +126,8 @@ internal sealed class AlertsWidget : HudWidget
     private static float Wave(HudPainter p, HudView v, double period, double delay = 0) =>
         p.ReducedMotion ? 1 : (float)(0.5 - 0.5 * Math.Cos((v.Now - delay) * Math.PI * 2 / period));
 
-    private static float Pulse(HudPainter p, HudView v) => p.ReducedMotion ? 1 : 0.45f + 0.55f * (1 - Wave(p, v, 1.4));
+    private static float Pulse(HudPainter p, HudView v, HudAlert a) =>
+        p.ReducedMotion || v.Now - a.RaisedAt > PulseSeconds || v.Now < a.RaisedAt ? 1 : 0.45f + 0.55f * (1 - Wave(p, v, 1.4, a.RaisedAt));
 
     private static float Round(HudPainter p, float r) => p.Look.Corner > 0 ? r * p.Density : 0;
 
@@ -130,7 +168,7 @@ internal sealed class AlertsWidget : HudWidget
         }
         var (edge, text) = Level(p, top.Level);
         _fade = Entrance(p, v, top);
-        p.Fill(hero, F(Tint(p, edge, p.P.Night ? 0.1 : 0.26)), Round(p, 6));
+        p.Fill(hero, F(Tint(p, edge, TintOf(p, top.Level))), Round(p, 6));
         if (Remaining(v, top) is { } left)
         {
             var clip = p.ClipEnds(hero, Round(p, 6), false, true);
@@ -141,6 +179,15 @@ internal sealed class AlertsWidget : HudWidget
         float icon = 30 * d;
         AlertIcons.Level(p, top.Level, new RectangleF(hero.X + 12 * d, hero.Y + (hero.Height - icon) / 2, icon, icon), F(edge), 2.2f);
         float x = hero.X + 12 * d + icon + 12 * d, w = Math.Max(0, hero.Right - 12 * d - x);
+        if (Repeats(top) is { } times)
+        {
+            float tw = MathF.Ceiling(p.Measure(times, p.Bold) + 2);
+            if (w - tw - 8 * d >= 80 * d)
+            {
+                p.Text(times, p.Bold, F(text), new RectangleF(hero.Right - 12 * d - tw, hero.Y, tw, hero.Height), HAlign.Right, VAlign.Center, false);
+                w -= tw + 8 * d;
+            }
+        }
         float cap = CapHeight(p, 26f), detailH = detail ? 7 * d + p.LineHeight(DetailFont(p)) : 0;
         float y = hero.Y + (hero.Height - cap - detailH) / 2;
         float px = 26f;
@@ -154,13 +201,14 @@ internal sealed class AlertsWidget : HudWidget
         for (int i = 1; i < list.Count && i < max; i++)
         {
             var a = list[i];
-            float cw = 8 * d + 7 * d + 6 * d + p.Measure(a.Title, chipFont) + 10 * d;
+            string title = Repeats(a) is { } more ? PooledText.Concat(a.Title, " ", more) : a.Title;
+            float cw = 8 * d + 7 * d + 6 * d + p.Measure(title, chipFont) + 10 * d;
             if (cx + cw > area.Right + 0.5f) break;
             var (c, _) = Level(p, a.Level);
             _fade = Entrance(p, v, a);
             p.Fill(new RectangleF(cx, cy, cw, ch), F(HudPalette.Alpha(c, 41)), Round(p, 12));
             p.Dot(cx + 8 * d + 3.5f * d, cy + ch / 2, 3.5f * d, F(c));
-            p.Text(a.Title, chipFont, F(p.P.Text), new RectangleF(cx + 8 * d + 7 * d + 6 * d, cy, cw - 21 * d, ch), HAlign.Left, VAlign.Center, false);
+            p.Text(title, chipFont, F(p.P.Text), new RectangleF(cx + 8 * d + 7 * d + 6 * d, cy, cw - 21 * d, ch), HAlign.Left, VAlign.Center, false);
             cx += cw + 6 * d;
         }
         _fade = 1;
@@ -207,13 +255,19 @@ internal sealed class AlertsWidget : HudWidget
             var (edge, _) = Level(p, a.Level);
             _fade = Entrance(p, v, a);
             if (i > 0) p.Line(r.X, r.Y, r.Right, r.Y, p.P.Line);
-            float stripeAlpha = a.Sticky ? Pulse(p, v) : 1;
+            float stripeAlpha = a.Sticky ? Pulse(p, v, a) : 1;
             p.Fill(new RectangleF(r.X, r.Y + 6 * d, 3 * d, r.Height - 12 * d), F(HudPalette.Alpha(edge, (int)(255 * stripeAlpha))), Round(p, 1.5f));
             float badge = 30 * d, bx = r.X + 14 * d, cy = r.Y + (r.Height - 1 * d) / 2;
             p.Dot(bx + badge / 2, cy, badge / 2, F(HudPalette.Alpha(edge, 51)));
             float icon = 18 * d;
             AlertIcons.Level(p, a.Level, new RectangleF(bx + (badge - icon) / 2, cy - icon / 2, icon, icon), F(edge), 2f);
             float x = bx + badge + 10 * d, right = r.Right - 10 * d;
+            if (Repeats(a) is { } times)
+            {
+                float tw = p.Measure(times, sideFont);
+                p.Text(times, sideFont, F(p.P.Muted), new RectangleF(right - tw, r.Y, tw, r.Height), HAlign.Right, VAlign.Center, false);
+                right -= tw + 10 * d;
+            }
             if (a.Sticky)
             {
                 const string held = "Held";
@@ -264,7 +318,7 @@ internal sealed class AlertsWidget : HudWidget
             var h = history[i];
             bool live = false;
             for (int j = 0; j < list.Count; j++) if (ReferenceEquals(list[j], h)) { live = true; break; }
-            if (live) continue;
+            if (live || IndexOf(_rows, h.Id) >= 0) continue;
             _rows.Add(h);
             cleared++;
         }
@@ -312,7 +366,7 @@ internal sealed class AlertsWidget : HudWidget
             float titleH = p.LineHeight(titleFont), lineY = y + 5 * d;
             if (whenW > 0) p.Text(When(v, a), whenFont, F(p.P.Faint), new RectangleF(area.X, lineY, 74 * d, titleH), HAlign.Right, VAlign.Center, false);
             float cy = lineY + titleH / 2, nr = 4.5f * d;
-            if (isLive) p.Dot(nodeX, cy, nr, F(HudPalette.Alpha(edge, (int)(255 * (a.Sticky ? Pulse(p, v) : 1)))));
+            if (isLive) p.Dot(nodeX, cy, nr, F(HudPalette.Alpha(edge, (int)(255 * (a.Sticky ? Pulse(p, v, a) : 1)))));
             else p.G.DrawEllipse(p.Pen(F(edge), 2 * d), nodeX - nr + d, cy - nr + d, nr * 2 - 2 * d, nr * 2 - 2 * d);
             float x = area.X + whenW + 16 * d + 6 * d, w = Math.Max(0, area.Right - 4 * d - x);
             p.Text(a.Title, titleFont, F(isLive ? p.P.Heading : p.P.Muted), new RectangleF(x, lineY, w, titleH), HAlign.Left, VAlign.Top);

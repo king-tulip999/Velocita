@@ -15,7 +15,7 @@ internal static class OpenXrLayer
 
     // Velocita and Velocita for SimHub register the same layer: each holds a named claim while its VR widgets are on,
     // and neither removes the layer while the other still has a claim.
-    private static readonly string[] Claimants = { "Velocita", "Velocita SimHub" };
+    private static readonly string[] Claimants = { "Velocita", "Velocita Dev", "Velocita SimHub" };
     private static Mutex? _claim;
 
     private static string ClaimName(string dataName) => @"Local\VelocitaXrLayer." + dataName.Replace(' ', '.');

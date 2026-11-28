@@ -52,7 +52,7 @@ internal sealed class StreamCoverWidget : HudWidget
 
     private static string TimeLeft(HudView v) => Strips.TimeLeft(v) ?? Strips.LapsLeft(v) ?? RaceFormat.Missing;
 
-    private static string TimeLeftLabel(HudView v) => Strips.TimeLeft(v) is null && Strips.LapsLeft(v) is not null ? "Laps left" : "Left";
+    private static string TimeLeftLabel(HudView v) => Strips.TimeLeft(v) is null && Strips.LapsLeft(v) is not null ? "Laps left" : "Time left";
 
     private static string Clock(HudView v)
     {
@@ -77,7 +77,7 @@ internal sealed class StreamCoverWidget : HudWidget
         p.Arrange(v, "cover.wordmark.info", r, true, gap, SessionCells, stackalloc float[] { w, w, w }, cells);
         p.BoxedStat(new RectangleF(cells[0].X, r.Y, w, r.Height), "Session", v.Race.SessionLabel, null, p.Bold);
         p.BoxedStat(new RectangleF(cells[1].X, r.Y, w, r.Height), TimeLeftLabel(v), TimeLeft(v), null, p.Bold);
-        p.BoxedStat(new RectangleF(cells[2].X, r.Y, w, r.Height), "Track", RaceFormat.Temp(v.Frame.TrackTemp, v.Units), null, p.Bold);
+        p.BoxedStat(new RectangleF(cells[2].X, r.Y, w, r.Height), "Track temp", RaceFormat.Temp(v.Frame.TrackTemp, v.Units), null, p.Bold);
     }
 
     private static void DrawWordmark(HudPainter p, HudView v, RectangleF b)
@@ -153,7 +153,7 @@ internal sealed class StreamCoverWidget : HudWidget
         float badge = Math.Clamp(room - titleH - subH - gap * 2, 0, 58 * d);
         p.Need(b.Width, pad * 2 + ch * 2 + 36 * d + titleH + subH + gap * 2);
         float block = badge + (badge > 0 ? gap : 0) + titleH + 2 * d + subH;
-        float y = b.Y + (b.Height - block) / 2;
+        float y = Math.Max(b.Y + (b.Height - block) / 2, b.Y + pad + ch + 4 * d);
         if (badge >= 24 * d)
         {
             float cx = b.X + b.Width / 2, cy = y + badge / 2, r = badge / 2;
@@ -163,10 +163,10 @@ internal sealed class StreamCoverWidget : HudWidget
             y += badge + gap;
         }
         var titleBox = new RectangleF(b.X + pad, y, b.Width - pad * 2, titleH);
-        float tw = Math.Min(titleBox.Width, p.Measure("Setup hidden", title) + 16 * d);
+        string sub = FootSession(v);
+        float tw = Math.Min(titleBox.Width, Math.Max(p.Measure("Setup hidden", title), p.Measure(sub, p.Small)) + 16 * d);
         p.Fill(new RectangleF(b.X + (b.Width - tw) / 2, y - 2 * d, tw, titleH + subH + 6 * d), HudPalette.Alpha(p.P.Surface, 225), p.CornerRadius(4));
         p.Text("Setup hidden", title, p.P.Heading, titleBox, HAlign.Center, VAlign.Center);
-        string sub = PooledText.Concat(v.Race.SessionLabel, " · ", TimeLeft(v));
         p.Text(sub, p.Small, p.P.Muted, new RectangleF(b.X + pad, y + titleH + 2 * d, b.Width - pad * 2, subH), HAlign.Center, VAlign.Center);
     }
 

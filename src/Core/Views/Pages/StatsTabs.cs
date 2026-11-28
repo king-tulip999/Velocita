@@ -70,7 +70,7 @@ internal static class StatsTabs
         _ => StatsSessionsTab.Build(data, host),
     };
 
-    public const double ListWidth = 380, ListMinHeight = 560;
+    public const double ListWidth = 380, ListMinHeight = 320;
 
     public static Grid ListAndDetail(FrameworkElement list, FrameworkElement detail, double listWidth = ListWidth)
     {
@@ -157,7 +157,7 @@ internal static class StatsTabs
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         if (lead is not null)
         {
-            lead.Margin = new Thickness(0, 0, 12, 0);
+            lead.Margin = new Thickness(0, 0, 9, 0);
             lead.VerticalAlignment = VerticalAlignment.Center;
             grid.Children.Add(lead);
         }

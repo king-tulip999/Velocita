@@ -51,6 +51,9 @@ internal sealed class PitBoxWidget : HudWidget
     private Color _exitColor;
     private double? _aheadGap;
     private int? _traffic;
+    private bool _serviced, _hadRepair;
+    private int _stopTyres;
+    private double? _stopFuel;
 
     public override bool HasContent(HudView v)
     {
@@ -69,6 +72,7 @@ internal sealed class PitBoxWidget : HudWidget
         string style = v.Options.Choice("style");
         bool live = OnLane(f);
         _fill.Update(live && f.InPitStall && f.PitstopActive, f.Fuel, f.PitFuel, Tank(f), f.PitRepairLeft, f.PitOptRepairLeft, f.SessionTime ?? v.Now);
+        Track(f, live);
         if (!live && !(p.IsPreview || f.Simulated))
         {
             var quiet = p.Header("Pit box helper");
@@ -84,6 +88,59 @@ internal sealed class PitBoxWidget : HudWidget
             default: DrawStop(p, v); break;
         }
     }
+
+    private void Track(TelemetryFrame f, bool live)
+    {
+        if (!live || !f.InPitStall)
+        {
+            _serviced = _hadRepair = false;
+            _stopTyres = 0;
+            _stopFuel = null;
+            return;
+        }
+        if (!f.PitstopActive) return;
+        if (!_serviced)
+        {
+            _stopTyres = 0;
+            _stopFuel = null;
+        }
+        _serviced = true;
+        int tyres = 0;
+        foreach (var t in TyreOrder) if ((f.PitFlags & t) != 0) tyres++;
+        _stopTyres = Math.Max(_stopTyres, tyres);
+        if ((f.PitFlags & PitServices.Fuel) != 0 && f.PitFuel is > 0 and var fuel) _stopFuel = fuel;
+        if (f.PitRepairLeft is > 0) _hadRepair = true;
+    }
+
+    private enum Service { Off, Pending, Active, Done }
+
+    private bool ServiceDone => _inStall && !_stopActive && _serviced;
+
+    private Service FuelState
+    {
+        get
+        {
+            if (ServiceDone) return _stopFuel is > 0 ? Service.Done : Service.Off;
+            if (_fuelRequest is not > 0) return Service.Off;
+            if (!_inStall || !_stopActive) return Service.Pending;
+            return _fuelProgress >= 0.999 || _fill.Active && _fill.LitresLeft is 0 ? Service.Done : Service.Active;
+        }
+    }
+
+    private int TyreCount
+    {
+        get
+        {
+            if (ServiceDone) return _stopTyres;
+            int count = 0;
+            foreach (var t in TyreOrder) if ((_services & t) != 0) count++;
+            return count;
+        }
+    }
+
+    private Service TyreState => TyreCount == 0 ? Service.Off : ServiceDone ? Service.Done : _inStall && _stopActive ? Service.Active : Service.Pending;
+
+    private Service RepairState => _repairLeft is > 0 ? (_inStall && _stopActive ? Service.Active : Service.Pending) : _hadRepair ? Service.Done : Service.Off;
 
     private static double? Tank(TelemetryFrame f) =>
         f.Session.FuelMaxLiters is > 0 and var max ? max * (f.Session.MaxFuelPct is > 0 and var pct ? pct : 1) : null;
@@ -212,8 +269,7 @@ internal sealed class PitBoxWidget : HudWidget
 
     private static double? Max(double? a, double? b) => a is { } x ? b is { } y ? Math.Max(x, y) : x : b;
 
-    private string ServiceLabel =>
-        _repairLeft is { } r && (_fuelSeconds is not { } fs || r > fs) ? "Repair left" : _fuelRequest is > 0 ? "Fuel left" : "In box";
+    private string ServiceLabel => ServiceDone ? "Service" : ServiceLeft is not null ? "Ready in" : _stopActive ? "In service" : "Waiting";
 
     private Color SpeedColor(HudPainter p) => _speedKph is { } s && _limitKph is { } l
         ? PitLane.State(s, l) switch { SpeedState.Over => p.P.DangerText, SpeedState.Near => p.P.WarnText, _ => p.P.GoodText }
@@ -226,7 +282,7 @@ internal sealed class PitBoxWidget : HudWidget
     private (string Number, string Unit, string Label) Target(HudView v)
     {
         if (_inStall)
-            return ServiceLeft is { } left ? (PooledText.Number("", left, "0.0", Inv), Units.S, ServiceLabel) : (RaceFormat.Missing, "", ServiceLabel);
+            return ServiceDone ? ("Done", "", ServiceLabel) : ServiceLeft is { } left ? (PooledText.Number("", left, "0.0", Inv), Units.S, ServiceLabel) : (RaceFormat.Missing, "", ServiceLabel);
         if (_toBox is { } box && !_passedBox && _hasBox)
         {
             var (n, u) = Distance(box, v.Units);
@@ -294,7 +350,7 @@ internal sealed class PitBoxWidget : HudWidget
         var t2 = new RectangleF(cells[1].X, row.Y, w2, tileH);
         var t3 = new RectangleF(cells[2].X, row.Y, w2, tileH);
         var (num, unit, label) = Target(v);
-        BigTile(p, t1, num, unit, label, p.P.Heading, 26f);
+        BigTile(p, t1, num, unit, label, ServiceDone ? p.P.GoodText : p.P.Heading, 26f);
         if (!_inStall && _hasBox && !_passedBox && !float.IsNaN(_meFrac) && _boxFrac > 0.01f)
         {
             float k = Math.Clamp(_meFrac / _boxFrac, 0, 1);
@@ -319,8 +375,8 @@ internal sealed class PitBoxWidget : HudWidget
         Color c;
         if (_inStall)
         {
-            left = _stopActive ? "Service under way" : "Waiting for service";
-            c = p.P.Accent;
+            left = ServiceDone ? "Service done" : _stopActive ? "Service under way" : "Waiting for service";
+            c = ServiceDone ? p.P.Good : p.P.Accent;
             if (_laneTime is { } t) right = PooledText.Concat("Lane ", Seconds(t));
         }
         else if (_speedKph is { } s && _limitKph is { } l)
@@ -508,28 +564,40 @@ internal sealed class PitBoxWidget : HudWidget
         var area = p.Header(_inStall ? "In box" : "Pit lane");
         if (_inStall)
         {
-            if (_repairLeft is > 0) Chip(p, "Repairing", p.P.WarnSoft, p.P.WarnText);
+            if (ServiceDone) Chip(p, "Service done", p.P.GoodSoft, p.P.GoodText);
+            else if (_repairLeft is > 0 && _stopActive) Chip(p, "Repairing", p.P.WarnSoft, p.P.WarnText);
             else if (_fill.Rising || _sample && _fuelSeconds is > 0) Chip(p, "Fueling", p.P.WarnSoft, p.P.WarnText);
             else if (_stopActive) Chip(p, "In service", p.P.WarnSoft, p.P.WarnText);
-            else Chip(p, "Waiting", p.P.GoodSoft, p.P.GoodText);
+            else Chip(p, "Waiting", p.Solid(p.Raised(0.12)), p.P.Text);
         }
         else LimiterChip(p);
-        float tileH = p.BoxedStatHeight(p.Big) + 2 * d;
-        p.NeedBelow(area, 104 * d + gap + tileH);
-        bool tiles = area.Height >= 70 * d + gap + tileH;
-        float ring = Math.Max(0, Math.Min(Math.Min(104 * d, area.Width * 0.34f), area.Height - (tiles ? gap + tileH : 0)));
+        float baseTile = p.BoxedStatHeight(p.Big) + 2 * d, ringBase = 104 * d;
+        p.NeedBelow(area, ringBase + gap + baseTile);
+        bool tiles = area.Height >= 70 * d + gap + baseTile;
+        float spare = Math.Max(0, area.Height - ringBase - gap - baseTile);
+        float ringCap = Math.Min(ringBase + spare * 0.6f, area.Width * (spare > 0 ? 0.40f : 0.34f));
+        float tileH = 0;
+        if (tiles) tileH = Math.Clamp(area.Height - gap - Math.Min(ringCap, area.Height - gap - baseTile), baseTile, baseTile * 1.6f);
+        float topH = Math.Max(0, area.Height - (tiles ? gap + tileH : 0));
+        float ring = Math.Max(0, Math.Min(ringCap, topH));
         Span<RectangleF> parts = stackalloc RectangleF[2];
-        p.Arrange(v, "pitbox.stop", area, false, gap, StopParts, stackalloc float[] { ring, tiles ? tileH : -1 }, parts);
-        var top = new RectangleF(parts[0].X, parts[0].Y, parts[0].Width, ring);
+        p.Arrange(v, "pitbox.stop", area, false, gap, StopParts, stackalloc float[] { topH, tiles ? tileH : -1 }, parts);
+        var top = new RectangleF(parts[0].X, parts[0].Y, parts[0].Width, topH);
         Span<RectangleF> sides = stackalloc RectangleF[2];
         p.Arrange(v, "pitbox.stop.progress", top, true, gap, StopProgress, stackalloc float[] { ring, 0 }, sides);
-        var ringTile = new RectangleF(sides[0].X, top.Y, ring, ring);
+        var ringTile = new RectangleF(sides[0].X, top.Y + (topH - ring) / 2, ring, ring);
         p.Tile(ringTile);
         var dial = ringTile.Inflated(-6 * d, -6 * d);
-        var (num, _, label) = Target(v);
+        var (num, unit, label) = Target(v);
         double fraction;
-        Color ringColor = p.P.Accent;
-        if (_inStall)
+        Color ringColor = p.P.Accent, numColor = p.P.Heading;
+        if (ServiceDone)
+        {
+            fraction = 1;
+            ringColor = p.P.Good;
+            numColor = p.P.GoodText;
+        }
+        else if (_inStall)
         {
             bool repairs = _repairLeft is { } rl && (_fuelSeconds is not { } fs || rl > fs);
             fraction = repairs ? _repairTotal is > 0 and var total ? _repairLeft!.Value / total : 1
@@ -537,9 +605,9 @@ internal sealed class PitBoxWidget : HudWidget
             if (repairs) ringColor = p.P.Warn;
         }
         else fraction = _hasBox && !_passedBox && !float.IsNaN(_meFrac) && _boxFrac > 0.01f ? Math.Clamp(_meFrac / _boxFrac, 0, 1) : 0;
-        RingDial.Draw(p, dial, fraction, ringColor, num, label, p.P.Heading);
+        Dial(p, dial, fraction, ringColor, num, unit, label, numColor);
 
-        var rows = new RectangleF(sides[1].X, top.Y, sides[1].Width, ring);
+        var rows = new RectangleF(sides[1].X, top.Y, sides[1].Width, topH);
         DrawServices(p, v, rows);
 
         if (!tiles) return;
@@ -550,70 +618,142 @@ internal sealed class PitBoxWidget : HudWidget
         var c1 = new RectangleF(cells[0].X, row.Y, w, tileH);
         var c2 = new RectangleF(cells[1].X, row.Y, w, tileH);
         var c3 = new RectangleF(cells[2].X, row.Y, w, tileH);
-        p.BoxedStat(c1, "Rejoin", _exitPos, _exitColor, p.Big);
+        var statFont = tileH >= p.BoxedStatHeight(p.Huge) ? p.Huge : p.Big;
+        p.BoxedStat(c1, "Rejoin", _exitPos, _exitColor, statFont);
         string aheadLabel = _aheadNumber.Length > 0 ? PooledText.Concat("Behind ", _aheadNumber) : "Behind";
-        p.BoxedStat(c2, aheadLabel, _aheadGap is { } g ? Seconds(g) : RaceFormat.Missing, _aheadGap is null ? p.P.Faint : p.P.Attack, p.Big);
+        p.BoxedStat(c2, aheadLabel, _aheadGap is { } g ? Seconds(g) : RaceFormat.Missing, _aheadGap is null ? p.P.Faint : p.P.Attack, statFont);
         string traffic = _traffic is not { } n ? RaceFormat.Missing : n == 0 ? "Clear" : RaceFormat.Count(n, "car");
-        p.BoxedStat(c3, "Exit traffic", traffic, _traffic is null ? p.P.Faint : _traffic == 0 ? p.P.GoodText : p.P.WarnText, p.Big);
+        p.BoxedStat(c3, "Exit traffic", traffic, _traffic is null ? p.P.Faint : _traffic == 0 ? p.P.GoodText : p.P.WarnText, statFont);
+    }
+
+    private static void Dial(HudPainter p, RectangleF box, double fraction, Color color, string number, string unit, string label, Color valueColor)
+    {
+        float d = p.Density, size = Math.Min(box.Width, box.Height), stroke = Math.Max(4 * d, size * 0.09f);
+        var ring = new RectangleF(box.X + (box.Width - size) / 2 + stroke / 2, box.Y + (box.Height - size) / 2 + stroke / 2, size - stroke, size - stroke);
+        p.G.DrawEllipse(p.Pen(p.Solid(p.Sunken(0.3)), stroke), ring);
+        double f = Math.Clamp(fraction, 0, 1);
+        if (f > 0.002) p.G.DrawArc(p.Pen(color, stroke), ring, -90, (float)(360 * f));
+        var inner = ring.Inflated(-stroke, 0);
+        float px = Math.Clamp(size * 0.24f / d, 14f, 30f);
+        var unitFont = p.SmallBold;
+        float uw = unit.Length > 0 ? p.Measure(unit, unitFont) + 2 * d : 0;
+        float vw = p.DisplaySize(number, px).Width;
+        if (vw + uw > inner.Width && vw > 0) px *= Math.Max(0.5f, (inner.Width - uw) / vw);
+        var size0 = p.DisplaySize("0", px);
+        vw = p.DisplaySize(number, px).Width;
+        string caps = p.LabelText(label);
+        float lh = p.LineHeight(p.Label);
+        bool labelled = p.Measure(caps, p.Label) <= inner.Width + 2 * d;
+        float stack = size0.Height + (labelled ? 5 * d + lh : 0), top = ring.Y + ring.Height / 2 - stack / 2;
+        float x = inner.X + (inner.Width - vw - uw) / 2;
+        p.Display(number, px, valueColor, new RectangleF(x, top, vw + 1, size0.Height), HAlign.Left, VAlign.Bottom);
+        if (uw > 0) p.Text(unit, unitFont, HudPalette.Mix(valueColor, p.P.Muted, 0.35), new RectangleF(x + vw + 2 * d, top + size0.Height - p.LineHeight(unitFont) * 0.8f, uw, p.LineHeight(unitFont)), HAlign.Left, VAlign.Center, false);
+        if (labelled) p.Text(caps, p.Label, p.LabelColor, new RectangleF(inner.X - d, top + size0.Height + 5 * d, inner.Width + 2 * d, lh), HAlign.Center, VAlign.Center, false);
     }
 
     private void DrawServices(HudPainter p, HudView v, RectangleF r)
     {
         float d = p.Density;
-        int shown = Math.Clamp((int)(r.Height / (p.LineHeight(p.Bold) * 0.9f)), 0, 3);
+        var font = p.Bold;
+        int shown = Math.Clamp((int)(r.Height / (p.LineHeight(font) * 0.9f)), 0, 3);
         if (shown == 0 || r.Width < 120 * d) return;
         float rowH = Math.Min(30 * d, r.Height / shown);
-        float nameW = Math.Max(p.Measure("Repair", p.Bold), p.Measure("Tires", p.Bold)) + 6 * d, valueW = Math.Max(56 * d, p.Measure("+00.0", p.Bold) + p.Measure(Units.Gal, p.SmallBold) + 4), gap = 8 * d;
-        var font = p.Bold;
+        float glyphR = 5.5f * d, lead = glyphR * 2 + 8 * d;
+        float nameW = lead + Math.Max(p.Measure("Repair", font), p.Measure("Tires", font)) + 6 * d;
+        float valueW = Math.Max(56 * d, p.Measure("+00.0", font) + p.Measure(Units.Gal, p.SmallBold) + 4), gap = 8 * d;
         float midX = r.X + nameW + gap, midW = Math.Max(0, r.Width - nameW - valueW - gap * 2);
         bool middle = midW >= 40 * d;
         float y = r.Y + (r.Height - rowH * shown) / 2;
+        var valueBox = new RectangleF(r.Right - valueW, 0, valueW, rowH);
 
-        var fuelRow = new RectangleF(r.X, y, r.Width, rowH);
-        p.Text("Fuel", font, p.P.Text, new RectangleF(r.X, y, nameW, rowH), HAlign.Left, VAlign.Center);
-        if (_fuelRequest is { } req && req > 0)
+        var fuel = FuelState;
+        Lead(p, "Fuel", fuel, r.X, y, rowH, nameW, glyphR);
+        if (fuel == Service.Off) Quiet(p, "No fuel", midX, midW, valueW, new RectangleF(r.X, y, r.Width, rowH));
+        else
         {
-            if (middle) p.Bar(new RectangleF(midX, y + rowH / 2 - 4 * d, midW, 8 * d), _fuelProgress ?? 0, p.P.Warn);
-            double left = _fuelLeft ?? req;
-            string text = PooledText.Number("+", RaceFormat.FuelValue(left, v.Units), "0.0", Inv, PooledText.Concat(" ", RaceFormat.FuelUnit(v.Units)));
-            p.Number(text, font, p.P.Heading, new RectangleF(r.Right - valueW, y, valueW, rowH), HAlign.Right, VAlign.Center);
+            if (middle) p.Bar(new RectangleF(midX, y + rowH / 2 - 4 * d, midW, 8 * d), fuel == Service.Done ? 1 : _fuelProgress ?? 0, fuel == Service.Done ? p.P.Good : p.P.Warn);
+            valueBox.Y = y;
+            if (fuel == Service.Done) p.Text("Done", font, p.P.GoodText, valueBox, HAlign.Right, VAlign.Center, false);
+            else
+            {
+                double left = _fuelLeft ?? _fuelRequest ?? 0;
+                string text = PooledText.Number("+", RaceFormat.FuelValue(left, v.Units), "0.0", Inv, PooledText.Concat(" ", RaceFormat.FuelUnit(v.Units)));
+                p.Number(text, font, fuel == Service.Active ? p.P.Heading : p.P.Text, valueBox, HAlign.Right, VAlign.Center);
+            }
         }
-        else Quiet(p, "No fuel", midX, midW, valueW, fuelRow);
         y += rowH;
         if (shown < 2) return;
 
-        var tyreRow = new RectangleF(r.X, y, r.Width, rowH);
-        p.Text("Tires", font, p.P.Text, new RectangleF(r.X, y, nameW, rowH), HAlign.Left, VAlign.Center);
-        int count = 0;
-        foreach (var t in TyreOrder) if ((_services & t) != 0) count++;
-        if (count > 0)
+        var tyres = TyreState;
+        int count = TyreCount;
+        Lead(p, "Tires", tyres, r.X, y, rowH, nameW, glyphR);
+        if (tyres == Service.Off) Quiet(p, "No change", midX, midW, valueW, new RectangleF(r.X, y, r.Width, rowH));
+        else
         {
+            bool flagged = (_services & Tyres) != 0;
             float cg = 3 * d, cw = Math.Max(2, (midW - cg * 3) / 4);
             for (int i = 0; i < 4 && middle; i++)
             {
-                bool on = (_services & TyreOrder[i]) != 0;
-                p.Fill(new RectangleF(midX + i * (cw + cg), y + rowH / 2 - 5 * d, cw, 10 * d), on ? p.P.Good : p.Solid(p.Sunken(0.3)), p.CornerRadius(2));
+                bool on = flagged ? (_services & TyreOrder[i]) != 0 : i < count;
+                var cell = new RectangleF(midX + i * (cw + cg), y + rowH / 2 - 5 * d, cw, 10 * d);
+                if (!on) p.Fill(cell, p.Solid(p.Sunken(0.3)), p.CornerRadius(2));
+                else if (tyres == Service.Pending) p.Outline(cell, p.P.Muted, 1.5f * d, p.CornerRadius(2));
+                else p.Fill(cell, tyres == Service.Done ? p.P.Good : p.P.Warn, p.CornerRadius(2));
             }
-            p.Text(RaceFormat.Count(count, "tire"), font, p.P.GoodText, new RectangleF(r.Right - valueW, y, valueW, rowH), HAlign.Right, VAlign.Center, false);
+            valueBox.Y = y;
+            if (tyres == Service.Done) p.Text("Done", font, p.P.GoodText, valueBox, HAlign.Right, VAlign.Center, false);
+            else p.Text(RaceFormat.Count(count, "tire"), font, tyres == Service.Active ? p.P.Heading : p.P.Text, valueBox, HAlign.Right, VAlign.Center, false);
         }
-        else Quiet(p, "No change", midX, midW, valueW, tyreRow);
         y += rowH;
         if (shown < 3) return;
 
+        var repair = RepairState;
         var repairRow = new RectangleF(r.X, y, r.Width, rowH);
-        p.Text("Repair", font, p.P.Text, new RectangleF(r.X, y, nameW, rowH), HAlign.Left, VAlign.Center);
-        if (_repairLeft is { } rep)
+        Lead(p, "Repair", repair, r.X, y, rowH, nameW, glyphR);
+        valueBox.Y = y;
+        if (repair == Service.Done)
         {
-            double done = _repairTotal is > 0 and var total ? 1 - rep / total : 0;
+            if (middle) p.Bar(new RectangleF(midX, y + rowH / 2 - 4 * d, midW, 8 * d), 1, p.P.Good);
+            p.Text("Done", font, p.P.GoodText, valueBox, HAlign.Right, VAlign.Center, false);
+        }
+        else if (_repairLeft is { } rep)
+        {
+            double done = repair == Service.Active && _repairTotal is > 0 and var total ? 1 - rep / total : 0;
             if (middle) p.Bar(new RectangleF(midX, y + rowH / 2 - 4 * d, midW, 8 * d), done, p.P.Warn);
-            p.Number(Seconds(rep), font, p.P.WarnText, new RectangleF(r.Right - valueW, y, valueW, rowH), HAlign.Right, VAlign.Center);
+            p.Number(Seconds(rep), font, repair == Service.Active ? p.P.WarnText : p.P.Text, valueBox, HAlign.Right, VAlign.Center);
         }
         else if (_optLeft is { } opt)
         {
             if (middle) p.Text(PooledText.Concat("Optional ", Seconds(opt)), p.Small, p.P.Muted, new RectangleF(midX, y, midW, rowH), HAlign.Left, VAlign.Center);
-            p.Text(RaceFormat.Missing, font, p.P.Faint, new RectangleF(r.Right - valueW, y, valueW, rowH), HAlign.Right, VAlign.Center, false);
+            p.Text(RaceFormat.Missing, font, p.P.Faint, valueBox, HAlign.Right, VAlign.Center, false);
         }
         else Quiet(p, (_services & PitServices.FastRepair) != 0 ? "Fast repair set" : "None needed", midX, midW, valueW, repairRow);
+    }
+
+    private static void Lead(HudPainter p, string name, Service state, float x, float y, float rowH, float nameW, float r)
+    {
+        float d = p.Density, cx = x + r, cy = y + rowH / 2;
+        switch (state)
+        {
+            case Service.Done:
+                p.Dot(cx, cy, r, p.P.Good);
+                p.Line(cx - r * 0.5f, cy + r * 0.02f, cx - r * 0.12f, cy + r * 0.4f, p.P.Bg, 1.6f * d);
+                p.Line(cx - r * 0.12f, cy + r * 0.4f, cx + r * 0.5f, cy - r * 0.38f, p.P.Bg, 1.6f * d);
+                break;
+            case Service.Active:
+                p.Outline(new RectangleF(cx - r, cy - r, r * 2, r * 2), p.P.Warn, 1.5f * d, r);
+                p.Dot(cx, cy, r * 0.45f, p.P.Warn);
+                break;
+            case Service.Pending:
+                p.Outline(new RectangleF(cx - r, cy - r, r * 2, r * 2), p.P.Muted, 1.5f * d, r);
+                break;
+            default:
+                p.Fill(new RectangleF(cx - r * 0.6f, cy - 0.75f * d, r * 1.2f, 1.5f * d), p.P.Faint);
+                break;
+        }
+        var color = state switch { Service.Active => p.P.Heading, Service.Off => p.P.Muted, _ => p.P.Text };
+        float tx = x + r * 2 + 8 * d;
+        p.Text(name, p.Bold, color, new RectangleF(tx, y, Math.Max(0, x + nameW - tx), rowH), HAlign.Left, VAlign.Center);
     }
 
     private static void Quiet(HudPainter p, string text, float midX, float midW, float valueW, RectangleF row)
@@ -621,4 +761,4 @@ internal sealed class PitBoxWidget : HudWidget
         if (midW >= 40 * p.Density) p.Text(text, p.Small, p.P.Faint, new RectangleF(midX, row.Y, midW, row.Height), HAlign.Left, VAlign.Center);
         p.Text(RaceFormat.Missing, p.Bold, p.P.Faint, new RectangleF(row.Right - valueW, row.Y, valueW, row.Height), HAlign.Right, VAlign.Center, false);
     }
-}
+}

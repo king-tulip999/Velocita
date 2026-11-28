@@ -233,6 +233,10 @@ internal static class RaceFormat
         _ => "Extremely wet",
     };
 
+    public const int WetSteps = 6;
+
+    public static string WetLevel(int? w) => w is >= 1 ? PooledText.Number("", Math.Min(w.Value - 1, WetSteps), "/6") : Missing;
+
     public static string Pos(int position) => position > 0 ? PooledText.Number("P", position) : Missing;
 
     private static readonly string[] CompassPoints = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };

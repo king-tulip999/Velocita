@@ -29,7 +29,8 @@ internal sealed class CoachLive
     private CoachTurnResult?[] _results = Array.Empty<CoachTurnResult?>();
     private int _filled = -1;
     private int _lapNumber = int.MinValue;
-    private double _lastD, _lastT, _lastSession;
+    private double _lastD, _lastT, _lastSession, _beepD = double.NaN;
+    private const double BeepJumpMetres = 200;
     private double _px, _py;
     private bool _anchored, _usable;
     private long _seq = long.MinValue;
@@ -55,6 +56,7 @@ internal sealed class CoachLive
         var plan = _plan;
         if (!ReferenceEquals(plan, _built)) Rebuild(plan);
         if (plan is null || !f.Driving || f.LapDist is not { } d || f.LapCurrent is not { } t || !double.IsFinite(d) || !double.IsFinite(t)) return;
+        Beeps(plan, d, f.OnPitRoad);
         int lap = f.Lap ?? 0;
         if (lap != _lapNumber || d < _lastD - plan.Length / 2)
         {
@@ -79,8 +81,6 @@ internal sealed class CoachLive
         }
         if (upTo > _filled)
         {
-            foreach (var turn in plan.Turns)
-                if (turn.Brake is { } b && _lastD < b && d >= b) BrakeCrossings++;
             _filled = upTo;
             double done = _filled * plan.Step;
             foreach (var turn in plan.Turns)
@@ -89,6 +89,15 @@ internal sealed class CoachLive
         }
         _lastD = d;
         _lastT = t;
+    }
+
+    private void Beeps(CoachPlan plan, double d, bool onPitRoad)
+    {
+        double from = _beepD;
+        _beepD = onPitRoad ? double.NaN : d;
+        if (onPitRoad || !double.IsFinite(from) || d <= from || d - from > BeepJumpMetres) return;
+        foreach (var turn in plan.Turns)
+            if (turn.Brake is { } b && from < b && d >= b) BrakeCrossings++;
     }
 
     private void Position(TelemetryFrame f, CoachPlan plan, double d)

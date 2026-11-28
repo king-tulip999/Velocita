@@ -12,6 +12,7 @@ internal sealed class HudWindow : OverlayWindow
     private Drag _drag;
     private Point _start;
     private RectangleF _startRect;
+    private float _startBottom;
 
     public HudWindow(string title) => Text = title;
 
@@ -44,8 +45,8 @@ internal sealed class HudWindow : OverlayWindow
         if (Locked) return Drag.None;
         float w = Rect.Width, h = Rect.Height, g = Grip * 1.4f;
         if (p.X >= w - g && p.Y >= h - g) return Drag.Corner;
-        float edge = ContentBottom > 0 ? ContentBottom : h;
-        return Math.Abs(p.Y - edge) <= Grip * 0.5f && p.X > g && p.X < w - g ? Drag.Bottom : Drag.Move;
+        bool handle = p.Y >= h - Grip && Math.Abs(p.X - w / 2) <= Grip * 2.5f;
+        return handle || (p.Y >= h - Grip * 0.6f && p.X < w - g) ? Drag.Bottom : Drag.Move;
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -62,6 +63,7 @@ internal sealed class HudWindow : OverlayWindow
         if (_drag == Drag.None) return;
         _start = Control.MousePosition;
         _startRect = Rect;
+        _startBottom = ContentBottom > 0 ? ContentBottom : Rect.Height;
         Capture = true;
     }
 
@@ -82,7 +84,7 @@ internal sealed class HudWindow : OverlayWindow
         var r = _startRect;
         if (_drag == Drag.Bottom)
         {
-            Stretching?.Invoke(this, r.Y + (ContentBottom > 0 ? ContentBottom : r.Height) + dy);
+            Stretching?.Invoke(this, r.Y + _startBottom + dy);
             return;
         }
         var proposed = _drag switch

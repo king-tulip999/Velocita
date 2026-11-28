@@ -691,14 +691,27 @@ internal sealed class SetupManagerSection : StackPanel
             Background = Ui.Res<Brush>("SurfaceAlt"), Padding = new Thickness(8, 4, 8, 4), BorderBrush = Ui.Res<Brush>("Line"),
             CornerRadius = new CornerRadius(r.TopLeft, r.TopRight, 0, 0),
         }, Sides.Bottom);
+        bool folded = FoldedClasses.Contains(cls) && !cars.Contains(selected!);
+        var chevron = new Icon { Data = Ui.Res<Geometry>(folded ? "I.ChevronRight" : "I.ChevronDown"), Width = 11, Height = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0), Foreground = Ui.Res<Brush>("TextMuted") };
         var title = new StackPanel { Orientation = Orientation.Horizontal };
+        title.Children.Add(chevron);
         title.Children.Add(new TextBlock { Text = cls, Style = Ui.Res<Style>("Eyebrow"), Foreground = Ui.Res<Brush>("Heading"), FontWeight = FontWeights.Bold });
-        title.Children.Add(new TextBlock { Text = "  " + SetupTree.Plural(cars.Count, "car"), Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center });
+        int setups = cars.Sum(c => c.Root.Files), freshInClass = cars.Sum(c => c.Root.NewCount(since));
+        title.Children.Add(new TextBlock { Text = "  " + SetupTree.Plural(cars.Count, "car") + " · " + SetupTree.Plural(setups, "setup"), Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center });
+        if (folded && freshInClass > 0) title.Children.Add(Small($"  {freshInClass} new", "AccentText"));
         head.Child = title;
+        head.Cursor = Cursors.Hand;
+        head.ToolTip = folded ? "Show the cars in this class" : "Fold this class";
+        System.Windows.Automation.AutomationProperties.SetName(head, cls + (folded ? ", folded" : ""));
+        head.MouseLeftButtonUp += (_, _) =>
+        {
+            if (!FoldedClasses.Remove(cls)) FoldedClasses.Add(cls);
+            RenderCars();
+        };
         var body = new StackPanel();
         body.Children.Add(head);
-        var rows = Rows(cars, selected, since, chips: false);
-        body.Children.Add(rows);
+        if (folded) head.BorderThickness = new Thickness(0);
+        else body.Children.Add(Rows(cars, selected, since, chips: false));
         return Hairline.Frame(new Tile
         {
             Child = body, CornerRadius = r,
@@ -706,6 +719,8 @@ internal sealed class SetupManagerSection : StackPanel
             Margin = new Thickness(0, _carList.Children.Count == 0 ? 0 : 8, 0, 0),
         });
     }
+
+    private static readonly HashSet<string> FoldedClasses = new(StringComparer.OrdinalIgnoreCase);
 
     private StackPanel Rows(List<SetupCar> cars, SetupCar? selected, DateTime since, bool chips)
     {
@@ -750,6 +765,7 @@ internal sealed class SetupManagerSection : StackPanel
             Text = car.Name, Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 6, 0),
         });
+        if (dim) name.Foreground = Ui.Res<Brush>("TextMuted");
         Grid.SetColumn(name, 1);
         grid.Children.Add(name);
 
@@ -768,6 +784,8 @@ internal sealed class SetupManagerSection : StackPanel
         }
         var count = Small(car.Root.Files.ToString(System.Globalization.CultureInfo.CurrentCulture), dim ? "TextFaint" : "TextMuted");
         count.Margin = new Thickness(8, 0, 0, 0);
+        count.MinWidth = 20;
+        count.TextAlignment = TextAlignment.Right;
         count.ToolTip = SetupTree.Plural(car.Root.Files, "setup");
         tail.Children.Add(count);
         Grid.SetColumn(tail, 2);

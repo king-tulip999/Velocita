@@ -37,9 +37,11 @@ internal static class HudThemes
     private static ThemeSpec? _appSpec;
     private static HudPalette? _app;
 
-    public static HudPalette For(HudAppearance look)
+    public static HudPalette For(HudAppearance look) => For(look.Colors, look.Custom);
+
+    public static HudPalette For(string? pickName, ThemeColors? custom)
     {
-        string pick = look.Colors ?? HudAppearance.DefaultColors;
+        string pick = pickName ?? HudAppearance.DefaultColors;
         if (string.Equals(pick, HudAppearance.DefaultColors, StringComparison.OrdinalIgnoreCase)) return HudPalette.Default;
         lock (Gate)
         {
@@ -58,7 +60,7 @@ internal static class HudThemes
             string key;
             if (string.Equals(pick, HudAppearance.CustomColors, StringComparison.OrdinalIgnoreCase))
             {
-                seeds = look.Custom ?? ThemeColors.Default;
+                seeds = custom ?? ThemeColors.Default;
                 key = "custom|" + string.Join("|", seeds.Background, seeds.Edges, seeds.Text, seeds.Accent, seeds.Highlight, seeds.Success, seeds.Warning, seeds.Error);
             }
             else

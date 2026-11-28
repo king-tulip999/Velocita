@@ -129,7 +129,11 @@ internal sealed class AlertEngine
 
     public IReadOnlyList<HudAlert> Visible(double now)
     {
-        _visible.RemoveAll(a => a.Sticky ? !a.Active || _dismissed.Contains(a.Key) : now - a.RaisedAt > ChoiceFor(a.Id).Duration);
+        for (int i = _visible.Count - 1; i >= 0; i--)
+        {
+            var a = _visible[i];
+            if (a.Sticky ? !a.Active || _dismissed.Contains(a.Key) : now - a.RaisedAt > ChoiceFor(a.Id).Duration) _visible.RemoveAt(i);
+        }
         _sorted.Clear();
         _sorted.AddRange(_visible);
         _sorted.Sort(static (a, b) => Rank(b.Level) != Rank(a.Level) ? Rank(b.Level).CompareTo(Rank(a.Level)) : b.RaisedAt.CompareTo(a.RaisedAt));

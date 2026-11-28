@@ -6,13 +6,15 @@ internal static class CoachEditor
 {
     private static Func<HudOptions, bool> Is(string style) => o => o.Choice("style") == style;
 
+    private static bool Calls(HudOptions o) => o.Choice("style") is Widgets.CoachWidget.Strip or Widgets.CoachWidget.Call;
+
     public static readonly HudEditorDef Def = new()
     {
         Groups = new HudGroup[]
         {
             new("main", null, HudTab.Layout, true, O("style"),
-                O("titleRow") with { ShowIf = o => o.Choice("style") != Widgets.CoachWidget.Strip },
-                O("callSize") with { ShowIf = Is(Widgets.CoachWidget.Strip) },
+                O("titleRow") with { ShowIf = o => !Calls(o) },
+                O("callSize") with { ShowIf = Calls },
                 O("direction") with { ShowIf = Is(Widgets.CoachWidget.RacingLine) },
                 O("zoom") with { ShowIf = Is(Widgets.CoachWidget.RacingLine) },
                 O("straights") with { ShowIf = Is(Widgets.CoachWidget.Debrief) },
@@ -22,7 +24,7 @@ internal static class CoachEditor
                 O("pace") with { ShowIf = Is(Widgets.CoachWidget.Strip) },
                 O("pedals") with { ShowIf = Is(Widgets.CoachWidget.Strip) },
                 O("next") with { ShowIf = Is(Widgets.CoachWidget.Strip) },
-                O("boards") with { ShowIf = Is(Widgets.CoachWidget.Strip) },
+                O("boards") with { ShowIf = Calls },
                 O("result") with { ShowIf = Is(Widgets.CoachWidget.Strip) },
                 O("chips") with { ShowIf = Is(Widgets.CoachWidget.RacingLine) },
                 O("grid") with { ShowIf = Is(Widgets.CoachWidget.RacingLine) },

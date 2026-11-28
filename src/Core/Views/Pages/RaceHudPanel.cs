@@ -13,7 +13,7 @@ namespace Core.Views.Pages;
 
 internal sealed partial class RaceHudWidgets
 {
-    private const double WellPad = 16, WellMinHeight = 160, PreviewShare = 0.85, SettingsMin = 380, TileGap = 4, TileHeight = 28;
+    private const double WellPad = 16, WellMinHeight = 160, PreviewShare = 0.85, SettingsMin = 380, TileGap = 4, TileHeight = 28, StackBelowWidth = 820;
 
     internal readonly record struct PanelTarget(string? SettingId, string? Key, string? Id, string? Tab = null);
 
@@ -22,6 +22,9 @@ internal sealed partial class RaceHudWidgets
     private sealed record EditorTab(string Title, IReadOnlyList<EditorGroup> Groups);
 
     private Grid? _well;
+    private Border? _previewSource;
+    private Button? _previewPause;
+    private static bool _previewActualSize, _previewPaused;
     private Grid? _previewHost;
     private ScrollViewer? _pageScroll;
     private readonly TranslateTransform _previewFollow = new();
@@ -39,12 +42,31 @@ internal sealed partial class RaceHudWidgets
         var preview = PreviewCard(w, def);
         var settings = SettingsColumn(w, def);
         var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = SettingsMin });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.PanelSpacing) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(PreviewShare, GridUnitType.Star) });
+        var settingsColumn = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = SettingsMin };
+        var gapColumn = new ColumnDefinition { Width = new GridLength(Ui.PanelSpacing) };
+        var previewColumn = new ColumnDefinition { Width = new GridLength(PreviewShare, GridUnitType.Star) };
+        grid.ColumnDefinitions.Add(settingsColumn);
+        grid.ColumnDefinitions.Add(gapColumn);
+        grid.ColumnDefinitions.Add(previewColumn);
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Grid.SetColumn(preview, 2);
         grid.Children.Add(settings);
         grid.Children.Add(preview);
+        bool stacked = false;
+        grid.SizeChanged += (_, e) =>
+        {
+            bool stack = e.NewSize.Width < StackBelowWidth;
+            if (stack == stacked) return;
+            stacked = stack;
+            settingsColumn.MinWidth = stack ? 0 : SettingsMin;
+            gapColumn.Width = new GridLength(stack ? 0 : Ui.PanelSpacing);
+            previewColumn.Width = stack ? new GridLength(0) : new GridLength(PreviewShare, GridUnitType.Star);
+            Grid.SetColumn(preview, stack ? 0 : 2);
+            Grid.SetRow(preview, stack ? 0 : 0);
+            Grid.SetRow(settings, stack ? 1 : 0);
+            settings.Margin = new Thickness(0, stack ? Ui.PanelSpacing : 0, 0, 0);
+        };
         return grid;
     }
 
@@ -102,7 +124,28 @@ internal sealed partial class RaceHudWidgets
         }
         head.Children.Add(_previewHidden);
         head.Children.Add(new FrameworkElement());
-        var heading = new StackPanel { Children = { head, _previewNote } };
+        _previewSource = Ui.Chip("Sample data", "SlateSoft", "SlateDeep");
+        _previewSource.Margin = new Thickness(0, 0, 8, 0);
+        _previewSource.VerticalAlignment = VerticalAlignment.Center;
+        var zoom = Ui.Segmented(new[] { "Fit", "100%" }, _previewActualSize ? 1 : 0, i =>
+        {
+            _previewActualSize = i == 1;
+            DrawPreview(w);
+        }, "hudpreviewzoom");
+        zoom.ToolTip = "Fit the preview to this panel, or show it at the size it's drawn in game";
+        var pause = Ui.IconButton(_previewPaused ? "I.Play" : "I.Pause", _previewPaused ? "Play the sample race" : "Pause the sample race", () => { }, "QuietIconButton");
+        pause.VerticalAlignment = VerticalAlignment.Center;
+        pause.Margin = new Thickness(6, 0, 0, 0);
+        pause.Click += (_, _) =>
+        {
+            _previewPaused = !_previewPaused;
+            pause.Content = new Icon { Data = Ui.Res<Geometry>(_previewPaused ? "I.Play" : "I.Pause"), Width = 13, Height = 13 };
+            pause.ToolTip = _previewPaused ? "Play the sample race" : "Pause the sample race";
+            System.Windows.Automation.AutomationProperties.SetName(pause, (string)pause.ToolTip);
+        };
+        _previewPause = pause;
+        var tools = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), Children = { _previewSource, zoom, pause } };
+        var heading = new StackPanel { Children = { head, _previewNote, tools } };
         var headBar = Hairline.Frame(new Border { Padding = new Thickness(14, 10, 10, 10), Child = heading }, Sides.Bottom);
         headBar.SetResourceReference(Border.BorderBrushProperty, "Line");
 

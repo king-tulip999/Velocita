@@ -20,7 +20,7 @@ internal sealed class TyresWidget : HudWidget
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
-        HudOption.Choice("look", "Look", RingsLook,
+        HudOption.Choice("look", "Style", RingsLook,
             new HudChoice(RingsLook, "Rings", "Tread left as a ring around the pressure, temperatures as three chips"),
             new HudChoice(BarsLook, "Tread bars", "One bar per tread zone: its height is the tread left, its color the temperature"),
             new HudChoice(StripLook, "Strip", "One low row: tread, a heat stripe, pressure and middle temperature for each tire")),
@@ -78,6 +78,10 @@ internal sealed class TyresWidget : HudWidget
 
     private static string PressureUnit(HudUnits u) => u == HudUnits.Imperial ? Units.Psi : Units.KPa;
 
+    private static readonly string ColdKPa = "COLD " + Units.KPa, ColdPsi = "COLD " + Units.Psi;
+
+    private static string ColdUnit(HudUnits u) => u == HudUnits.Imperial ? ColdPsi : ColdKPa;
+
     private void Fill(TelemetryFrame f, int i)
     {
         bool left = i % 2 == 0;
@@ -89,21 +93,90 @@ internal sealed class TyresWidget : HudWidget
         _tread[2] = left ? f.TyreWearInner[i] : f.TyreWearOuter[i];
     }
 
+    private double _signature = double.NaN;
+    private int? _readLap;
+
+    private static bool Any(double?[] values)
+    {
+        foreach (var x in values) if (x is not null) return true;
+        return false;
+    }
+
+    private static double Signature(TelemetryFrame f)
+    {
+        double sum = 0;
+        for (int i = 0; i < 4; i++)
+            sum += (f.TyreColdPressure[i] ?? 0) + (f.TyreTempMiddle[i] ?? 0) * 7 + (f.TyreWearMiddle[i] ?? 0) * 1000
+                + (f.TyreTempInner[i] ?? 0) * 3 + (f.TyreWearInner[i] ?? 0) * 300;
+        return sum;
+    }
+
+    private string Source(TelemetryFrame f)
+    {
+        double now = Signature(f);
+        if (!double.IsNaN(_signature) && Math.Abs(now - _signature) > 1e-6) _readLap = f.Lap;
+        _signature = now;
+        if (f.InPitStall) return "In the pit box";
+        return _readLap is { } lap ? PooledText.Number("Pit stop, lap ", lap) : "Last pit reading";
+    }
+
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v, "Tires")) return;
         var f = v.Frame;
-        var area = p.Header("Tires", "from the pit box");
-        if (f.TyreColdPressure.All(x => x is null) && f.TyreTempMiddle.All(x => x is null) && f.TyreWearMiddle.All(x => x is null))
+        var area = p.Header("Tires", Source(f), f.InPitStall ? p.P.AccentText : p.P.Muted);
+        if (!Any(f.TyreColdPressure) && !Any(f.TyreTempMiddle) && !Any(f.TyreWearMiddle))
         {
             p.Text("This car doesn't report tire data", p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center);
             return;
         }
-        switch (v.Options.Choice("look"))
+        float d = p.Density, th = (area.Height - 5 * d) / 2;
+        string look = v.Options.Choice("look");
+        bool tooShort = look switch
+        {
+            BarsLook => th < p.LineHeight(p.SmallBold) + p.LineHeight(p.Bold) + 12 * d,
+            StripLook => false,
+            _ => th < p.LineHeight(p.SmallBold) + p.LineHeight(p.Label) + 18 * d,
+        };
+        if (tooShort) look = area.Width >= 300 * d ? StripLook : GridLook;
+        if (look == StripLook && area.Width < 240 * d) look = GridLook;
+        switch (look)
         {
             case BarsLook: DrawBars(p, v, f, area); break;
             case StripLook: DrawStrip(p, v, f, area); break;
+            case GridLook: DrawGrid(p, v, f, area); break;
             default: DrawRings(p, v, f, area); break;
+        }
+    }
+
+    private const string GridLook = "grid";
+
+    private void DrawGrid(HudPainter p, HudView v, TelemetryFrame f, RectangleF area)
+    {
+        float d = p.Density, gapX = 8 * d;
+        float cw = (area.Width - gapX) / 2, ch = area.Height / 2;
+        int low = v.Options.Int("low"), high = v.Options.Int("high");
+        bool pressure = v.Options.Bool("pressure"), temps = v.Options.Bool("temps"), wearOn = v.Options.Bool("wear");
+        float lineH = p.LineHeight(p.SmallBold), stripeH = 3 * d;
+        bool stripe = temps && ch >= lineH + stripeH + 2 * d;
+        for (int i = 0; i < 4; i++)
+        {
+            var cell = new RectangleF(area.X + i % 2 * (cw + gapX), area.Y + i / 2 * ch, cw, ch);
+            Fill(f, i);
+            float y = cell.Y + Math.Max(0, (ch - lineH - (stripe ? stripeH + 2 * d : 0)) / 2);
+            var line = new RectangleF(cell.X, y, cell.Width, lineH);
+            p.Text(Names[i], p.SmallBold, p.P.AccentText, line, HAlign.Left, VAlign.Center, false);
+            if (wearOn)
+            {
+                double? wear = Lowest(_tread[0], _tread[1], _tread[2]);
+                p.Number(WearText(wear), p.SmallBold, wear is { } ww ? WearColor(p, ww) : p.P.Faint, line, HAlign.Right, VAlign.Center);
+            }
+            else if (pressure) p.Text(PressureNumber(f.TyreColdPressure[i], v.Units), p.SmallBold, p.P.Heading, line, HAlign.Right, VAlign.Center, false);
+            else if (temps) p.Text(TempNumber(_temps[1], v.Units, "°"), p.SmallBold, p.P.Heading, line, HAlign.Right, VAlign.Center, false);
+            if (!stripe) continue;
+            float gap = 2 * d, sw = (cell.Width - gap * 2) / 3, sy = line.Bottom + 2 * d;
+            for (int k = 0; k < 3; k++)
+                p.Fill(new RectangleF(cell.X + k * (sw + gap), sy, sw, stripeH), Heat(p.P, _temps[k], low, high), p.CornerRadius(2));
         }
     }
 
@@ -153,7 +226,8 @@ internal sealed class TyresWidget : HudWidget
                 float nh = p.LineHeight(p.Bold), uh = p.LineHeight(unitFont), total = nh + uh - 3;
                 float y0 = ring.Y + (ring.Height - total) / 2;
                 p.Text(PressureNumber(f.TyreColdPressure[i], v.Units), p.Bold, p.P.Heading, new RectangleF(ring.X - 4, y0, ring.Width + 8, nh), HAlign.Center, VAlign.Center, false);
-                p.Text(PressureUnit(v.Units), unitFont, p.P.Faint, new RectangleF(ring.X, y0 + nh - 3, ring.Width, uh), HAlign.Center, VAlign.Center, false);
+                string unit = p.Measure(ColdUnit(v.Units), unitFont) <= ring.Width - stroke * 2 - 2 ? ColdUnit(v.Units) : PressureUnit(v.Units);
+                p.Text(unit, unitFont, p.P.Faint, new RectangleF(ring.X, y0 + nh - 3, ring.Width, uh), HAlign.Center, VAlign.Center, false);
             }
 
             var head = Moved(sideBoxes[0], dx, dy);
@@ -199,24 +273,22 @@ internal sealed class TyresWidget : HudWidget
                 bool unit = room >= (lineH + unitH) * 0.8f;
                 float numberY = unit ? meta.Bottom - (lineH + unitH) * 0.8f : meta.Bottom - lineH * 0.8f;
                 p.Text(PressureNumber(f.TyreColdPressure[i], v.Units), p.Small, p.P.Muted, new RectangleF(meta.X, numberY - lineH * 0.1f, meta.Width, lineH), HAlign.Left, VAlign.Center, false);
-                if (unit) p.Text(PressureUnit(v.Units), p.Label, p.P.Faint, new RectangleF(meta.X, meta.Bottom - unitH * 0.9f, meta.Width, unitH), HAlign.Left, VAlign.Center, false);
+                if (unit) p.Text(p.Measure(ColdUnit(v.Units), p.Label) <= meta.Width ? ColdUnit(v.Units) : PressureUnit(v.Units), p.Label, p.P.Faint, new RectangleF(meta.X, meta.Bottom - unitH * 0.9f, meta.Width, unitH), HAlign.Left, VAlign.Center, false);
             }
 
             var bars = Moved(parts[1], dx, dy);
             float gap = 3 * d, cw = (bars.Width - gap * 2) / 3, radius = p.CornerRadius(3);
-            float textH = p.LineHeight(p.Label) + 4 * d;
+            float textH = temps ? p.LineHeight(p.Label) + 2 * d : 0;
             for (int k = 0; k < 3; k++)
             {
-                var col = new RectangleF(bars.X + k * (cw + gap), bars.Y, cw, bars.Height);
+                var col = new RectangleF(bars.X + k * (cw + gap), bars.Y + textH, cw, bars.Height - textH);
                 p.Fill(col, track, radius);
                 var heat = temps ? Heat(p.P, _temps[k], low, high) : p.P.Slate;
                 double left = !wearOn ? 1 : _tread[k] is { } t && double.IsFinite(t) ? Math.Clamp(t, 0, 1) : 0;
                 float h = (float)(col.Height * left);
                 if (h > 0.5f) p.Fill(new RectangleF(col.X, col.Bottom - h, col.Width, h), heat, radius);
                 if (!temps) continue;
-                var label = new RectangleF(col.X, col.Y + 2 * d, col.Width, textH - 2 * d);
-                var ink = col.Bottom - h < label.Bottom ? HudPalette.On(heat) : p.P.Heading;
-                p.Text(TempNumber(_temps[k], v.Units), p.Label, ink, label, HAlign.Center, VAlign.Center, false);
+                p.Text(TempNumber(_temps[k], v.Units), p.Label, p.P.Heading, new RectangleF(col.X, bars.Y, col.Width, textH - 2 * d), HAlign.Center, VAlign.Center, false);
             }
         }
     }
@@ -227,12 +299,22 @@ internal sealed class TyresWidget : HudWidget
         int low = v.Options.Int("low"), high = v.Options.Int("high");
         bool pressure = v.Options.Bool("pressure"), temps = v.Options.Bool("temps"), wearOn = v.Options.Bool("wear");
         float topH = p.LineHeight(p.Bold), stripeH = 6 * d, lineH = p.LineHeight(p.Small), between = 4 * d;
-        float used = topH + (temps ? between + stripeH : 0) + (pressure || temps ? between + lineH : 0);
+        bool showStripe = temps, showLine = pressure || temps;
+        float used = topH + (showStripe ? between + stripeH : 0) + (showLine ? between + lineH : 0);
+        int gaps = (showStripe ? 1 : 0) + (showLine ? 1 : 0);
+        if (used > area.Height + 1 && gaps > 0)
+        {
+            float squeezed = Math.Max(1 * d, between - (used - area.Height) / gaps);
+            used -= (between - squeezed) * gaps;
+            between = squeezed;
+        }
+        if (used > area.Height + 1 && showLine) { showLine = false; used -= between + lineH; }
+        if (used > area.Height + 1 && showStripe) { showStripe = false; used -= between + stripeH; }
         float y = area.Y + Math.Max(0, (area.Height - used) / 2);
         var firstInner = new RectangleF(area.X, area.Y, cw, area.Height).Inflated(-7 * d, 0);
         Span<RectangleF> parts = stackalloc RectangleF[3];
         p.Arrange(v, "tyres.strip", new RectangleF(firstInner.X, y, firstInner.Width, used), false, between, StripParts,
-            stackalloc float[] { topH, temps ? stripeH : -1, pressure || temps ? lineH : -1 }, parts);
+            stackalloc float[] { topH, showStripe ? stripeH : -1, showLine ? lineH : -1 }, parts);
         for (int i = 0; i < 4; i++)
         {
             float dx = i * cw;
@@ -244,14 +326,14 @@ internal sealed class TyresWidget : HudWidget
             var top = Moved(parts[0], dx, 0);
             p.Text(Names[i], p.SmallBold, p.P.AccentText, top, HAlign.Left, VAlign.Center, false);
             if (wearOn) p.Number(WearText(wear), p.Bold, wear is { } ww ? WearColor(p, ww) : p.P.Faint, top, HAlign.Right, VAlign.Center);
-            if (temps)
+            if (showStripe)
             {
                 var stripe = Moved(parts[1], dx, 0);
                 float gap = 2 * d, sw = (stripe.Width - gap * 2) / 3;
                 for (int k = 0; k < 3; k++)
                     p.Fill(new RectangleF(stripe.X + k * (sw + gap), stripe.Y, sw, stripe.Height), Heat(p.P, _temps[k], low, high), p.CornerRadius(2));
             }
-            if (!pressure && !temps) continue;
+            if (!showLine) continue;
             var line = Moved(parts[2], dx, 0);
             if (pressure) p.Text(PressureNumber(f.TyreColdPressure[i], v.Units), p.Small, p.P.Muted, line, HAlign.Left, VAlign.Center, false);
             if (temps) p.Text(TempNumber(_temps[1], v.Units, "°"), p.Small, p.P.Muted, line, HAlign.Right, VAlign.Center, false);

@@ -50,7 +50,7 @@ internal static class HudNight
     public static HudAppearance Look(HudAppearance look) => new()
     {
         Colors = look.Colors, Custom = look.Custom, Background = Math.Max(look.Background, 90), FontScale = look.FontScale,
-        Density = look.Density, Corner = look.Corner, ReducedMotion = look.ReducedMotion, Outline = true,
+        Density = look.Density, Corner = look.Corner, ReducedMotion = look.ReducedMotion, Outline = true, Font = look.Font,
     };
 
     internal static HudPalette Build(Color tint)

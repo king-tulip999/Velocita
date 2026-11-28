@@ -1558,23 +1558,23 @@
     "kind": "tab"
   },
   {
-    "title": "Look",
+    "title": "Appearance",
     "page": "hud",
     "section": null,
     "anchor": "simracing.hud",
     "tabs": [
-      "Look"
+      "Appearance"
     ],
     "where": "iRacing Overlay",
     "kind": "tab"
   },
   {
-    "title": "When shown",
+    "title": "Visibility",
     "page": "hud",
     "section": null,
     "anchor": "simracing.hud",
     "tabs": [
-      "When shown"
+      "Visibility"
     ],
     "where": "iRacing Overlay",
     "kind": "tab"
@@ -2548,7 +2548,7 @@
     "kind": "row"
   },
   {
-    "title": "Background",
+    "title": "Background opacity",
     "page": "hud",
     "section": null,
     "anchor": "simracing.hud.settings",
@@ -2559,7 +2559,7 @@
     "kind": "row"
   },
   {
-    "title": "Corners",
+    "title": "Corner radius",
     "page": "hud",
     "section": null,
     "anchor": "simracing.hud.settings",
@@ -2581,7 +2581,7 @@
     "kind": "setting"
   },
   {
-    "title": "Arranging on screen",
+    "title": "Widget positioning",
     "page": "hud",
     "section": null,
     "anchor": "simracing.hud.settings",
@@ -2614,7 +2614,7 @@
     "kind": "setting"
   },
   {
-    "title": "Grid",
+    "title": "Grid spacing",
     "page": "hud",
     "section": null,
     "anchor": "simracing.hud.settings",
@@ -2625,7 +2625,7 @@
     "kind": "row"
   },
   {
-    "title": "Keybinds",
+    "title": "Shortcuts",
     "page": "hud",
     "section": null,
     "anchor": "simracing.hud.settings",
@@ -3006,7 +3006,7 @@
     "kind": "setting"
   },
   {
-    "title": "Use this layout for",
+    "title": "Layout assignments",
     "page": "hud",
     "section": null,
     "anchor": "simracing.hud",
@@ -3042,7 +3042,7 @@
     "kind": "action"
   },
   {
-    "title": "Default options",
+    "title": "Reset to defaults",
     "page": "hud",
     "section": null,
     "anchor": "simracing.hud",
@@ -4017,7 +4017,7 @@
     "kind": "setting"
   },
   {
-    "title": "Window",
+    "title": "Window behavior",
     "page": "settings",
     "section": "general",
     "anchor": "settings.window",
@@ -4080,7 +4080,7 @@
     "kind": "action"
   },
   {
-    "title": "GRR League page",
+    "title": "GRR League",
     "page": "settings",
     "section": "general",
     "anchor": "settings.grr",
@@ -4089,7 +4089,7 @@
     "kind": "setting"
   },
   {
-    "title": "Sim Racing Tools page",
+    "title": "Sim Racing Tools",
     "page": "settings",
     "section": "general",
     "anchor": "settings.simtools",
@@ -4098,7 +4098,7 @@
     "kind": "setting"
   },
   {
-    "title": "iRacing Overlay page",
+    "title": "iRacing Overlay",
     "page": "settings",
     "section": "general",
     "anchor": "settings.overlaypage",
@@ -4107,7 +4107,7 @@
     "kind": "setting"
   },
   {
-    "title": "Session Stats page",
+    "title": "Session Stats",
     "page": "settings",
     "section": "general",
     "anchor": "settings.statspage",
@@ -4269,7 +4269,7 @@
     "kind": "action"
   },
   {
-    "title": "Back to defaults",
+    "title": "Reset to defaults",
     "page": "settings",
     "section": "general",
     "anchor": "settings.reset",

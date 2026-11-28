@@ -76,7 +76,7 @@ internal sealed class GForceWidget : HudWidget
         float d = p.Density;
         var log = v.Race.GForce;
         string right = log.Lap.Any ? GUnit(log.Lap.Combined, " g") : RaceFormat.Missing;
-        var area = p.Header("G-force", Wide(p) ? PooledText.Concat("Peak ", right) : null, p.P.Heading);
+        var area = p.Header("G-force", Wide(p) ? PooledText.Concat("Peak ", right) : null, p.P.AccentText);
         p.NeedBelow(area, 176 * d);
         float tileW = 96 * d, gap = 5 * d;
         float s = Math.Min(area.Height, area.Width);
@@ -87,7 +87,7 @@ internal sealed class GForceWidget : HudWidget
         p.Arrange(v, "gforce.circle", area, true, gap, CircleParts, stackalloc float[] { tiles ? s : 0, tiles ? 0 : -1 }, parts);
         var box = tiles ? new RectangleF(parts[0].X, parts[0].Y, s, s) : new RectangleF(area.X + (area.Width - s) / 2, area.Y, s, s);
         p.Tile(box);
-        Friction(p, v, box.Inflated(-6 * d, -6 * d), true, true);
+        Friction(p, v, box.Inflated(-6 * d, -6 * d), true, true, log.Lap);
         if (!tiles) return;
         var col = new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, s);
         float th = (col.Height - gap * 2) / 3;
@@ -112,7 +112,7 @@ internal sealed class GForceWidget : HudWidget
         if (bar is { } b) p.Fill(new RectangleF(r.X + 4 * d, r.Bottom - 3 * d, (float)Math.Clamp(b, 0, 1) * (r.Width - 8 * d), 2 * d), p.P.Accent);
     }
 
-    private void Friction(HudPainter p, HudView v, RectangleF box, bool labels, bool trail)
+    private void Friction(HudPainter p, HudView v, RectangleF box, bool labels, bool trail, GLap lapPeaks)
     {
         float d = p.Density;
         double scale = Scale(v);
@@ -120,20 +120,17 @@ internal sealed class GForceWidget : HudWidget
         if (r < 8 * d) return;
         var g = p.G;
         p.Dot(cx, cy, r, p.Solid(p.Sunken(0.3), 230));
-        g.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.LineStrong, 200), 1.5f * d), cx - r, cy - r, r * 2, r * 2);
+        g.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.LineStrong, 220), 1.5f * d), cx - r, cy - r, r * 2, r * 2);
         for (int ring = 1; ring < scale; ring++)
         {
             float rr = (float)(r * ring / scale);
-            g.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.LineStrong, 120), d), cx - rr, cy - rr, rr * 2, rr * 2);
+            g.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.LineStrong, 150), d), cx - rr, cy - rr, rr * 2, rr * 2);
         }
-        p.Line(cx - r + 2 * d, cy, cx + r - 2 * d, cy, HudPalette.Alpha(p.P.LineStrong, 110));
-        p.Line(cx, cy - r + 2 * d, cx, cy + r - 2 * d, HudPalette.Alpha(p.P.LineStrong, 110));
+        p.Line(cx - r + 2 * d, cy, cx + r - 2 * d, cy, HudPalette.Alpha(p.P.LineStrong, 170));
+        p.Line(cx, cy - r + 2 * d, cx, cy + r - 2 * d, HudPalette.Alpha(p.P.LineStrong, 170));
         var log = v.Race.GForce;
-        if (log.Lap.Any && log.Lap.Combined > 0.05)
-        {
-            float pr = (float)(r * Math.Min(1, log.Lap.Combined / scale));
-            g.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.Accent, 110), 1.5f * d), cx - pr, cy - pr, pr * 2, pr * 2);
-        }
+        if (log.HasBest) Envelope(p, cx, cy, r, scale, log.Best, HudPalette.Alpha(p.P.Text, 150), 1.5f * d);
+        if (lapPeaks.Any) Envelope(p, cx, cy, r, scale, lapPeaks, HudPalette.Alpha(p.P.Accent, 200), 2 * d);
         if (labels && r >= 50 * d)
         {
             var tiny = p.Tiny;
@@ -159,8 +156,8 @@ internal sealed class GForceWidget : HudWidget
             {
                 var a = At(_lat[i - 1], _lon[i - 1]);
                 var b = At(_lat[i], _lon[i]);
-                double fresh = 1 - Math.Clamp(_age[i] / GForceLog.TrailSeconds, 0, 1);
-                p.Line(a.X, a.Y, b.X, b.Y, HudPalette.Alpha(p.P.Accent, (int)(30 + 140 * fresh)), Math.Max(1.5f, 3 * d * (float)(0.5 + 0.5 * fresh)));
+                double fresh = Math.Round((1 - Math.Clamp(_age[i] / GForceLog.TrailSeconds, 0, 1)) * TrailSteps) / TrailSteps;
+                p.Line(a.X, a.Y, b.X, b.Y, HudPalette.Alpha(p.P.Accent, (int)(30 + 140 * fresh)), MathF.Round(Math.Max(1.5f, 3 * d * (float)(0.5 + 0.5 * fresh)) * 2) / 2);
             }
         }
         if (LatG(v) is { } la && LongG(v) is { } lo)
@@ -170,6 +167,25 @@ internal sealed class GForceWidget : HudWidget
             p.Dot(at.X, at.Y, dr, p.P.Accent);
             g.DrawEllipse(p.Pen(p.P.Heading, Math.Max(1, 2 * d * dr / (7.5f * d))), at.X - dr, at.Y - dr, dr * 2, dr * 2);
         }
+    }
+
+    private const int TrailSteps = 6;
+
+    private static void Envelope(HudPainter p, float cx, float cy, float r, double scale, GLap peaks, Color color, float width)
+    {
+        float Rad(double g) => (float)(r * Math.Clamp(g / scale, 0, 1));
+        float left = Rad(peaks.Left), right = Rad(peaks.Right), brake = Rad(peaks.Brake), accel = Rad(peaks.Accel);
+        var pen = p.Pen(color, width);
+        Quarter(p, pen, cx, cy, right, brake, 270);
+        Quarter(p, pen, cx, cy, left, brake, 180);
+        Quarter(p, pen, cx, cy, left, accel, 90);
+        Quarter(p, pen, cx, cy, right, accel, 0);
+    }
+
+    private static void Quarter(HudPainter p, Pen pen, float cx, float cy, float rx, float ry, float start)
+    {
+        if (rx < 1 || ry < 1) return;
+        p.G.DrawArc(pen, cx - rx, cy - ry, rx * 2, ry * 2, start, 90);
     }
 
     private void DrawBars(HudPainter p, HudView v)
@@ -298,20 +314,24 @@ internal sealed class GForceWidget : HudWidget
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "gforce.compare", area, false, 6 * d, CompareParts, stackalloc float[] { 0, showFoot ? footH : -1 }, parts);
         var top = parts[0];
+        rowH = Math.Clamp((top.Height - headH) / 3, rowH, rowH * 1.6f);
+        tableH = headH + rowH * 3;
+        circle = Math.Min(tableH, Math.Min(120 * d, top.Width * 0.4f));
+        if (circle < 60 * d) circle = Math.Min(tableH, 84 * d);
         Span<RectangleF> sides = stackalloc RectangleF[2];
         p.Arrange(v, "gforce.compare.peaks", top, true, 8 * d, ComparePeaks, stackalloc float[] { showCircle ? circle : -1, 0 }, sides);
         if (showCircle)
         {
             var box = new RectangleF(sides[0].X, top.Y + (tableH - circle) / 2, circle, circle);
             p.Tile(box);
-            Friction(p, v, box.Inflated(-5 * d, -5 * d), false, true);
+            Friction(p, v, box.Inflated(-5 * d, -5 * d), false, true, shown);
         }
         var table = new RectangleF(sides[1].X, top.Y, sides[1].Width, tableH);
         float colW = 48 * d, nameW = 54 * d;
         int cols = 3;
         while (cols > 1 && nameW + colW * cols > table.Width) cols--;
         float c0 = table.Right - colW * cols;
-        p.Text(p.LabelText(last ? "Last" : "Lap"), p.Label, p.P.Muted, new RectangleF(c0, table.Y, colW, headH), HAlign.Right, VAlign.Center, false);
+        p.Text(p.LabelText(last ? "Last" : "Lap"), p.Label, showCircle ? p.P.AccentText : p.P.Muted, new RectangleF(c0, table.Y, colW, headH), HAlign.Right, VAlign.Center, false);
         if (cols > 1) p.Text(p.LabelText("Best"), p.Label, p.P.Muted, new RectangleF(c0 + colW, table.Y, colW, headH), HAlign.Right, VAlign.Center, false);
         if (cols > 2) p.Text("Δ", p.Label, p.P.Muted, new RectangleF(c0 + colW * 2, table.Y, colW, headH), HAlign.Right, VAlign.Center, false);
         float y = table.Y + headH;

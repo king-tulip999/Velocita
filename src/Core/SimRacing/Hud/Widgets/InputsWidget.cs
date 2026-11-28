@@ -292,7 +292,7 @@ internal sealed partial class InputsWidget : HudWidget
         bool shifting = live.Rpm is { } rpm && rpm >= sc.Shift;
         bool dark = live.Limiter && !FlashOn(p, live.Now, LimiterHz);
         var on = shifting ? ShiftColor(p) : p.P.Text;
-        var off = HudPalette.Alpha(p.P.Muted, 31);
+        var off = HudPalette.Alpha(p.P.Muted, 46);
         float w = (r.Width - gap * (count - 1)) / count;
         for (int i = 0; i < count; i++)
             p.Fill(new RectangleF(r.X + i * (w + gap), r.Y, w, r.Height), i < lit && !dark ? on : off, Round(p, Math.Min(S(3), Math.Min(w, r.Height) / 2)));

@@ -21,7 +21,8 @@ internal sealed class TrafficWidget : HudWidget
         HudOption.Bool("sameClass", "Include my class", false),
     };
 
-    private const double TextEvery = 0.3, MeetWithin = 120;
+    private const double ThreatGlow = 0.35;
+    private const double TextEvery = 0.3, MeetWithin = 120, LeaveMargin = 0.5;
     private const string BlueFlag = "BLUE FLAG";
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private static readonly string Seconds = " " + Core.Services.Units.S, Behind = Seconds + " behind", Ahead = Seconds + " ahead", BothWays = Seconds + " both ways";
@@ -33,7 +34,7 @@ internal sealed class TrafficWidget : HudWidget
     private readonly TrafficMotion _motion = new();
     private readonly double[] _gap = new double[TelemetryFrame.MaxCars], _gapText = new double[TelemetryFrame.MaxCars], _textAt = new double[TelemetryFrame.MaxCars];
     private readonly double?[] _meet = new double?[TelemetryFrame.MaxCars];
-    private readonly bool[] _threat = new bool[TelemetryFrame.MaxCars], _closing = new bool[TelemetryFrame.MaxCars];
+    private readonly bool[] _threat = new bool[TelemetryFrame.MaxCars], _closing = new bool[TelemetryFrame.MaxCars], _inside = new bool[TelemetryFrame.MaxCars];
     private int? _urgent;
     private float _blue;
 
@@ -51,9 +52,12 @@ internal sealed class TrafficWidget : HudWidget
         double? myLap = FieldOrder.LapTimeOf(f, me);
         for (int i = 0; i < TelemetryFrame.MaxCars; i++)
         {
+            bool was = _inside[i];
+            _inside[i] = false;
             if (i == me || !f.CarActive(i) || f.CarOnPitRoad[i] || !same && FieldOrder.ClassOf(f, i) == myClass) continue;
-            if (FieldOrder.GapSeconds(f, me, i, v.Race.Profile) is not { } g || Math.Abs(g) > window) continue;
+            if (FieldOrder.GapSeconds(f, me, i, v.Race.Profile) is not { } g || Math.Abs(g) > window + (was ? LeaveMargin : 0)) continue;
             if (PullingAway(g, v.Race.Gaps.Trend(i), Faster(FieldOrder.LapTimeOf(f, i), myLap))) continue;
+            _inside[i] = true;
             _cars.Add((i, g));
         }
         _cars.Sort((a, b) => Math.Abs(a.Gap).CompareTo(Math.Abs(b.Gap)));
@@ -116,7 +120,7 @@ internal sealed class TrafficWidget : HudWidget
             Gather(v);
             double? myLap = FieldOrder.LapTimeOf(f, me);
             int max = v.Options.Int("max");
-            for (int i = 0; i < _cars.Count && i < max; i++)
+            for (int i = 0; i < _cars.Count; i++)
             {
                 var (car, gap) = _cars[i];
                 bool closing = v.Race.Gaps.Trend(car) is < -0.01;
@@ -131,20 +135,26 @@ internal sealed class TrafficWidget : HudWidget
                     _gapText[car] = gap;
                     _meet[car] = closing ? v.Race.Gaps.TimeToCatch(car, gap) : null;
                 }
-                _shown.Add((car, gap));
-                _threats.Add(threat);
-                _closings.Add(closing);
             }
+            for (int pass = 0; pass < 3; pass++)
+                for (int i = 0; i < _cars.Count && _shown.Count < max; i++)
+                {
+                    var (car, gap) = _cars[i];
+                    int rank = _threat[car] ? 0 : _closing[car] ? 1 : 2;
+                    if (rank != pass) continue;
+                    _shown.Add((car, gap));
+                    _threats.Add(_threat[car]);
+                    _closings.Add(_closing[car]);
+                }
         }
-        double pulse = p.ReducedMotion ? 0.5 : 0.5 + 0.5 * Math.Sin(v.Now * 4);
-        if (timeline) DrawTimeline(p, v, f, area, window, pulse);
-        else DrawLadder(p, v, f, area, window, pulse);
+        if (timeline) DrawTimeline(p, v, f, area, window, ThreatGlow);
+        else DrawLadder(p, v, f, area, window, ThreatGlow);
     }
 
     private static readonly string[] LadderParts = { "rail", "class", "name", "status", "gap" };
     private static readonly string[] TimelineParts = { "axis", "callout" };
 
-    private void DrawLadder(HudPainter p, HudView v, TelemetryFrame f, RectangleF area, double window, double pulse)
+    private void DrawLadder(HudPainter p, HudView v, TelemetryFrame f, RectangleF area, double window, double glow)
     {
         float d = p.Density, rowH = RowHeight(p), h = rowH - 2 * d;
         int fits = Math.Max(1, (int)((area.Height + 2 * d) / rowH));
@@ -179,10 +189,14 @@ internal sealed class TrafficWidget : HudWidget
         {
             if (!_motion.Visible(car, out float y, out float a)) continue;
             bool threat = _threat[car];
-            if (threat) p.Fill(new RectangleF(left, y, right - left, h), Faded(HudPalette.Alpha(p.P.Warn, (int)Math.Round((0.1 + 0.12 * pulse) * 255)), a), Round(p, 4));
+            if (threat)
+            {
+                p.Fill(new RectangleF(left, y, right - left, h), Faded(HudPalette.Alpha(p.P.Warn, (int)Math.Round((0.1 + 0.12 * glow) * 255)), a), Round(p, 4));
+                p.Fill(new RectangleF(left, y, 3 * d, h), Faded(p.P.Warn, a));
+            }
             ClassPill(p, f, PillBox(cols[1].X + 8 * d, y, h, d), car, a);
             p.Text(NameOf(f, car), p.Body, Faded(p.P.Text, a), RectangleF.FromLTRB(cols[2].X, y, cols[2].Right, y + h));
-            string status = threat ? _meet[car] is { } t && t < MeetWithin ? PooledText.Number("in ", t, "0", Inv, Seconds) : "" : _closing[car] ? "catching" : "";
+            string status = !_closing[car] ? "" : _meet[car] is { } t && t < MeetWithin ? PooledText.Number("in ", t, "0", Inv, Seconds) : "closing";
             p.Text(status, p.Small, Faded(threat ? p.P.WarnText : p.P.Muted, a), RectangleF.FromLTRB(statusLeft, y, cols[3].Right, y + h), HAlign.Right);
             p.Text(PooledText.Number(_gapText[car] > 0 ? "+" : "−", Math.Abs(_gapText[car]), "0.0", Inv), p.Bold, Faded(threat ? p.P.WarnText : p.P.Text, a), RectangleF.FromLTRB(cols[4].X, y, cols[4].Right - 8 * d, y + h), HAlign.Right);
         }
@@ -197,7 +211,7 @@ internal sealed class TrafficWidget : HudWidget
         }
     }
 
-    private void DrawTimeline(HudPainter p, HudView v, TelemetryFrame f, RectangleF area, double window, double pulse)
+    private void DrawTimeline(HudPainter p, HudView v, TelemetryFrame f, RectangleF area, double window, double glow)
     {
         float d = p.Density;
         foreach (var (car, _) in _shown) _motion.Show(car, 0);
@@ -233,9 +247,9 @@ internal sealed class TrafficWidget : HudWidget
         p.Fill(new RectangleF(x0 - 3 * d, ay - 10 * d, 6 * d, 20 * d), p.P.Player, Round(p, 3));
 
         _placed.Clear();
-        foreach (var (car, _) in _shown) TimelineCar(p, f, car, ay, left, width, window, pulse, pills);
+        foreach (var (car, _) in _shown) TimelineCar(p, f, car, ay, left, width, window, glow, pills);
         for (int car = 0; car < TelemetryFrame.MaxCars; car++)
-            if (!_motion.Live(car)) TimelineCar(p, f, car, ay, left, width, window, pulse, pills);
+            if (!_motion.Live(car)) TimelineCar(p, f, car, ay, left, width, window, glow, pills);
 
         if (!callout) return;
         _urgent = PickUrgent(_urgent, _shown, _threats, _closings);
@@ -262,12 +276,12 @@ internal sealed class TrafficWidget : HudWidget
         p.Text(NameOf(f, u), p.Body, p.P.Text, RectangleF.FromLTRB(box.X + 54 * d, box.Y, box.Right - 16 * d - mw, box.Bottom));
     }
 
-    private void TimelineCar(HudPainter p, TelemetryFrame f, int car, float ay, float left, float width, double window, double pulse, bool pills)
+    private void TimelineCar(HudPainter p, TelemetryFrame f, int car, float ay, float left, float width, double window, double glow, bool pills)
     {
         if (!_motion.Visible(car, out _, out float a)) return;
         float d = p.Density, x = TimelineX(_gap[car], window, left, width);
         var color = ClassColor(p, f, car);
-        if (_threat[car]) p.Dot(x, ay, (float)(8 + 3 * pulse) * d, Faded(HudPalette.Alpha(p.P.Warn, (int)Math.Round((0.25 + 0.3 * pulse) * 255)), a));
+        if (_threat[car]) p.Dot(x, ay, (float)(8 + 3 * glow) * d, Faded(HudPalette.Alpha(p.P.Warn, (int)Math.Round((0.25 + 0.3 * glow) * 255)), a));
         p.Dot(x, ay, 6 * d, Faded(HudPalette.Alpha(p.PanelColor, 255), a));
         p.Dot(x, ay, 4.5f * d, Faded(color, a));
         if (!pills) return;
@@ -310,15 +324,26 @@ internal sealed class TrafficWidget : HudWidget
     }
 }
 
-internal sealed class RadarWidget : HudWidget
+internal sealed partial class RadarWidget : HudWidget
 {
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
-        HudOption.Number("range", "Range", 20, 8, 60, 1, Units.M, "How far ahead and behind cars show"),
+        HudOption.Choice("style", "Style", Lanes,
+            new HudChoice(Lanes, "Lanes", "Ahead, behind and beside you in three lanes"),
+            new HudChoice(TrackStyle, "Track radar", "Round, all the way around you, on the shape of the track, so corners and the other side of a hairpin show. Halo until the track has a map"),
+            new HudChoice(HaloStyle, "Halo", "Round, all the way around you, with the cars straightened into lanes and a ring that lights up toward close cars. Works without a track map")),
+        HudOption.Number("range", "Range", 20, 8, 80, 1, Units.M, "How far around you cars show"),
         HudOption.Bool("distances", "Distances", true, "To the nearest car ahead and behind"),
+        HudOption.Bool("rings", "Distance rings", true),
+        HudOption.Bool("sideLanes", "Cars beside you in a lane", true, "From iRacing's car left / car right warning. A car keeps the side it came alongside on; two cars arriving level at once may swap"),
+        HudOption.Bool("offTrack", "Off-track cars", true, "Ringed in amber. iRacing says a car is off the track, not where it went, so it stays on the track's line"),
+        HudOption.Bool("glow", "Glow toward close cars", true, "On the rim, in the direction of each car within range"),
+        HudOption.Bool("arrows", "Arrows for cars just out of range", true, "On the rim, up to about twice the range"),
+        HudOption.Choice("carColors", "Car colors", "distance", new HudChoice("distance", "By how close"), new HudChoice("class", "By class")),
     };
 
     private const float ClosingRate = 0.2f;
+    private const double NearMetres = 3, CloseMetres = 8;
 
     private readonly RadarSlide _slide = new();
     private readonly List<(double Offset, double Lateral)> _placed = new();
@@ -326,8 +351,15 @@ internal sealed class RadarWidget : HudWidget
     private readonly Dictionary<int, (double Offset, double At, double Rate)> _rates = new();
     private readonly PointF[] _marker = new PointF[3];
 
-    public override bool HasContent(HudView v) =>
-        v.Frame.Driving && (RadarModel.Alongside(v.Frame.Sides) > 0 || v.Race.Radar.Gather(v.Frame, v.Options.Number("range")).Count > 0);
+    private bool _near;
+
+    public override bool HasContent(HudView v)
+    {
+        if (!v.Frame.Driving) return _near = false;
+        if (RadarModel.Alongside(v.Frame.Sides) > 0) return _near = true;
+        double range = v.Options.Number("range");
+        return _near = v.Race.Radar.Gather(v.Frame, _near ? range + Math.Max(3, range * 0.15) : range).Count > 0;
+    }
 
     private double Rate(int car, double offset, double now)
     {
@@ -350,6 +382,11 @@ internal sealed class RadarWidget : HudWidget
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v)) return;
+        if (v.Options.Choice("style") is var style && style != Lanes)
+        {
+            DrawAround(p, v, style);
+            return;
+        }
         var f = v.Frame;
         double range = v.Options.Number("range"), now = v.Now;
         var cars = v.Race.Radar.Gather(f, range);
@@ -361,6 +398,8 @@ internal sealed class RadarWidget : HudWidget
         float cx = area.X + area.Width / 2, cy = area.Y + area.Height / 2;
         float scale = (float)(area.Height / 2 / range);
         float meH = length is { } l ? (float)(l * scale) : carW * 1.8f;
+        carW = Math.Min(carW, Math.Max(meH * 0.5f, laneW * 0.3f));
+        var edge = RadarAroundDraw.Edge(p);
 
         _placed.Clear();
         double leftK = 0, rightK = 0;
@@ -376,6 +415,9 @@ internal sealed class RadarWidget : HudWidget
 
         SideWash(p, cx - laneW, laneW, area, leftK);
         SideWash(p, cx + laneW, laneW, area, rightK);
+        var sides = f.Sides;
+        if (sides is CarSides.Left or CarSides.LeftRight or CarSides.TwoLeft) SideBar(p, Math.Max(p.Bounds.X + 2 * p.Density, cx - laneW * 1.5f - 1), area, sides == CarSides.TwoLeft);
+        if (sides is CarSides.Right or CarSides.LeftRight or CarSides.TwoRight) SideBar(p, Math.Min(p.Bounds.Right - 2 * p.Density, cx + laneW * 1.5f + 1) - BarWidth(p, sides == CarSides.TwoRight), area, sides == CarSides.TwoRight);
         var guide = HudPalette.Alpha(p.P.LineStrong, 230);
         p.Line(cx - laneW / 2, area.Y, cx - laneW / 2, area.Bottom, guide);
         p.Line(cx + laneW / 2, area.Y, cx + laneW / 2, area.Bottom, guide);
@@ -405,9 +447,9 @@ internal sealed class RadarWidget : HudWidget
                 continue;
             }
             float top = length is null ? cy - meH / 2 : cy - (float)(offset * scale) - meH / 2;
-            p.Fill(new RectangleF(x - w / 2, top + 1, w, Math.Max(2, meH - 2)), color, p.CornerRadius(3));
+            RadarAroundDraw.Silhouette(p, new RectangleF(x - w / 2, top + 1, w, Math.Max(2, meH - 2)), color, edge);
         }
-        p.Fill(new RectangleF(cx - carW / 2, cy - meH / 2, carW, meH), p.P.Heading, p.CornerRadius(3));
+        RadarAroundDraw.Silhouette(p, new RectangleF(cx - carW / 2, cy - meH / 2, carW, meH), p.P.Heading, edge, p.P.Player);
 
         if (v.Options.Bool("distances"))
         {
@@ -427,6 +469,11 @@ internal sealed class RadarWidget : HudWidget
         if (k > 0.01) p.Fill(new RectangleF(center - laneW / 2 + 2, area.Y, laneW - 4, area.Height), HudPalette.Alpha(p.P.Danger, (int)(41 * k)));
     }
 
+    private static float BarWidth(HudPainter p, bool two) => (two ? 5 : 3) * p.Density;
+
+    private static void SideBar(HudPainter p, float x, RectangleF area, bool two) =>
+        p.Fill(new RectangleF(x, area.Y, BarWidth(p, two), area.Height), p.P.Danger, p.CornerRadius(3));
+
     private static void Tick(HudPainter p, float cx, float laneW, float y)
     {
         p.Line(cx - laneW / 2 - 3, y, cx - laneW / 2, y, p.P.Faint);
@@ -438,14 +485,16 @@ internal sealed class RadarWidget : HudWidget
         if (car is not { } c) return;
         float lh = textBox.Height;
         float y = Math.Clamp(cy - (float)(c.Offset * scale), area.Y + lh / 2, area.Bottom - lh / 2);
-        double gap = Math.Max(0, Math.Abs(c.Offset) - (length ?? 0));
-        p.Text(RaceFormat.Distance(gap, v.Units), font, p.P.WarnText, textBox with { Y = y - lh / 2 }, HAlign.Left, VAlign.Center, false);
+        double gap = Math.Max(0, Math.Abs(c.Offset) - (length ?? RadarAround.DefaultCarLength));
+        string text = RaceFormat.Distance(gap, v.Units);
+        var ink = gap < NearMetres ? p.P.DangerText : gap < CloseMetres ? p.P.WarnText : p.P.Muted;
+        p.Text(length is null ? RaceFormat.About(text) : text, font, ink, textBox with { Y = y - lh / 2 }, HAlign.Left, VAlign.Center, false);
         if (Rate(c.CarIdx, c.Offset, now) <= ClosingRate) return;
         float d = c.Offset > 0 ? 1 : -1, h = marker / 2;
         _marker[0] = new PointF(tx, y - h * d);
         _marker[1] = new PointF(tx + marker, y - h * d);
         _marker[2] = new PointF(tx + marker / 2, y + h * d);
-        p.G.FillPolygon(p.Brush(p.P.WarnText), _marker);
+        p.G.FillPolygon(p.Brush(ink), _marker);
     }
 }
 

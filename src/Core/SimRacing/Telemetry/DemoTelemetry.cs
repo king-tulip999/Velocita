@@ -93,9 +93,9 @@ internal sealed class DemoTelemetry
             NumCarClasses = 3,
             Sessions = new[]
             {
-                new SessionEntry(0, SessionKind.Practice, "Practice", "PRACTICE", null, 1800),
-                new SessionEntry(1, SessionKind.Qualify, "Open Qualify", "QUALIFY", null, 600),
-                new SessionEntry(2, SessionKind.Race, "Race", "RACE", null, RaceSeconds),
+                new SessionEntry(0, SessionKind.Practice, "Practice", "PRACTICE", null, 1800, "moderate usage"),
+                new SessionEntry(1, SessionKind.Qualify, "Open Qualify", "QUALIFY", null, 600, "carry over"),
+                new SessionEntry(2, SessionKind.Race, "Race", "RACE", null, RaceSeconds, "carry over"),
             },
             Drivers = drivers,
             ByCar = byCar,

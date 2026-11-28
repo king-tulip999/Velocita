@@ -155,6 +155,16 @@ internal sealed partial class RaceHudWidgets
         _list.Dispatcher.BeginInvoke(ScrollToPicked, System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
+    internal void ShowLook(string kind, string? font)
+    {
+        if (Layout?.Widgets.FirstOrDefault(w => w.Kind == kind) is not { } w) return;
+        w.Font = font;
+        _selected = w.Id;
+        _tab = LookTab;
+        Fill();
+        _list.Dispatcher.BeginInvoke(ScrollToPicked, System.Windows.Threading.DispatcherPriority.ContextIdle);
+    }
+
     internal void ShowInVr(string kind)
     {
         if (Layout?.Widgets.FirstOrDefault(w => w.Kind == kind) is not { } w) return;
@@ -213,6 +223,7 @@ internal sealed partial class RaceHudWidgets
         if (Environment.TickCount64 - _heartbeat > 800 || !Root.IsLoaded) { StopPreview(); return; }
         if (_dragging) return;
         if (_preview is null || Selected() is not { } w) return;
+        if (_previewPaused && _section.Preview.Race.Frame.Simulated) return;
         _section.Preview.Advance(Host);
         DrawPreview(w);
     }
@@ -228,6 +239,7 @@ internal sealed partial class RaceHudWidgets
         _pin = (null, null);
         _laidSize = default;
         _previewHidden = null;
+        _sourceShown = null;
         _previewHighlight = null;
         _pickedCard = null;
         _context = null;
@@ -242,6 +254,20 @@ internal sealed partial class RaceHudWidgets
         var bar = WidgetBar(widgets, picked);
         _pickedCard = bar;
         body.Children.Add(bar);
+        var split = new Grid();
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var rail = WidgetRail(widgets);
+        split.Children.Add(rail);
+        split.SizeChanged += (_, e) =>
+        {
+            bool narrow = e.NewSize.Width < RailAutoFoldWidth;
+            if (narrow == _railNarrow) return;
+            _railNarrow = narrow;
+            _list.Dispatcher.BeginInvoke(Fill, System.Windows.Threading.DispatcherPriority.Background);
+        };
+        Grid.SetColumn(body, 1);
+        split.Children.Add(body);
         if (picked is null)
             body.Children.Add(new TextBlock { Text = "No widgets in this layout yet: add one.", Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap });
         else
@@ -250,7 +276,7 @@ internal sealed partial class RaceHudWidgets
             if (def is null) body.Children.Add(TitleCard(NameOf(picked), "This widget was made by a newer version of Velocita. It's kept, but not drawn.", null));
             if (def is not null) body.Children.Add(Editor(picked, def));
         }
-        _list.Content = body;
+        _list.Content = split;
         RiseIn(body);
         if (_preview is not null && Selected() is { } shown2)
         {
@@ -264,15 +290,15 @@ internal sealed partial class RaceHudWidgets
 
     private PanelTarget? _pendingTarget;
 
-    private const string LookTab = "Look", WhenTab = "When shown", PlacementTab = "Placement";
+    private const string LookTab = "Appearance", WhenTab = "Visibility", PlacementTab = "Placement";
 
     private const double ComboWidth = 194;
 
     private List<(string Tab, string Title, Func<List<FrameworkElement>> Rows)> CommonGroups(HudWidgetConfig w, HudWidgetDef def)
     {
         var groups = new List<(string Tab, string Title, Func<List<FrameworkElement>> Rows)>();
-        groups.Add((LookTab, "Panel and redraw", () => LookRows(w, def)));
-        groups.Add((WhenTab, "When shown", () => WhenRows(w, def)));
+        groups.Add((LookTab, "Panel and refresh rate", () => LookRows(w, def)));
+        groups.Add((WhenTab, "Visibility", () => WhenRows(w, def)));
         groups.Add((WhenTab, "VR", () => VrRows(w)));
         if (AppIdentity.SimHub) return groups;
         groups.Add((PlacementTab, "Placement", () => PlaceRows(w)));
@@ -304,11 +330,11 @@ internal sealed partial class RaceHudWidgets
     private List<FrameworkElement> LookRows(HudWidgetConfig w, HudWidgetDef def)
     {
         var look = new List<FrameworkElement>();
-        foreach (var colorRow in RaceHudSection.LookRows(S.Appearance, () => { Changed(); if (_preview is not null) DrawPreview(w); }, () => _list.Dispatcher.BeginInvoke(Fill, System.Windows.Threading.DispatcherPriority.Background), (t, d, c, _) => SettingRows.Row(t, d, true, c)))
-            look.Add((FrameworkElement)colorRow);
+        void Redraw() { Changed(); if (_preview is not null) DrawPreview(w); }
+        look.Add(SettingRows.Row("Font", null, true, Ui.Combo(RaceHudSection.FontChoices(S.Appearance.Font), w.Font, c => { w.Font = c.Id; Redraw(); }, ComboWidth)));
         look.Add(SettingRows.Row("Opacity", null, true, Ui.SliderWithValue(20, 100, w.Opacity, "{0:0}%", v => { w.Opacity = (int)v; Changed(); if (_preview is not null) DrawPreview(w); }, ComboWidth - 42, 5)));
         var background = Ui.SliderWithValue(0, 100, w.Background ?? S.Appearance.Background, "{0:0}%", v => { w.Background = (int)v; Changed(); if (_preview is not null) DrawPreview(w); }, ComboWidth - 42, 5);
-        var backgroundRow = SettingRows.Row("Background", null, true, background);
+        var backgroundRow = SettingRows.Row("Background opacity", null, true, background);
         backgroundRow.Visibility = w.Background is not null ? Visibility.Visible : Visibility.Collapsed;
         var own = Ui.Switch(w.Background is not null, on =>
         {
@@ -317,10 +343,10 @@ internal sealed partial class RaceHudWidgets
             Changed();
             if (_preview is not null) DrawPreview(w);
         });
-        look.Add(SettingRows.Row("Own background", "Off: uses the background from Overlay settings.", true, own));
+        look.Add(SettingRows.Row("Custom background", "Off: uses the background opacity from Overlay settings.", true, own));
         look.Add(backgroundRow);
         var rates = new[] { 0, 1, 2, 5, 10, 15, 20, 30, 60 }.Select(r => new Choice(r.ToString(), r == 0 ? def.MovingHz > 0 ? $"Default ({def.DefaultHz} per second, {def.MovingHz} while it moves)" : $"Default ({def.DefaultHz} per second)" : $"{r} per second"));
-        look.Add(SettingRows.Row("Redraw rate", null, true, Ui.Combo(rates, w.UpdateHz.ToString(), c => { w.UpdateHz = int.Parse(c.Id!); Changed(); }, ComboWidth)));
+        look.Add(SettingRows.Row("Refresh rate", null, true, Ui.Combo(rates, w.UpdateHz.ToString(), c => { w.UpdateHz = int.Parse(c.Id!); Changed(); }, ComboWidth)));
         return look;
     }
 
@@ -329,7 +355,7 @@ internal sealed partial class RaceHudWidgets
         var place = new List<FrameworkElement>();
         var monitors = HudHost.MonitorChoices().Select(m => new Choice(m.Id, m.Label)).ToList();
         place.Add(SettingRows.Row("Monitor", null, true, Ui.Combo(monitors, w.Monitor, c => { w.Monitor = c.Id!; Changed(); }, ComboWidth)));
-        place.Add(SettingRows.Row("Locked", "Can't be dragged while arranging on screen.", true, Ui.Switch(w.Locked, v => { w.Locked = v; Changed(); })));
+        place.Add(SettingRows.Row("Locked", "Can't be dragged while positioning widgets.", true, Ui.Switch(w.Locked, v => { w.Locked = v; Changed(); })));
         var scaleText = new TextBlock { Text = $"{w.Scale * 100:0}%", Style = Ui.Res<Style>("Body"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         var resetScale = Ui.LabeledButton("I.Undo", "Reset to 100%", () =>
         {
@@ -339,7 +365,7 @@ internal sealed partial class RaceHudWidgets
             Fill();
         }, "GhostButton");
         resetScale.Visibility = Math.Abs(w.Scale - 1) > 0.001 ? Visibility.Visible : Visibility.Collapsed;
-        place.Add(SettingRows.Row("Scale", "Drag the widget's corner while arranging on screen to scale it.", true,
+        place.Add(SettingRows.Row("Scale", "Drag the widget's corner while positioning widgets to scale it.", true,
             new StackPanel { Orientation = Orientation.Horizontal, Children = { scaleText, resetScale } }));
         var heightText = new TextBlock { Text = w.ScreenHeight > 0 ? $"{w.ScreenHeight:0} px" : "Auto", Style = Ui.Res<Style>("Body"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         var resetHeight = Ui.LabeledButton("I.Undo", "Reset to auto", () =>
@@ -350,7 +376,7 @@ internal sealed partial class RaceHudWidgets
             Fill();
         }, "GhostButton");
         resetHeight.Visibility = w.ScreenHeight > 0 ? Visibility.Visible : Visibility.Collapsed;
-        place.Add(SettingRows.Row("Height", "Drag the widget's bottom edge while arranging on screen. Auto fits the content; taller shows more rows where the widget has them.", true,
+        place.Add(SettingRows.Row("Height", "Drag the widget's bottom edge while positioning widgets. Auto fits the content; taller shows more rows where the widget has them.", true,
             new StackPanel { Orientation = Orientation.Horizontal, Children = { heightText, resetHeight } }));
         var home = Ui.LabeledButton("I.Target", "Bring back to the middle", () =>
         {
@@ -469,7 +495,7 @@ internal sealed partial class RaceHudWidgets
         rows.Add(placeButtons);
         rows.Add(SettingRows.Row("Curve around your head", "In OpenXR games only where the headset supports curved panels.", true, Ui.Switch(w.VrCurve, v => { w.VrCurve = v; Changed(); })));
         if (!AppIdentity.SimHub)
-            rows.Add(SettingRows.Row("Hide on the monitor", "Still shown while arranging.", true, Ui.Switch(w.VrOnly, v => { w.VrOnly = v; Changed(); })));
+            rows.Add(SettingRows.Row("Hide on the monitor", "Still shown while positioning widgets.", true, Ui.Switch(w.VrOnly, v => { w.VrOnly = v; Changed(); })));
         return rows;
     }
 
@@ -548,7 +574,7 @@ internal sealed partial class RaceHudWidgets
             ToolTipService.SetShowOnDisabled(dup, true);
         }
         actions.Children.Add(dup);
-        var reset = Ui.LabeledButton("I.Undo", "Default options", () =>
+        var reset = Ui.LabeledButton("I.Undo", "Reset to defaults", () =>
         {
             var before = new Dictionary<string, string>(w.Options, StringComparer.OrdinalIgnoreCase);
             w.Options.Clear();
@@ -573,25 +599,13 @@ internal sealed partial class RaceHudWidgets
         var def = picked is null ? null : HudCatalog.Find(picked.Kind);
         var name = TextFit.TipWhenTrimmed(new TextBlock
         {
-            Text = picked is null ? "No widgets" : NameOf(picked), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+            Text = picked is null ? "No widgets" : NameOf(picked), Style = Ui.Res<Style>("H2"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = WidgetPickWidth,
         });
-        var pick = new Button { Style = Ui.Res<Style>("MenuButton"), Width = WidgetPickWidth, Content = Ui.MenuFace(name), ToolTip = "Pick a widget to edit, show or hide widgets, or add one" };
-        System.Windows.Automation.AutomationProperties.SetName(pick, "Widget");
-        pick.Click += (_, _) => WidgetMenu(pick, widgets);
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { pick } };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { name } };
         if (picked is not null)
         {
             var w = picked;
-            var eye = Ui.IconButton(w.Enabled ? "I.Eye" : "I.EyeOff", w.Enabled ? "Shown in game: click to hide it" : "Hidden in game: click to show it", () =>
-            {
-                w.Enabled = !w.Enabled;
-                Changed();
-                Fill();
-            });
-            eye.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
-            eye.SetResourceReference(Control.ForegroundProperty, w.Enabled ? "Heading" : "TextMuted");
-            System.Windows.Automation.AutomationProperties.SetItemStatus(eye, w.Enabled ? "Shown" : "Hidden");
-            row.Children.Add(eye);
             string about = string.Join("\n\n", new[] { def?.Description, def?.Limits }.OfType<string>());
             if (about.Length > 0)
             {
@@ -600,8 +614,16 @@ internal sealed partial class RaceHudWidgets
                 tip.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
                 row.Children.Add(tip);
             }
+            var shown = Ui.PageSwitch("Show in game", Ui.Switch(w.Enabled, on =>
+            {
+                w.Enabled = on;
+                Changed();
+                Fill();
+            }));
+            shown.Margin = new Thickness(Ui.GroupGap, 0, 0, 0);
+            row.Children.Add(shown);
         }
-        var grid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+        var grid = new Grid { Margin = new Thickness(0, 0, 0, 12), MinHeight = 30 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(row);
@@ -616,7 +638,6 @@ internal sealed partial class RaceHudWidgets
 
     private const double WidgetPickWidth = 260;
     private const int AddWidgetColumns = 2;
-    private const int WidgetMenuRows = 8;
 
     internal static List<T> DownColumns<T>(IReadOnlyList<T> items, int columns)
     {
@@ -628,37 +649,134 @@ internal sealed partial class RaceHudWidgets
         return ordered;
     }
 
-    private void WidgetMenu(Button anchor, List<HudWidgetConfig> widgets)
+    private const double RailWidth = 184, RailFoldedWidth = 36, RailRowHeight = 30, RailAutoFoldWidth = 880;
+    private static bool _railFolded;
+    private bool _railNarrow;
+
+    private static bool Customized(HudWidgetConfig w) =>
+        w.Options.Count > 0 || w.Background is not null || w.Font is not null || w.UpdateHz > 0;
+
+    private FrameworkElement WidgetRail(List<HudWidgetConfig> widgets)
     {
-        var menu = new ContextMenu { PlacementTarget = anchor, MinWidth = WidgetPickWidth };
-        var layout = new FrameworkElementFactory(typeof(MenuColumns));
-        layout.SetValue(MenuColumns.RowsProperty, WidgetMenuRows);
-        layout.SetValue(MenuColumns.CellsProperty, widgets.Count);
-        menu.ItemsPanel = new ItemsPanelTemplate(layout);
+        var tile = new Tile { Style = Ui.Res<Style>("Inset"), Padding = new Thickness(0, 0, 0, 6), Margin = new Thickness(0, 0, Ui.PanelSpacing, 0), VerticalAlignment = VerticalAlignment.Stretch };
+        System.Windows.Automation.AutomationProperties.SetName(tile, "Widgets");
+        var fold = Ui.IconButton(_railFolded ? "I.SidebarOpen" : "I.SidebarClose", _railFolded ? "Show the widget list" : "Hide the widget list", () =>
+        {
+            _railFolded = !_railFolded;
+            Fill();
+        }, "QuietIconButton");
+        fold.VerticalAlignment = VerticalAlignment.Center;
+        if (_railFolded || _railNarrow)
+        {
+            tile.Width = RailFoldedWidth;
+            fold.HorizontalAlignment = HorizontalAlignment.Center;
+            fold.Margin = new Thickness(0, 6, 0, 0);
+            if (_railNarrow) fold.Visibility = Visibility.Collapsed;
+            var pickButton = Ui.IconButton("I.Layers", "Pick a widget", () => { }, "QuietIconButton");
+            pickButton.HorizontalAlignment = HorizontalAlignment.Center;
+            pickButton.Margin = new Thickness(0, 6, 0, 0);
+            pickButton.Click += (_, _) => PickMenu(pickButton, widgets);
+            var add = Ui.IconButton("I.Plus", "Add widget", () => { }, "QuietIconButton");
+            add.HorizontalAlignment = HorizontalAlignment.Center;
+            add.Margin = new Thickness(0, 4, 0, 0);
+            add.Click += (_, _) => AddMenu(add);
+            tile.Child = new StackPanel { Children = { fold, pickButton, add } };
+            return tile;
+        }
+        tile.Width = RailWidth;
+        var head = new DockPanel { LastChildFill = true, Margin = new Thickness(12, 6, 4, 4) };
+        DockPanel.SetDock(fold, Dock.Right);
+        head.Children.Add(fold);
+        int shown = widgets.Count(w => w.Enabled);
+        var title = new TextBlock { Text = "Widgets", Style = Ui.Res<Style>("Eyebrow"), VerticalAlignment = VerticalAlignment.Center };
+        var count = new TextBlock { Text = $"{shown} / {widgets.Count}", Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), ToolTip = "Shown in game / in this layout" };
+        System.Windows.Documents.Typography.SetNumeralAlignment(count, FontNumeralAlignment.Tabular);
+        head.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { title, count } });
+        var list = new StackPanel();
+        foreach (var w in widgets) list.Children.Add(RailRow(w));
+        if (widgets.Count == 0)
+            list.Children.Add(new TextBlock { Text = "No widgets yet.", Style = Ui.Res<Style>("Caption"), Margin = new Thickness(12, 4, 12, 4) });
+        var addButton = Ui.LabeledButton("I.Plus", "Add widget", () => { }, "GhostButton");
+        addButton.Margin = new Thickness(8, 6, 8, 0);
+        addButton.HorizontalAlignment = HorizontalAlignment.Stretch;
+        addButton.HorizontalContentAlignment = HorizontalAlignment.Left;
+        addButton.Click += (_, _) => AddMenu(addButton);
+        var body = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(head, Dock.Top);
+        DockPanel.SetDock(addButton, Dock.Bottom);
+        body.Children.Add(head);
+        body.Children.Add(addButton);
+        body.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, VerticalAlignment = VerticalAlignment.Top });
+        tile.Child = body;
+        return tile;
+    }
+
+    private FrameworkElement RailRow(HudWidgetConfig w)
+    {
+        bool picked = w.Id == _selected;
+        var stripe = new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Visibility = picked ? Visibility.Visible : Visibility.Hidden };
+        stripe.SetResourceReference(Border.BackgroundProperty, "Accent");
+        var name = TextFit.TipWhenTrimmed(new TextBlock
+        {
+            Text = NameOf(w), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+            Opacity = w.Enabled ? 1 : ToggleCards.OffOpacity, FontWeight = picked ? FontWeights.SemiBold : FontWeights.Normal,
+        });
+        name.SetResourceReference(TextBlock.ForegroundProperty, picked ? "Heading" : w.Enabled ? "Text" : "TextMuted");
+        var eye = Ui.IconButton(w.Enabled ? "I.Eye" : "I.EyeOff", w.Enabled ? "Shown in game: click to hide it" : "Hidden in game: click to show it", () =>
+        {
+            w.Enabled = !w.Enabled;
+            Changed();
+            Fill();
+        }, "QuietIconButton");
+        eye.VerticalAlignment = VerticalAlignment.Center;
+        eye.SetResourceReference(Control.ForegroundProperty, w.Enabled ? "Text" : "TextFaint");
+        System.Windows.Automation.AutomationProperties.SetName(eye, (w.Enabled ? "Hide " : "Show ") + NameOf(w));
+        var grid = new Grid { Height = RailRowHeight };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        name.Margin = new Thickness(12, 0, 4, 0);
+        grid.Children.Add(name);
+        if (Customized(w))
+        {
+            var dot = new System.Windows.Shapes.Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0), ToolTip = "Changed from the defaults" };
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentText");
+            Grid.SetColumn(dot, 1);
+            grid.Children.Add(dot);
+        }
+        Grid.SetColumn(eye, 2);
+        eye.Margin = new Thickness(0, 0, 4, 0);
+        grid.Children.Add(eye);
+        grid.Children.Add(stripe);
+        var row = new Border { Child = grid, Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = Ui.Res<Style>("FocusRing"), Background = Brushes.Transparent };
+        if (picked) row.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
+        System.Windows.Automation.AutomationProperties.SetName(row, NameOf(w));
+        System.Windows.Automation.AutomationProperties.SetItemStatus(row, (w.Enabled ? "Shown" : "Hidden") + (picked ? ", selected" : ""));
+        void Pick()
+        {
+            if (w.Id == _selected) return;
+            _selected = w.Id;
+            Host?.Pick(w.Id);
+            Fill();
+        }
+        row.MouseEnter += (_, _) => { if (!picked) row.SetResourceReference(Border.BackgroundProperty, "Hover"); };
+        row.MouseLeave += (_, _) => { if (!picked) row.Background = Brushes.Transparent; };
+        row.MouseLeftButtonUp += (_, e) => { if (!e.Handled) Pick(); };
+        row.KeyDown += (_, e) =>
+        {
+            if (e.Key is Key.Enter or Key.Space) { Pick(); e.Handled = true; }
+        };
+        return row;
+    }
+
+    private void PickMenu(FrameworkElement anchor, List<HudWidgetConfig> widgets)
+    {
+        var menu = new ContextMenu { PlacementTarget = anchor, MinWidth = RailWidth };
         Ui.DropBelow(menu);
-        bool toggled = false;
         foreach (var w in widgets)
         {
             var widget = w;
-            var name = new TextBlock { Text = NameOf(w), VerticalAlignment = VerticalAlignment.Center, Opacity = w.Enabled ? 1 : ToggleCards.OffOpacity };
-            var eye = Ui.IconButton(w.Enabled ? "I.Eye" : "I.EyeOff", "Show or hide " + NameOf(w), () => { }, "QuietIconButton");
-            eye.Margin = new Thickness(12, 0, 0, 0);
-            eye.SetResourceReference(Control.ForegroundProperty, w.Enabled ? "Heading" : "TextMuted");
-            eye.ToolTip = w.Enabled ? "Shown in game: click to hide it" : "Hidden in game: click to show it";
-            eye.Click += (_, e) =>
-            {
-                e.Handled = true;
-                widget.Enabled = !widget.Enabled;
-                toggled = true;
-                Changed();
-                eye.Content = new Icon { Data = Ui.Res<Geometry>(widget.Enabled ? "I.Eye" : "I.EyeOff"), Width = 13, Height = 13 };
-                eye.SetResourceReference(Control.ForegroundProperty, widget.Enabled ? "Heading" : "TextMuted");
-                eye.ToolTip = widget.Enabled ? "Shown in game: click to hide it" : "Hidden in game: click to show it";
-                name.Opacity = widget.Enabled ? 1 : ToggleCards.OffOpacity;
-            };
-            var head = new DockPanel { LastChildFill = true, Children = { eye, name } };
-            DockPanel.SetDock(eye, Dock.Right);
-            var item = new MenuItem { Header = head, IsCheckable = true, IsChecked = w.Id == _selected, StaysOpenOnClick = false };
+            var item = new MenuItem { Header = NameOf(w), IsCheckable = true, IsChecked = w.Id == _selected, Opacity = w.Enabled ? 1 : ToggleCards.OffOpacity };
             item.Click += (_, _) =>
             {
                 if (widget.Id == _selected) return;
@@ -668,27 +786,26 @@ internal sealed partial class RaceHudWidgets
             };
             menu.Items.Add(item);
         }
-        var add = new MenuItem { Header = "Add widget", Icon = new Icon { Data = Ui.Res<Geometry>("I.Plus"), Width = 12, Height = 12 } };
+        if (menu.Items.Count > 0) menu.IsOpen = true;
+    }
+
+    private void AddMenu(FrameworkElement anchor)
+    {
+        var menu = new ContextMenu { PlacementTarget = anchor, MinWidth = WidgetPickWidth };
+        Ui.DropBelow(menu);
         var addable = HudCatalog.All.Where(d => !(AppIdentity.SimHub && Full(d.Kind))).OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         var columns = new FrameworkElementFactory(typeof(System.Windows.Controls.Primitives.UniformGrid));
         columns.SetValue(System.Windows.Controls.Primitives.UniformGrid.ColumnsProperty, AddWidgetColumns);
-        add.ItemsPanel = new ItemsPanelTemplate(columns);
+        menu.ItemsPanel = new ItemsPanelTemplate(columns);
         foreach (var def in DownColumns(addable, AddWidgetColumns))
         {
             var kind = def;
             var sub = new MenuItem { Header = def.Name, ToolTip = def.Description };
             sub.Click += (_, _) => Add(kind);
-            add.Items.Add(sub);
+            menu.Items.Add(sub);
         }
-        if (add.Items.Count > 0)
-        {
-            if (widgets.Count > 0) menu.Items.Add(new Separator());
-            menu.Items.Add(add);
-        }
-        menu.Closed += (_, _) => { if (toggled) Fill(); };
-        menu.IsOpen = true;
+        if (menu.Items.Count > 0) menu.IsOpen = true;
     }
-
     private static FrameworkElement TitleCard(string title, string text, FrameworkElement? toggle, string? more = null)
     {
         var grid = new Grid();
@@ -786,7 +903,7 @@ internal sealed partial class RaceHudWidgets
             double room = _well is { ActualWidth: > 40 } well ? well.ActualWidth - WellPad * 2 : 560;
             var laid = host.ScreenSizeOf(w, race);
             double tall = _pageScroll is { ViewportHeight: > 200 } page ? page.ViewportHeight - WellPad * 2 - 80 : double.PositiveInfinity;
-            float scale = (float)Math.Clamp(Math.Min(room / Math.Max(1, laid.Width), tall / Math.Max(1, laid.Height)), MinPreviewScale, 1);
+            float scale = _previewActualSize ? 1f : (float)Math.Clamp(Math.Min(room / Math.Max(1, laid.Width), tall / Math.Max(1, laid.Height)), MinPreviewScale, 1);
             AlignPreview();
             double k = _previewPixels;
             host.RenderPreview(w, race, _painter, (float)(scale * k), ref _previewBitmap);
@@ -803,7 +920,8 @@ internal sealed partial class RaceHudWidgets
             _preview.Opacity = w.Opacity / 100.0;
             _preview.Width = bitmap.Width / k;
             _preview.Height = bitmap.Height / k;
-            string note = (race.Frame.Simulated ? "Sample data" : "Live from iRacing") + $" · {laid.Width:0} × {laid.Height:0} · {scale * 100:0}%";
+            string note = $"{laid.Width:0} × {laid.Height:0} px · shown at {scale * 100:0}%";
+            ShowPreviewSource(race.Frame.Simulated);
             if (!TextCase.Plain(_previewNote!.Text).Equals(note, StringComparison.OrdinalIgnoreCase)) _previewNote.Text = note;
             DrawHighlight();
             float drawnWidth = (float)Math.Max(laid.Width, _preview.Width / scale), drawnHeight = (float)Math.Max(laid.Height, _preview.Height / scale);
@@ -821,6 +939,22 @@ internal sealed partial class RaceHudWidgets
             _previewNote!.Text = "Couldn't draw the preview: " + ex.Message;
             App.LogError(ex);
         }
+    }
+
+    private bool? _sourceShown;
+
+    private void ShowPreviewSource(bool simulated)
+    {
+        if (_previewSource is null || _sourceShown == simulated) return;
+        _sourceShown = simulated;
+        _previewSource.SetResourceReference(Border.BackgroundProperty, simulated ? "SlateSoft" : "SageSoft");
+        _previewSource.SetResourceReference(Border.BorderBrushProperty, simulated ? "Slate" : "Sage");
+        if (_previewSource.Child is TextBlock text)
+        {
+            text.Text = simulated ? "Sample data" : "Live from iRacing";
+            text.SetResourceReference(TextBlock.ForegroundProperty, simulated ? "SlateDeep" : "SageDeep");
+        }
+        if (_previewPause is not null) _previewPause.Visibility = simulated ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void AlignPreview()

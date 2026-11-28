@@ -23,7 +23,6 @@ internal static class StatsSessionsTab
         var state = host.State;
         var rows = new StackPanel();
         var detailHost = new ContentControl { Focusable = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
-        var count = new TextBlock { Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(10, 0, 0, 2) };
         int version = 0;
         long? shown = null;
 
@@ -62,7 +61,6 @@ internal static class StatsSessionsTab
         {
             rows.Children.Clear();
             var list = Filtered();
-            count.Text = $"{list.Count} {data.RangeName}";
             if (list.Count == 0)
             {
                 shown = null;
@@ -97,9 +95,7 @@ internal static class StatsSessionsTab
             if (list.FirstOrDefault(s => s.Id == state.Session) is { } picked && picked.Id != shown) ShowDetail(picked, false);
         }
 
-        var title = new StackPanel { Orientation = Orientation.Horizontal };
-        title.Children.Add(Ui.Text("Sessions", "H2"));
-        title.Children.Add(count);
+        var title = Ui.Text("Sessions", "H2");
         var gear = host.TraceButton();
         gear.VerticalAlignment = VerticalAlignment.Center;
         var titleRow = Ui.SplitRow(title, gear);

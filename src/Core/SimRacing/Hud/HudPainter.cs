@@ -52,7 +52,7 @@ internal sealed class HudPalette
     {
         Dark = true,
         Bg = Hex(0x1E1E1E), Surface = Hex(0x161616), SurfaceAlt = Hex(0x303030), Text = Hex(0xE2E2E2), Heading = Hex(0xF5F5F5),
-        Muted = Hex(0xB8B8B8), Faint = Hex(0x969696), Line = Hex(0x333333), LineStrong = Hex(0x3C3C3C),
+        Muted = Hex(0xC4C4C4), Faint = Hex(0xA4A4A4), Line = Hex(0x333333), LineStrong = Hex(0x3C3C3C),
         Accent = Hex(0xDB156B), AccentText = Hex(0xF5559A), AccentSoft = Hex(0x3A3A3A), OnAccent = Color.White,
         Good = Hex(0x7FC48E), GoodText = Hex(0x9ED4A8), GoodSoft = Hex(0x24352A), Warn = Hex(0xE8B04A), WarnText = Hex(0xF2CC80), WarnSoft = Hex(0x3A3020),
         Danger = Hex(0xE5484D), DangerText = Hex(0xF07C7F), DangerSoft = Hex(0x42201F), Slate = Hex(0x7A7A7A), Plum = Hex(0xA855F7),
@@ -232,9 +232,11 @@ internal sealed class HudPainter : IDisposable
     {
         _g = g;
         P = palette;
+        _basePalette = palette;
         Look = look;
         float textScale = look.FontScale / 100f;
         if (Math.Abs(textScale - _textScale) > 0.001f) { ClearFonts(); _textScale = textScale; }
+        UseFace(look.Font);
         Density = look.Density switch { HudDensity.Compact => 0.8f, HudDensity.Expanded => 1.25f, _ => 1f };
         _scale = scale > 0 ? scale : 1;
         Background = null;
@@ -266,6 +268,28 @@ internal sealed class HudPainter : IDisposable
     }
 
     private float _scale = 1;
+
+    private HudPalette _basePalette = HudPalette.Default;
+
+    private HudFace _face = HudFonts.Face(HudFonts.Saira);
+
+    public string FaceId => _face.Id;
+
+    public void UseFace(string? id)
+    {
+        var face = HudFonts.Face(id);
+        if (ReferenceEquals(face, _face)) return;
+        ClearFonts();
+        foreach (var x in _display.Values) x.Path.Dispose();
+        _display.Clear();
+        _face = face;
+    }
+
+    public void UseWidget(HudWidgetConfig config)
+    {
+        P = _basePalette;
+        UseFace(config.Font ?? Look.Font);
+    }
 
     public int? Background { get; set; }
 
@@ -302,7 +326,7 @@ internal sealed class HudPainter : IDisposable
         px = MathF.Round(px * 2) / 2;
         var key = (px, bold);
         if (_fonts.TryGetValue(key, out var f)) return f;
-        f = new Font(bold ? Semibold : Regular, px * _textScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        f = bold ? new Font(_face.Semibold, px * _textScale, _face.SemiboldStyle, GraphicsUnit.Pixel) : new Font(_face.Regular, px * _textScale, FontStyle.Regular, GraphicsUnit.Pixel);
         _fonts[key] = f;
         _fontSpecs[f] = (px * _textScale, bold);
         return f;
@@ -314,13 +338,11 @@ internal sealed class HudPainter : IDisposable
 
     private float TextHeight(Font font) => _textHeights.TryGetValue(font, out var h) ? h : _textHeights[font] = font.GetHeight();
 
-    private static readonly FontFamily Regular = OverlayFonts.Regular, Semibold = OverlayFonts.Semibold;
-
     private Font LabelFont(float px)
     {
         var key = (-px, false);
         if (_fonts.TryGetValue(key, out var f)) return f;
-        f = new Font(Semibold, px * _textScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        f = new Font(_face.Semibold, px * _textScale, _face.SemiboldStyle, GraphicsUnit.Pixel);
         _fonts[key] = f;
         _fontSpecs[f] = (px * _textScale, true);
         return f;
@@ -395,7 +417,7 @@ internal sealed class HudPainter : IDisposable
             float x = h == HAlign.Left ? Snap(box.X) : box.X, right = h == HAlign.Right ? Snap(box.Right) : box.Right;
             var align = h switch { HAlign.Center => TextAlign.Center, HAlign.Right => TextAlign.Right, _ => TextAlign.Left };
             var at = new RectangleF((x + _inset.X) * _scale, (Snap(top) + _inset.Y) * _scale, (right - x) * _scale, (lh + 2) * _scale);
-            _sharp.Add(text, spec.Size * _scale, spec.Bold ? SharpText.Semibold : SharpText.Regular, color, at, align);
+            _sharp.Add(text, spec.Size * _scale, spec.Bold ? SharpText.Semibold : SharpText.Regular, color, at, align, face: _face.Text);
             return;
         }
         var hint = PanelAlpha >= ClearTypeAlpha ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAlias;
@@ -458,7 +480,7 @@ internal sealed class HudPainter : IDisposable
         var key = (font, text);
         if (_widths.TryGetValue(key, out var w)) return w;
         if (_widths.Count >= 2048) _widths.Clear();
-        if (_fontSpecs.TryGetValue(font, out var spec) && SharpText.Measure(text, spec.Size, spec.Bold ? SharpText.Semibold : SharpText.Regular) is var sharp and >= 0) return _widths[key] = sharp;
+        if (_fontSpecs.TryGetValue(font, out var spec) && SharpText.Measure(text, spec.Size, spec.Bold ? SharpText.Semibold : SharpText.Regular, _face.Text) is var sharp and >= 0) return _widths[key] = sharp;
         w = _measure.MeasureString(text, font, PointF.Empty, Format(HAlign.Left, VAlign.Top, false)).Width;
         return _widths[key] = w;
     }
@@ -586,13 +608,13 @@ internal sealed class HudPainter : IDisposable
         {
             float size = spec.Size * _scale;
             int weight = spec.Bold ? SharpText.Semibold : SharpText.Regular;
-            if (SharpText.Ink(text, size, weight) is { } ink)
+            if (SharpText.Ink(text, size, weight, _face.Text) is { } ink)
             {
                 float bx = (box.X + _inset.X) * _scale, by = (box.Y + _inset.Y) * _scale, bw = box.Width * _scale, bh = box.Height * _scale;
                 float left = MathF.Round(bx + (bw - (ink.Right - ink.Left)) / 2 - ink.Left);
                 float baseline = MathF.Round(by + (bh - (ink.Bottom - ink.Top)) / 2 - ink.Top + ink.Baseline);
                 var at = new RectangleF(left, baseline - ink.Baseline, ink.Right + 4, ink.Bottom + 2);
-                _sharp.Add(text, size, weight, color, at, TextAlign.Left, crisp: true);
+                _sharp.Add(text, size, weight, color, at, TextAlign.Left, crisp: true, face: _face.Text);
                 return;
             }
         }
@@ -998,9 +1020,8 @@ internal sealed class HudPainter : IDisposable
         var key = (text, px);
         if (_display.TryGetValue(key, out var known)) return known;
         if (_display.Count >= MaxCached) { foreach (var x in _display.Values) x.Path.Dispose(); _display.Clear(); }
-        var (family, style) = OverlayFonts.Display;
         var path = new GraphicsPath();
-        path.AddString(text, family, (int)style, px, PointF.Empty, StringFormat.GenericTypographic);
+        path.AddString(text, _face.DisplayFamily, (int)_face.DisplayStyle, px, PointF.Empty, StringFormat.GenericTypographic);
         var box = path.GetBounds();
         if (box.Width <= 0 || box.Height <= 0) box = new RectangleF(0, 0, Math.Max(1, text.Length * px * 0.5f), px * 0.7f);
         return _display[key] = (path, box);

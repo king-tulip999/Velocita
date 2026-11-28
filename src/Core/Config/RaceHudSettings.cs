@@ -564,6 +564,8 @@ public sealed class HudWidgetConfig
 
     public int? Background { get; set; }
 
+    public string? Font { get; set; }
+
     public string? Hotkey { get; set; }
 
     public const double VrReach = 2, MinVrDistance = 0.2, MaxVrDistance = 3, MinVrWidth = 0.05, MaxVrWidth = 2, MinVrHeight = 0.02, MaxVrHeight = 2, MaxVrAngle = 80;
@@ -602,6 +604,7 @@ public sealed class HudWidgetConfig
         Scale = double.IsFinite(Scale) && Scale > 0 ? Math.Round(Math.Clamp(Scale, MinScale, MaxScale), 3) : 1;
         Opacity = Math.Clamp(Opacity, 20, 100);
         if (Background is { } bg) Background = Math.Clamp(bg, 0, 100);
+        Font = SimRacing.Hud.HudFonts.Known(Font);
         UpdateHz = Math.Clamp(UpdateHz, 0, 60);
         Monitor = string.IsNullOrWhiteSpace(Monitor) ? "primary" : Monitor;
         if (string.IsNullOrWhiteSpace(Hotkey)) Hotkey = null;
@@ -694,17 +697,22 @@ public sealed class HudAppearance
 
     public bool Outline { get; set; } = false;
 
+    public string Font { get; set; } = SimRacing.Hud.HudFonts.Saira;
+
+    public static string? KnownColors(string? colors) => colors?.Trim() switch
+    {
+        null or "" => null,
+        var c when string.Equals(c, DefaultColors, StringComparison.OrdinalIgnoreCase) => DefaultColors,
+        var c when string.Equals(c, AppColors, StringComparison.OrdinalIgnoreCase) => AppColors,
+        var c when string.Equals(c, CustomColors, StringComparison.OrdinalIgnoreCase) => CustomColors,
+        var c => SimRacing.Hud.HudThemes.Known(c),
+    };
+
     public void Clamp()
     {
-        Colors = Colors?.Trim() switch
-        {
-            null or "" => DefaultColors,
-            var c when string.Equals(c, DefaultColors, StringComparison.OrdinalIgnoreCase) => DefaultColors,
-            var c when string.Equals(c, AppColors, StringComparison.OrdinalIgnoreCase) => AppColors,
-            var c when string.Equals(c, CustomColors, StringComparison.OrdinalIgnoreCase) => CustomColors,
-            var c => SimRacing.Hud.HudThemes.Known(c) ?? DefaultColors,
-        };
+        Colors = KnownColors(Colors) ?? DefaultColors;
         Custom = SimRacing.Hud.HudThemes.Cleaned(Custom);
+        Font = SimRacing.Hud.HudFonts.Known(Font) ?? SimRacing.Hud.HudFonts.Saira;
         Background = Math.Clamp(Background, 0, 100);
         FontScale = 100;
         Density = HudDensity.Compact;

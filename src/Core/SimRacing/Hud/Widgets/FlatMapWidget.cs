@@ -83,6 +83,10 @@ internal sealed class FlatMapWidget : HudWidget
     private readonly int[] _dotCar = new int[TelemetryFrame.MaxCars];
     private readonly Color[] _dotColor = new Color[TelemetryFrame.MaxCars];
     private readonly bool[] _dotCovered = new bool[TelemetryFrame.MaxCars];
+    private int _dotCount;
+    private readonly MapMarker _me = new();
+    private readonly List<(int Turn, RectangleF Box)> _turnQueue = new();
+    private float _lanesTop;
 
     private string _style = Strip;
     private bool _upright;
@@ -116,6 +120,7 @@ internal sealed class FlatMapWidget : HudWidget
         (_trackColor, _edgeColor) = MapTrackLook.Colors(p, v.Options);
         _startLine = v.Options.Bool("startLine");
         _labels.Clear();
+        _turnQueue.Clear();
         RectangleF area;
         if (bar)
         {
@@ -133,10 +138,13 @@ internal sealed class FlatMapWidget : HudWidget
             case Bar: LayoutBar(p, v, area); break;
             default: LayoutStrip(p, v, area); break;
         }
+        if (_style == Lanes) MyLaneLine(p);
         Cars(p, v, dot);
+        TurnTexts(p);
         if (_style == Around) AroundMarks(p, v, dot);
-        if (_style == Lanes) MyLaneLine(p, area);
     }
+
+    private static float Centred(RectangleF area, float content) => area.Y + Math.Max(0, (area.Height - content) / 2);
 
     private string LapText(TelemetryFrame f)
     {
@@ -171,7 +179,7 @@ internal sealed class FlatMapWidget : HudWidget
 
     private float X(double pct) => _x0 + (_x1 - _x0) * (float)(pct - Math.Floor(pct));
 
-    private static Color PitColor(HudPainter p) => p.P.MapPit ?? HudPalette.Mix(p.P.Surface, p.P.Text, 0.18);
+    private static Color PitColor(HudPainter p) => MapTrackLook.Pit(p);
 
     private void Track(HudPainter p, float x1, float y1, float x2, float y2)
     {
@@ -204,7 +212,25 @@ internal sealed class FlatMapWidget : HudWidget
         foreach (var other in _labels)
             if (other.IntersectsWith(box)) return;
         _labels.Add(box);
-        p.Text(_turnText[i], font, p.P.Muted, box, HAlign.Center, VAlign.Center, false);
+        _turnQueue.Add((i, box));
+    }
+
+    private void TurnTexts(HudPainter p)
+    {
+        if (_turnQueue.Count == 0) return;
+        var font = p.Tiny;
+        float pad = p.Density;
+        foreach (var (i, box) in _turnQueue)
+        {
+            var ink = MapWidget.Ink(box);
+            bool hit = false;
+            for (int k = 0; k < _dotCount && !hit; k++)
+            {
+                float r = _dotR[k] + pad;
+                hit = MapWidget.Touches(new RectangleF(_dotX[k] - r, _dotY[k] - r, r * 2, r * 2), ink);
+            }
+            if (!hit) p.Text(_turnText[i], font, p.P.Faint, box, HAlign.Center, VAlign.Center, false);
+        }
     }
 
     private void LayoutStrip(HudPainter p, HudView v, RectangleF area)
@@ -213,11 +239,12 @@ internal sealed class FlatMapWidget : HudWidget
         p.NeedBelow(area, StripHeight * d);
         _x0 = area.X + 14 * d;
         _x1 = area.Right - 14 * d;
-        _y = area.Y + StripTrackY * d;
+        _y = Centred(area, StripHeight * d) + StripTrackY * d;
         _pitY = _y + StripPitY * d;
         if (v.Options.Bool("turns"))
             for (int i = 0; i < _turnPct.Length; i++) TurnText(p, i, X(_turnPct[i]), _y - LabelAbove * d);
-        if (v.Options.Bool("pit") && _pitSpan is { } span) PitLane(p, span);
+        bool pitShown = v.Options.Bool("pit") && _pitSpan is not null;
+        if (pitShown) PitLane(p, _pitSpan!.Value);
         Track(p, _x0, _y, _x1, _y);
         var sectors = v.Frame.Session.Sectors;
         bool marks = v.Options.Bool("sectors");
@@ -229,11 +256,12 @@ internal sealed class FlatMapWidget : HudWidget
         {
             var font = p.Tiny;
             float h = p.LineHeight(font);
+            float ly = pitShown ? _pitY + PitWidth * d / 2 + 2 * d : _pitY + d - h / 2;
             for (int i = 0; i < sectors.Count; i++)
             {
                 string label = SectorLabel(i);
-                float x = X(Math.Clamp(sectors[i].StartPct, 0, 0.999999)) + 6 * d;
-                p.Text(label, font, p.P.Faint, new RectangleF(x, _pitY + d - h / 2, p.Measure(label, font) + 2, h), HAlign.Left, VAlign.Center, false);
+                float x = X(Math.Clamp(sectors[i].StartPct, 0, 0.999999)) + 4 * d;
+                p.Text(label, font, p.P.Faint, new RectangleF(x, ly, p.Measure(label, font) + 2, h), HAlign.Left, VAlign.Top, false);
             }
         }
     }
@@ -276,7 +304,7 @@ internal sealed class FlatMapWidget : HudWidget
         p.NeedBelow(area, AroundHeight * d);
         _cx = area.X + area.Width / 2;
         _halfW = Math.Max(1, area.Width / 2 - 14 * d);
-        _y = area.Y + AroundTrackY * d;
+        _y = Centred(area, AroundHeight * d) + AroundTrackY * d;
         Track(p, _cx - _halfW, _y, _cx + _halfW, _y);
         if (v.Options.Bool("turns"))
             for (int i = 0; i < _turnPct.Length; i++)
@@ -342,6 +370,7 @@ internal sealed class FlatMapWidget : HudWidget
         int count = Math.Max(1, _laneName.Count);
         float laneH = LaneHeight * d;
         p.NeedBelow(area, laneH * count + LanePad * d);
+        _lanesTop = Centred(area, laneH * count + LanePad * d);
         var font = p.Font(10.5f, true);
         Span<RectangleF> cols = stackalloc RectangleF[2];
         p.Arrange(v, "flatmap.lanes", RectangleF.FromLTRB(area.X + 4 * d, area.Y, area.Right - 12 * d, area.Bottom), true, LaneGap * d, LaneParts, stackalloc float[] { LaneLabel * d, 0 }, cols);
@@ -350,16 +379,16 @@ internal sealed class FlatMapWidget : HudWidget
         _x1 = cols[1].Right;
         for (int i = 0; i < count; i++)
         {
-            float y = area.Y + laneH * i + laneH / 2;
+            float y = _lanesTop + laneH * i + laneH / 2;
             _laneY[i] = y;
             if (i < _laneName.Count)
-                p.Text(_laneName[i], font, p.ClassColor(s, _laneClass[i]), new RectangleF(labelX, y - laneH / 2, LaneLabel * d, laneH));
+                p.Text(_laneName[i], font, p.ClassColor(s, _laneClass[i]), new RectangleF(labelX, y - laneH / 2, cols[0].Width, laneH));
             Track(p, _x0, y, _x1, y);
             StartLine(p, _x0, y, 7);
         }
     }
 
-    private void MyLaneLine(HudPainter p, RectangleF area)
+    private void MyLaneLine(HudPainter p)
     {
         var color = HudPalette.Alpha(p.P.Accent, 115);
         if (_dash is null || _dashColor != color)
@@ -369,8 +398,8 @@ internal sealed class FlatMapWidget : HudWidget
             _dashColor = color;
         }
         float x = X(_myPct);
-        float bottom = area.Y + LaneHeight * p.Density * Math.Max(1, _laneName.Count) + LanePad * p.Density;
-        p.G.DrawLine(_dash, x, area.Y, x, bottom);
+        float bottom = _lanesTop + LaneHeight * p.Density * Math.Max(1, _laneName.Count) + LanePad * p.Density;
+        p.G.DrawLine(_dash, x, _lanesTop, x, bottom);
     }
 
     private void BuildLanes(HudView v, SessionInfo s)
@@ -401,7 +430,7 @@ internal sealed class FlatMapWidget : HudWidget
         _amp = ProfileHeight * ProfileAmp * d * strength;
         float height = ProfileHeight * d + Math.Max(0, _amp - ProfileHeight * ProfileAmp * d) * 2;
         p.NeedBelow(area, height);
-        _mid = area.Y + height / 2 + ProfileDrop * d;
+        _mid = Centred(area, height) + height / 2 + ProfileDrop * d;
         _x0 = area.X + 14 * d;
         _x1 = area.Right - 14 * d;
         var key = (_x0, _x1, _mid, _amp, (float[]?)_bends);
@@ -436,7 +465,7 @@ internal sealed class FlatMapWidget : HudWidget
         if (!_upright)
         {
             p.NeedBelow(area, BarHeight * d);
-            _y = area.Y + Math.Min(area.Height, BarHeight * d) / 2;
+            _y = area.Y + area.Height / 2;
             _x0 = area.X + 16 * d;
             _x1 = area.Right - 16 * d;
             Track(p, _x0, _y, _x1, _y);
@@ -539,9 +568,17 @@ internal sealed class FlatMapWidget : HudWidget
                 if (onPit && !mine) color = HudPalette.Alpha(color, 110);
                 float r = mine ? dot + 2 * d : dot;
                 int laps = lapColors && !mine ? MapWidget.LapDiff(f, car, pct, _myPct, myDist) : 0;
-                if (laps != 0) p.Dot(x, y, r + 2 * d, laps > 0 ? p.P.Lapping : p.P.Lapped);
-                else p.Dot(x, y, r + (mine ? 2 : 1) * d, mine ? p.P.Heading : p.P.Bg);
-                p.Dot(x, y, r, color);
+                if (mine)
+                {
+                    _me.Draw(p, x, y, r, _upright ? 0 : 1, _upright ? -1 : 0, color);
+                    r = MapMarker.Outer(r, d);
+                }
+                else
+                {
+                    if (laps != 0) p.Dot(x, y, r + 2 * d, laps > 0 ? p.P.Lapping : p.P.Lapped);
+                    else p.Dot(x, y, r + d, p.P.Bg);
+                    p.Dot(x, y, r, color);
+                }
                 _dotX[n] = x;
                 _dotY[n] = y;
                 _dotR[n] = r;
@@ -549,6 +586,7 @@ internal sealed class FlatMapWidget : HudWidget
                 _dotColor[n] = color;
                 n++;
             }
+        _dotCount = n;
         if (!text) return;
         MapWidget.Covered(_dotX, _dotY, _dotR, n, _dotCovered);
         for (int i = 0; i < n; i++)

@@ -15,6 +15,7 @@ internal sealed class OvertakeWidget : HudWidget
     private const float BannerH = 44, EdgeW = 72, CardW = 352;
     private const double SampleGap = -0.6, SampleGainPerLap = 0.4;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+    private const string PerLap = "/lap";
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
@@ -203,7 +204,18 @@ internal sealed class OvertakeWidget : HudWidget
         if (!showName) return;
         var nameBox = parts[1];
         p.Tile(nameBox);
-        DriverLine(p, f, t.Car, nameBox.Inflated(-8 * d, 0), font, false);
+        var line = nameBox.Inflated(-8 * d, 0);
+        if (!t.Alongside && t.GainPerLap(FieldOrder.LapTimeOf(f, f.PlayerCarIdx)) is { } gain)
+        {
+            string trend = PooledText.Number("−", gain, "0.0", Inv, PerLap);
+            float tw = MathF.Ceiling(p.Measure(trend, p.SmallBold) + 2);
+            if (line.Width - tw - 8 * d >= minName)
+            {
+                p.Text(trend, p.SmallBold, p.P.Defend, new RectangleF(line.Right - tw, line.Y, tw, line.Height), HAlign.Right, VAlign.Center, false);
+                line.Width -= tw + 8 * d;
+            }
+        }
+        DriverLine(p, f, t.Car, line, font, false);
     }
 
     private static float DriverLine(HudPainter p, TelemetryFrame f, int car, RectangleF box, Font font, bool badges)
@@ -322,7 +334,7 @@ internal sealed class OvertakeWidget : HudWidget
         Span<RectangleF> tiles = stackalloc RectangleF[3];
         p.Arrange(v, "overtake.card.tiles", new RectangleF(area.X, parts[1].Y, area.Width, tileH), true, gap, CardTileParts, stackalloc float[] { 0, 0, 0 }, tiles);
         p.BoxedStat(tiles[0], Tiles[0], behind, t.Alongside ? p.P.DangerText : p.P.Defend, p.Big);
-        p.BoxedStat(tiles[1], Tiles[1], gain, p.P.Heading, p.Big);
+        p.BoxedStat(tiles[1], Tiles[1], gain, t.GainPerLap(lap) is null ? p.P.Faint : p.P.Defend, p.Big);
         p.BoxedStat(tiles[2], Tiles[2], at, p.P.Heading, p.Big);
 
         FillDuel(v, t.Car);

@@ -35,7 +35,7 @@ internal static class StandingsEditor
             new("layout", "Rows", HudTab.Layout, true, MyRow, O("stripes"), O("classRows"), O("classBorder"), O("marks"), O("retired")) { Page = "Rows" },
             new("header", "Title", HudTab.Layout, true, TitleRow, O("showHeader")) { Page = "Header and footer" },
             new("infobars", "Info bars", HudTab.Content, true, InfoBars) { Page = "Header and footer" },
-            new("colors", "Flags", HudTab.Layout, true, FlagBorder) { Page = "Look" },
+            new("colors", "Flags", HudTab.Layout, true, FlagBorder) { Page = "Appearance" },
         },
         Regions = new Dictionary<string, string>
         {

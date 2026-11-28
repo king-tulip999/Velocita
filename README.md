@@ -26,7 +26,7 @@ I got sick of paying for a handful of subscriptions just to race. So I built it 
 
 See every widget and Session Stats on the **[website](https://distrotv.pages.dev)**.
 
-> Overlays, your stats and the tools around the sim. Setting up the PC itself is **[Tecnica](https://github.com/king-tulip999/Tecnica)**; painting your car is **[Livrea](https://github.com/king-tulip999/Livrea)**. Each app works on its own.
+> Overlays, your stats and the tools around the sim. Setting up the PC itself is **[Tecnica](https://github.com/king-tulip999/Tecnica)**; painting your car is **[Cromatica](https://github.com/king-tulip999/Cromatica)**. Each app works on its own.
 
 <br>
 
@@ -42,6 +42,7 @@ See every widget and Session Stats on the **[website](https://distrotv.pages.dev
 | **VR** | Any widget in your headset through SteamVR or OpenXR, fixed in the cockpit or following your head, placed per widget or matched to the monitor |
 | **Widget editor** | Click any part of a widget to change it, drag its parts and columns into your own order, and pick when it shows |
 | **Night mode** | Black widgets in one color for night racing, switched on at sunset in iRacing or by keybind |
+| **Fonts and radar styles** | One font for every widget or a different one per widget, and a car radar in lanes, round on the shape of the track, or as a halo that lights toward close cars |
 | **Alerts** | Fuel, pit speed, traffic, flags, incidents, track limits and weather, each with its own threshold |
 | **Fuel** | Your reserve, margin and pit stop time, with every number's working shown |
 

@@ -18,7 +18,19 @@ internal sealed class LapsWidget : HudWidget
     private static readonly string[] LastParts = { "last", "average", "tiles", "earlier", "stats" };
     private static readonly string[] SectorsParts = { "laps", "optimal", "legend" };
     private readonly List<string> _marks = new(4);
-    private readonly string[] _footLabels = new string[4], _footValues = new string[4];
+    private readonly string[] _footLabels = new string[5], _footValues = new string[5];
+    private static readonly string[] TimeSamples = { "0:00.000" };
+    private const string BestWord = "BEST";
+    private (string Unit, string Head) _fuelHead = ("", "");
+
+    private string FuelHead(HudView v)
+    {
+        string unit = RaceFormat.FuelUnit(v.Units);
+        var known = _fuelHead;
+        if (ReferenceEquals(known.Unit, unit)) return known.Head;
+        _fuelHead = (unit, "FUEL " + unit.ToUpperInvariant());
+        return _fuelHead.Head;
+    }
     private readonly float[] _px = new float[64], _py = new float[64];
     private readonly PointF[] _triangle = new PointF[3];
     private Summary _summary;
@@ -33,7 +45,7 @@ internal sealed class LapsWidget : HudWidget
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
-        HudOption.Choice("look", "Look", BarsLook,
+        HudOption.Choice("look", "Style", BarsLook,
             new HudChoice(BarsLook, "Delta bars", "One row per lap with a bar for how far it was off your best"),
             new HudChoice(TrendLook, "Trend chart", "Your laps as a line against your best, the latest laps under it"),
             new HudChoice(LastLook, "Last lap first", "The last lap large, your best and optimal, then earlier laps as tiles"),
@@ -151,7 +163,20 @@ internal sealed class LapsWidget : HudWidget
 
     private static bool Flagged(LapRecord lap, HudView v) => !lap.Clean || lap.Caution || v.Race.TrackLimits.OnLap(lap.Lap) > 0;
 
-    private static Color TimeColor(HudPainter p, bool best, bool flagged) => best ? p.P.Fastest : flagged ? p.P.WarnText : p.P.Heading;
+    private static Color TimeColor(HudPainter p, bool best, bool invalid) => best ? p.P.Fastest : invalid ? p.P.Muted : p.P.Heading;
+
+    private static float TimeWidth(HudPainter p, Font font, float least) => Math.Max(least, p.Widest(TimeSamples, font) + 4 * p.Density);
+
+    private static void LapTimeText(HudPainter p, string time, Font font, Color color, RectangleF box, HAlign align, bool invalid)
+    {
+        p.Text(time, font, color, box, align, VAlign.Center, false);
+        if (!invalid || time.Length == 0) return;
+        float w = p.Measure(time, font), x = align == HAlign.Right ? box.Right - w : box.X;
+        p.Line(x - 1, MathF.Round(box.Y + box.Height / 2) + 0.5f, x + w + 1, MathF.Round(box.Y + box.Height / 2) + 0.5f, HudPalette.Alpha(color, color.A * 3 / 4), 1);
+    }
+
+    private static string OptimalGain(in Summary s) =>
+        s.Optimal is { } o && s.Best is { } b && b - o >= 0.0005 ? RaceFormat.Gap(o - b, 3) : "";
 
     private static Color DeltaColor(HudPainter p, double off, Color middle) => off <= 0.25 ? p.P.GoodText : off <= 0.75 ? middle : p.P.WarnText;
 
@@ -234,41 +259,50 @@ internal sealed class LapsWidget : HudWidget
         }
         if (s.Optimal is { } opt)
         {
-            string ot = RaceFormat.LapTime(opt);
-            if (x + 16 * d + PairWidth(p, "OPTIMAL", p.Label, ot, p.Bold, 8 * d) <= top.Right)
-                PairRight(p, top.Right, top, "OPTIMAL", p.Label, p.P.Faint, ot, p.Bold, p.P.Heading, 8 * d);
+            string ot = RaceFormat.LapTime(opt), gain = OptimalGain(s);
+            float gw = gain.Length > 0 ? p.Measure(gain, p.Small) + 6 * d : 0;
+            if (x + 16 * d + PairWidth(p, "OPTIMAL", p.Label, ot, p.Bold, 8 * d) + gw <= top.Right)
+            {
+                PairRight(p, top.Right - gw, top, "OPTIMAL", p.Label, p.P.Faint, ot, p.Bold, p.P.Heading, 8 * d);
+                if (gw > 0) p.Text(gain, p.Small, p.P.GoodText, new RectangleF(top.Right - gw, top.Y, gw, top.Height), HAlign.Right, VAlign.Center, false);
+            }
         }
 
         if (stats)
         {
             var foot = parts[2];
-            _footLabels[0] = "AVG"; _footValues[0] = RaceFormat.LapTime(s.Stats!.Average);
-            _footLabels[1] = "SPREAD"; _footValues[1] = PooledText.Number("", s.Stats.Spread, "0.00", CultureInfo.CurrentCulture, SecondsSuffix);
-            _footLabels[2] = "σ"; _footValues[2] = PooledText.Number("", s.Stats.StdDev, "0.000", CultureInfo.CurrentCulture);
-            _footLabels[3] = BarEnd; _footValues[3] = "";
-            Footer(p, foot, 4);
+            int k = 0;
+            _footLabels[k] = "AVG"; _footValues[k++] = RaceFormat.LapTime(s.Stats!.Average);
+            if (fuel && v.Race.FuelPerLap is { } fpl) { _footLabels[k] = "FUEL/LAP"; _footValues[k++] = RaceFormat.Fuel(fpl, v.Units); }
+            _footLabels[k] = "SPREAD"; _footValues[k++] = PooledText.Number("", s.Stats.Spread, "0.00", CultureInfo.CurrentCulture, SecondsSuffix);
+            _footLabels[k] = "σ"; _footValues[k++] = PooledText.Number("", s.Stats.StdDev, "0.000", CultureInfo.CurrentCulture);
+            _footLabels[k] = BarEnd; _footValues[k++] = "";
+            Footer(p, foot, k);
         }
 
-        float lapW = 28 * d, timeW = 70 * d, fuelW = 46 * d;
-        var heads = rest.Top(headH, out rest);
-        var hr = heads;
-        p.Text("LAP", p.Tiny, p.P.Faint, hr.Left(lapW, out hr), HAlign.Left);
-        p.Text("TIME", p.Tiny, p.P.Faint, hr.Left(timeW, out hr), HAlign.Right);
-        if (fuel) p.Text("FUEL", p.Tiny, p.P.Faint, hr.Right(fuelW, out hr), HAlign.Right);
-        p.Text("OFF BEST", p.Tiny, p.P.Faint, RectangleF.FromLTRB(hr.X + 12 * d, hr.Y, hr.Right, hr.Bottom), HAlign.Left);
+        float lapW = 28 * d, timeW = TimeWidth(p, p.Bold, 70 * d), fuelW = 46 * d;
+        bool heads = rest.Height >= headH + gap + rowH;
+        if (heads)
+        {
+            var hr = rest.Top(headH, out rest);
+            p.Text("LAP", p.Tiny, p.P.Faint, hr.Left(lapW, out hr), HAlign.Left);
+            p.Text("TIME", p.Tiny, p.P.Faint, hr.Left(timeW, out hr), HAlign.Right);
+            if (fuel) p.Text(FuelHead(v), p.Tiny, p.P.Faint, hr.Right(fuelW, out hr), HAlign.Right);
+            p.Text("OFF BEST", p.Tiny, p.P.Faint, RectangleF.FromLTRB(hr.X + 12 * d, hr.Y, hr.Right, hr.Bottom), HAlign.Left);
+        }
 
-        float y = rest.Y + gap;
+        float y = rest.Y + (heads ? gap : 0);
         int n = Math.Min(Math.Min(v.Options.Int("count"), laps.Count), Math.Max(1, (int)((rest.Bottom - y + gap) / pitch)));
         var tinyBold = p.Font(10f, true);
         var track = p.Solid(p.Raised(0.05));
         for (int i = laps.Count - 1, j = 0; i >= laps.Count - n; i--, j++, y += pitch)
         {
             var lap = laps[i];
-            bool best = IsBest(lap, s.Best), flagged = Flagged(lap, v);
+            bool best = IsBest(lap, s.Best), invalid = !lap.Clean;
             float a = In(0.07f * j, 0.4f), grow = In(0.07f * j, 0.8f);
             var row = new RectangleF(rest.X, y, rest.Width, rowH);
             p.Text(PooledText.Number("", lap.Lap), p.SmallBold, Fade(p.P.Faint, a), row.Left(lapW, out var r), HAlign.Left);
-            p.Text(RaceFormat.LapTime(lap.Time), p.Bold, Fade(TimeColor(p, best, flagged), a), r.Left(timeW, out r), HAlign.Right);
+            LapTimeText(p, RaceFormat.LapTime(lap.Time), p.Bold, Fade(TimeColor(p, best, invalid), a), r.Left(timeW, out r), HAlign.Right, invalid);
             if (fuel) p.Text(FuelNumber(lap.FuelUsed, v), p.Small, Fade(p.P.Muted, a), r.Right(fuelW, out r), HAlign.Right);
             r = RectangleF.FromLTRB(r.X + 12 * d, r.Y, r.Right, r.Bottom);
             string marks = Marks(lap, v);
@@ -289,15 +323,16 @@ internal sealed class LapsWidget : HudWidget
             float radius = p.CornerRadius(3);
             p.Fill(bar, Fade(track, a), radius);
             double off = s.Best is { } b ? lap.Time - b : 0;
-            var fill = best ? HudPalette.Alpha(p.P.Fastest, 140) : flagged ? HudPalette.Alpha(p.P.Warn, 90) : off <= 0.25 ? HudPalette.Alpha(p.P.Good, 128) : HudPalette.Alpha(p.P.Text, 56);
-            var filled = new RectangleF(bar.X, bar.Y, (float)(bar.Width * BarShare(off, best)) * grow, bar.Height);
+            var fill = best ? HudPalette.Alpha(p.P.Fastest, 150) : invalid ? HudPalette.Alpha(p.P.Muted, 46) : off <= 0.25 ? HudPalette.Alpha(p.P.Good, 128) : off <= 0.75 ? HudPalette.Alpha(p.P.Text, 60) : HudPalette.Alpha(p.P.Warn, 90);
+            float share = best ? Math.Min(bar.Width, p.Measure(BestWord, tinyBold) + 12 * d) : (float)(bar.Width * BarShare(off, false));
+            var filled = new RectangleF(bar.X, bar.Y, share * grow, bar.Height);
             if ((s.Best is not null || best) && filled.Width > 0.5f)
             {
                 p.Fill(filled, Fade(fill, a), radius);
-                if (best) Sheen(p, filled, bar.Width);
+                if (best) Sheen(p, filled, filled.Width);
             }
-            string label = best ? "BEST" : s.Best is null ? RaceFormat.Missing : RaceFormat.Gap(off, 2);
-            p.Text(label, tinyBold, Fade(p.P.Heading, a), RectangleF.FromLTRB(bar.X + 6 * d, bar.Y, bar.Right - 2, bar.Bottom), HAlign.Left, VAlign.Center, false);
+            string label = best ? BestWord : s.Best is null ? RaceFormat.Missing : RaceFormat.Gap(off, 2);
+            p.Text(label, tinyBold, Fade(invalid ? p.P.Muted : p.P.Heading, a), RectangleF.FromLTRB(bar.X + 6 * d, bar.Y, bar.Right - 2, bar.Bottom), HAlign.Left, VAlign.Center, false);
         }
     }
 
@@ -338,15 +373,20 @@ internal sealed class LapsWidget : HudWidget
         }
         if (s.Optimal is { } opt)
         {
-            string ot = RaceFormat.LapTime(opt);
-            if (x + 14 * d + PairWidth(p, "OPTIMAL", p.Tiny, ot, p.Bold, 5 * d) + avgW + 12 * d <= top.Right)
-                Pair(p, x + 14 * d, top, "OPTIMAL", p.Tiny, p.P.Faint, ot, p.Bold, p.P.Heading, 5 * d);
+            string ot = RaceFormat.LapTime(opt), gain = OptimalGain(s);
+            float gw = gain.Length > 0 ? p.Measure(gain, p.Small) + 5 * d : 0;
+            if (x + 14 * d + PairWidth(p, "OPTIMAL", p.Tiny, ot, p.Bold, 5 * d) + avgW + 12 * d + gw > top.Right) gw = 0;
+            if (x + 14 * d + PairWidth(p, "OPTIMAL", p.Tiny, ot, p.Bold, 5 * d) + avgW + 12 * d + gw <= top.Right)
+            {
+                float end = Pair(p, x + 14 * d, top, "OPTIMAL", p.Tiny, p.P.Faint, ot, p.Bold, p.P.Heading, 5 * d);
+                if (gw > 0) p.Text(gain, p.Small, p.P.GoodText, new RectangleF(end + 5 * d, top.Y, gw, top.Height), HAlign.Left, VAlign.Center, false);
+            }
         }
 
         DrawChart(p, v, chart, s, stats);
 
         if (rest.Height < headH + rowH) return;
-        float lapW = 30 * d, timeW = 74 * d, deltaW = 60 * d, fuelW = 52 * d;
+        float lapW = 30 * d, timeW = TimeWidth(p, p.Bold, 74 * d), deltaW = 60 * d, fuelW = 52 * d;
         var hr = rest.Top(headH, out rest);
         p.Text("LAP", p.Tiny, p.P.Faint, hr.Left(lapW, out hr), HAlign.Left);
         p.Text("TIME", p.Tiny, p.P.Faint, hr.Left(timeW, out hr), HAlign.Right);
@@ -360,13 +400,13 @@ internal sealed class LapsWidget : HudWidget
         for (int i = laps.Count - 1, j = 0; i >= laps.Count - n; i--, j++, y += rowH)
         {
             var lap = laps[i];
-            bool best = IsBest(lap, s.Best), flagged = Flagged(lap, v);
+            bool best = IsBest(lap, s.Best);
             float a = In(1.6f + 0.08f * j, 0.45f);
             if (a <= 0) continue;
             var row = new RectangleF(rest.X, y - 6 * d * (1 - a), rest.Width, rowH - 1);
             p.Line(row.X, y + rowH - 1, row.Right, y + rowH - 1, Fade(rule, a), 1);
             p.Text(PooledText.Number("", lap.Lap), p.SmallBold, Fade(p.P.Faint, a), row.Left(lapW, out var r), HAlign.Left);
-            p.Text(RaceFormat.LapTime(lap.Time), p.Bold, Fade(TimeColor(p, best, flagged), a), r.Left(timeW, out r), HAlign.Right);
+            LapTimeText(p, RaceFormat.LapTime(lap.Time), p.Bold, Fade(TimeColor(p, best, !lap.Clean), a), r.Left(timeW, out r), HAlign.Right, !lap.Clean);
             var delta = r.Left(deltaW, out r);
             if (s.Best is { } b && !best) p.Text(RaceFormat.Gap(lap.Time - b, 2), p.Small, Fade(DeltaColor(p, lap.Time - b, p.P.Text), a), delta, HAlign.Right);
             if (fuel) p.Text(RaceFormat.Fuel(lap.FuelUsed, v.Units), p.Small, Fade(p.P.Muted, a), r.Right(fuelW, out r), HAlign.Right);
@@ -469,7 +509,7 @@ internal sealed class LapsWidget : HudWidget
         float d = p.Density, gap = 10 * d;
         bool fuel = v.Options.Bool("fuel"), stats = v.Options.Bool("stats") && s.Stats is not null;
         var last = laps[^1];
-        bool lastBest = IsBest(last, s.Best), lastFlagged = Flagged(last, v);
+        bool lastBest = IsBest(last, s.Best);
         float labelH = p.LineHeight(p.Label), heroH = labelH + p.LineHeight(p.Huge) * 0.85f;
         float tileH = p.LineHeight(p.Bold) + 12 * d, smallTileH = p.LineHeight(p.Tiny) * 2 + p.LineHeight(p.Bold) + 10 * d, footH = FootHeight(p);
         p.NeedBelow(area, heroH + gap + tileH + gap + labelH + smallTileH);
@@ -495,7 +535,7 @@ internal sealed class LapsWidget : HudWidget
         var big = new RectangleF(hero.X, hero.Y + labelH, hero.Width, hero.Height - labelH);
         string time = RaceFormat.LapTime(last.Time);
         float tw = p.Measure(time, p.Huge);
-        p.Text(time, p.Huge, Fade(TimeColor(p, lastBest, lastFlagged), ha), new RectangleF(big.X, big.Y, tw + 2, big.Height), HAlign.Left, VAlign.Center, false);
+        p.Text(time, p.Huge, Fade(lastBest ? p.P.Fastest : last.Clean ? p.P.Heading : p.P.Text, ha), new RectangleF(big.X, big.Y, tw + 2, big.Height), HAlign.Left, VAlign.Center, false);
         float side = big.X + tw + 12 * d;
         float sideY = big.Bottom - lineB - lineT - 2 * d;
         if (s.Best is { } b)
@@ -555,7 +595,7 @@ internal sealed class LapsWidget : HudWidget
         for (int k = 0; k < n; k++)
         {
             var lap = laps[laps.Count - 2 - k];
-            bool best = IsBest(lap, s.Best), flagged = Flagged(lap, v);
+            bool best = IsBest(lap, s.Best);
             float e = In(0.3f + 0.07f * k, 0.4f);
             if (e <= 0) continue;
             var slot = new RectangleF(rest.X + k % Columns * (cw + cg), rest.Y + k / Columns * (smallTileH + cg), cw, smallTileH);
@@ -568,7 +608,7 @@ internal sealed class LapsWidget : HudWidget
             string lm = Marks(lap, v);
             if (lm.Length > 0) p.Text(lm, tinyBold, Fade(p.P.WarnText, e), line1, HAlign.Right, VAlign.Center, false);
             var line2 = r.Top(lineB, out r);
-            p.Text(RaceFormat.LapTime(lap.Time), p.Bold, Fade(TimeColor(p, best, flagged), e), line2, HAlign.Left, VAlign.Center, false);
+            LapTimeText(p, RaceFormat.LapTime(lap.Time), p.Bold, Fade(TimeColor(p, best, !lap.Clean), e), line2, HAlign.Left, !lap.Clean);
             var line3 = r.Top(lineT, out _);
             if (best) p.Text("best", p.Tiny, Fade(p.P.Fastest, e), line3, HAlign.Left, VAlign.Center, false);
             else if (s.Best is { } sb) p.Text(RaceFormat.Gap(lap.Time - sb, 2), p.Tiny, Fade(DeltaColor(p, lap.Time - sb, p.P.Muted), e), line3, HAlign.Left, VAlign.Center, false);
@@ -584,7 +624,7 @@ internal sealed class LapsWidget : HudWidget
         float d = p.Density;
         bool fuel = v.Options.Bool("fuel"), stats = v.Options.Bool("stats") && s.Stats is not null;
         bool times = count <= 3, deltas = count is > 3 and <= 8, colorOnly = count > 8;
-        float lapW = 26 * d, timeW = 76 * d, gap = (times ? 4 : deltas ? 3 : 2) * d;
+        float lapW = 26 * d, timeW = TimeWidth(p, p.Bold, 70 * d) + 6 * d, gap = (times ? 4 : deltas ? 3 : 2) * d;
         float tailW = colorOnly ? 34 * d : fuel ? (times ? 40 : 36) * d : 0;
         float cellW = (area.Width - lapW - timeW - tailW - gap * (count + (tailW > 0 ? 2 : 1))) / count;
         if (cellW < 6 * d) return false;
@@ -619,7 +659,7 @@ internal sealed class LapsWidget : HudWidget
             float ra = In(0.06f * j, 0.4f);
             var row = new RectangleF(rest.X, y, rest.Width, rowH);
             p.Text(PooledText.Number("", lap.Lap), p.SmallBold, Fade(p.P.Faint, ra), row.Left(lapW, out var r), HAlign.Left);
-            p.Text(RaceFormat.LapTime(lap.Time), p.Bold, Fade(TimeColor(p, isBest, flagged), ra), RectangleF.FromLTRB(r.X, r.Y, r.X + timeW - 6 * d, r.Bottom), HAlign.Right);
+            LapTimeText(p, RaceFormat.LapTime(lap.Time), p.Bold, Fade(TimeColor(p, isBest, !lap.Clean), ra), RectangleF.FromLTRB(r.X, r.Y, r.X + timeW - 6 * d, r.Bottom), HAlign.Right, !lap.Clean);
             string marks = flagged ? Marks(lap, v) : "";
             int worst = flagged ? WorstSector(lap.Sectors, best) : -1;
             for (int k = 0; k < count; k++)
@@ -665,7 +705,7 @@ internal sealed class LapsWidget : HudWidget
         p.Line(opt.X, opt.Y, opt.Right, opt.Y, p.P.Line, 1);
         var orow = new RectangleF(opt.X, opt.Y + 4 * d, opt.Width, opt.Height - 4 * d);
         p.Text("OPT", p.Tiny, p.P.Faint, orow.Left(lapW, out var or), HAlign.Left);
-        p.Text(RaceFormat.LapTime(s.Optimal), p.Bold, p.P.Heading, RectangleF.FromLTRB(or.X, or.Y, or.X + timeW - 6 * d, or.Bottom), HAlign.Right);
+        p.Text(RaceFormat.LapTime(s.Optimal), p.Bold, p.P.Heading, RectangleF.FromLTRB(or.X, or.Y, or.X + timeW - 6 * d, or.Bottom), HAlign.Right, VAlign.Center, false);
         if (!colorOnly)
             for (int k = 0; k < count; k++)
                 p.Text(best[k] is { } bv ? SectorTime(bv, times ? 3 : 2) : RaceFormat.Missing, cellFont, p.P.Fastest, new RectangleF(cx0 + k * (cellW + gap), orow.Y, cellW, orow.Height), HAlign.Center, VAlign.Center, false);

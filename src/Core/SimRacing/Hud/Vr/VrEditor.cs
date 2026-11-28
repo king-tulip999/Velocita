@@ -4,7 +4,7 @@ using Units = Core.Services.CapsUnits;
 
 namespace Core.SimRacing.Hud.Vr;
 
-internal enum VrEditorPart { None, Done, LayoutPrevious, LayoutNext, Previous, Next, Minus, Plus, Track, Curve, VrOnly, Face, Grip }
+internal enum VrEditorPart { None, Done, LayoutPrevious, LayoutNext, Previous, Next, Minus, Plus, Track, Curve, VrOnly, Face, Grip, ShowAll }
 
 internal readonly record struct VrEditorHit(VrEditorPart Part, int Row = -1)
 {
@@ -35,6 +35,8 @@ internal sealed class VrEditor
     private PointF _grab;
 
     public bool MovingPanel => _panelDrag;
+
+    public bool ShowAll { get; private set; } = true;
 
     public VrEditor(RaceHudSettings settings, Action<int> stepLayout, Func<HudWidgetConfig, double>? aspect = null, Func<HudWidgetConfig, string>? name = null, Func<HudWidgetConfig, double>? natural = null)
     {
@@ -141,10 +143,12 @@ internal sealed class VrEditor
             list.Add(new(VrEditorPart.Plus, i, new RectangleF(trackRight, y + 2, ButtonSize, ButtonSize)));
             y += RowHeight + RowGap;
         }
+        y += 6;
+        list.Add(new(VrEditorPart.ShowAll, -1, new RectangleF(Pad, y, Width - Pad * 2, 30)));
+        y += 36;
         if (Picked is not null)
         {
             float half = (Width - Pad * 3) / 2;
-            y += 6;
             if (AppIdentity.SimHub) list.Add(new(VrEditorPart.Curve, -1, new RectangleF(Pad, y, Width - Pad * 2, 30)));
             else
             {
@@ -220,6 +224,7 @@ internal sealed class VrEditor
                 _dragFromX = Cursor.X;
                 _dragFromValue = rows[hit.Row].Get();
                 return VrEditorResult.Redraw;
+            case VrEditorPart.ShowAll: ShowAll = !ShowAll; return VrEditorResult.Redraw;
             case VrEditorPart.Curve when Picked is { } c: c.VrCurve = !c.VrCurve; return VrEditorResult.Changed;
             case VrEditorPart.VrOnly when Picked is { } o: o.VrOnly = !o.VrOnly; return VrEditorResult.Changed;
             case VrEditorPart.Face when Picked is { } f:

@@ -11,11 +11,12 @@ internal sealed partial class WeatherWidget : HudWidget
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
         TitleRow,
-        HudOption.Choice("look", "Look", PanelLook, new HudChoice(PanelLook, "Panel", "A compass with the wind, a row per value and the track's wetness"), new HudChoice(StripLook, "Strip", "The sky over one low row of temperatures, humidity and wind")),
+        HudOption.Choice("look", "Style", PanelLook, new HudChoice(PanelLook, "Panel", "A compass with the wind, a row per value and the track's wetness"), new HudChoice(StripLook, "Strip", "The sky over one low row of temperatures, humidity and wind")),
         HudOption.Columns("rows", "Rows", "track,air,wind,humidity,rain,rubber",
             new HudChoice("track", "Track temperature"), new HudChoice("air", "Air temperature"), new HudChoice("wind", "Wind"), new HudChoice("humidity", "Humidity"),
             new HudChoice("rain", "Rain"), new HudChoice("fog", "Fog"), new HudChoice("rubber", "Rubber", "From the session information"), new HudChoice("trend", "Track temperature change (10 min)")),
         HudOption.Bool("wetBar", "Track wetness bar", true),
+        HudOption.Bool("wetLevel", "Wetness as a level", true, "Adds 0/6 (dry) to 6/6 (extremely wet) after the track's state. iRacing reports these steps only, not a percentage."),
         HudOption.Choice("temp", "Temperatures in", "units", new HudChoice("units", "Overlay units"), new HudChoice("c", "°C"), new HudChoice("f", "°F"), new HudChoice("both", "°C and °F")),
         HudOption.Bool("wind", "Wind", true, "A pointer in a dotted dial showing where the wind blows, the speed under it: red for a headwind, amber across, green behind"),
         HudOption.Bool("turn", "Pointer turns with the car", true, "On: up = straight ahead. Off: up = north."),
@@ -127,7 +128,7 @@ internal sealed partial class WeatherWidget : HudWidget
         string sky = f.Session.Skies;
         Icon(p, icon, sky, f.Precipitation is > 0);
         bool wet = f.Precipitation is > 0 || f.TrackWetness is > 1 || f.DeclaredWet == true;
-        string state = (f.DeclaredWet == true ? "DECLARED WET · " : "") + RaceFormat.Wetness(f.TrackWetness).ToUpperInvariant() + (f.Precipitation is { } rain ? $" · RAIN {rain * 100:0}%" : "");
+        string state = (f.DeclaredWet == true ? "DECLARED WET · " : "") + RaceFormat.Wetness(f.TrackWetness).ToUpperInvariant() + (v.Options.Bool("wetLevel") && f.TrackWetness is >= 1 ? " " + RaceFormat.WetLevel(f.TrackWetness) : "") + (f.Precipitation is { } rain ? $" · RAIN {rain * 100:0}%" : "");
         string skyText = sky.Length > 0 ? SentenceCase(sky) : RaceFormat.Missing;
         float skyX = icon.Right + 8 * d;
         float stateW = Math.Min(p.Measure(state, p.Label) + 4, inner.Right - skyX - p.Measure(skyText, p.Bold) - 12 * d);
@@ -211,6 +212,7 @@ internal static class WindArrow
         ? (r == WindRelation.Calm ? p.P.Muted : p.P.AccentText)
         : r switch { WindRelation.Head => p.P.DangerText, WindRelation.Cross => p.P.WarnText, WindRelation.Tail => p.P.GoodText, _ => p.P.Muted };
 
+    private const string NorthLetter = "N";
     private static readonly PointF[] Pointer = new PointF[4];
     private static readonly (float Along, float Across)[] PointerShape = { (0.55f, 0f), (-0.52f, 0.43f), (-0.29f, 0f), (-0.52f, -0.43f) };
     private static readonly (float X, float Y)[] ManyDots = Circle(36), FewDots = Circle(24);
@@ -218,7 +220,7 @@ internal static class WindArrow
     private static (float X, float Y)[] Circle(int count) => Enumerable.Range(0, count)
         .Select(i => ((float)Math.Sin(i * Math.PI * 2 / count), (float)-Math.Cos(i * Math.PI * 2 / count))).ToArray();
 
-    public static void Draw(HudPainter p, RectangleF box, double? speed, double? towardRad, double headingRad, string colors, HudUnits units, bool showUnit, string speedUnit = "units")
+    public static void Draw(HudPainter p, RectangleF box, double? speed, double? towardRad, double headingRad, string colors, HudUnits units, bool showUnit, string speedUnit = "units", bool north = false)
     {
         var relation = towardRad is { } t ? Relation(speed, t, headingRad) : WindRelation.Calm;
         var color = ColorOf(p, relation, colors);
@@ -228,7 +230,7 @@ internal static class WindArrow
             _ => RaceFormat.SpeedValue(s, units),
         };
         string unit = speedUnit switch { "kmh" => Units.Kmh, "mph" => Units.Mph, "ms" => Units.MetresPerSecond, _ => RaceFormat.SpeedUnit(units) };
-        var font = p.Font(MathF.Max(10, Math.Min(box.Width, box.Height) * 0.2f), false);
+        var font = p.Font(MathF.Max(10, Math.Min(box.Width, box.Height) * 0.2f), true);
         string text = shown is { } x ? x.ToString("0", System.Globalization.CultureInfo.InvariantCulture) : RaceFormat.Missing;
         float lh = p.LineHeight(font), uh = showUnit ? p.LineHeight(p.Tiny) : 0;
         float size = Math.Max(8, Math.Min(box.Width, box.Height - lh - uh));
@@ -237,13 +239,24 @@ internal static class WindArrow
         float dot = Math.Max(1f, size * 0.017f), r = size / 2 - dot;
         var dialColor = HudPalette.Alpha(p.P.Muted, 170);
         var dial = p.Brush(dialColor);
+        bool showNorth = north && r >= 26;
+        var nf = showNorth ? p.Font(Math.Clamp(r * 0.2f, 8.5f, 12f), true) : p.Tiny;
+        float nw = showNorth ? p.LineHeight(nf) : 0, clear = nw * 0.62f;
+        float npx = cx + (float)Math.Sin(-headingRad) * r, npy = cy - (float)Math.Cos(-headingRad) * r;
         foreach (var (dx, dy) in size < 70 ? FewDots : ManyDots)
-            p.G.FillEllipse(dial, cx + dx * r - dot, cy + dy * r - dot, dot * 2, dot * 2);
+        {
+            float ex = cx + dx * r, ey = cy + dy * r;
+            if (showNorth && Math.Abs(ex - npx) < clear && Math.Abs(ey - npy) < clear) continue;
+            p.G.FillEllipse(dial, ex - dot, ey - dot, dot * 2, dot * 2);
+        }
         var tick = p.Pen(dialColor, Math.Max(1.5f, r * 0.05f));
-        p.G.DrawLine(tick, cx, cy - r, cx, cy - r * 0.8f);
-        p.G.DrawLine(tick, cx, cy + r, cx, cy + r * 0.8f);
-        p.G.DrawLine(tick, cx - r, cy, cx - r * 0.8f, cy);
-        p.G.DrawLine(tick, cx + r, cy, cx + r * 0.8f, cy);
+        for (int k = 0; k < 4; k++)
+        {
+            float tx = k == 2 ? -1 : k == 3 ? 1 : 0, ty = k == 0 ? -1 : k == 1 ? 1 : 0;
+            if (showNorth && Math.Abs(cx + tx * r - npx) < clear * 1.4f && Math.Abs(cy + ty * r - npy) < clear * 1.4f) continue;
+            p.G.DrawLine(tick, cx + tx * r, cy + ty * r, cx + tx * r * 0.8f, cy + ty * r * 0.8f);
+        }
+        if (showNorth) p.Text(NorthLetter, nf, p.P.Heading, new RectangleF(npx - nw / 2, npy - nw / 2, nw, nw), HAlign.Center, VAlign.Center, false);
         if (towardRad is { } toward)
         {
             double bearing = toward - headingRad;
@@ -257,7 +270,7 @@ internal static class WindArrow
         }
         var numberBox = new RectangleF(box.X, top + size, box.Width, lh);
         p.Text(text, font, color, numberBox, HAlign.Center, VAlign.Center, false);
-        if (showUnit) p.Text(unit.ToUpperInvariant(), p.Tiny, p.LabelColor, new RectangleF(box.X, numberBox.Bottom - 2, box.Width, uh), HAlign.Center, VAlign.Center, false);
+        if (showUnit) p.Text(p.LabelText(unit), p.Tiny, p.LabelColor, new RectangleF(box.X, numberBox.Bottom - 2, box.Width, uh), HAlign.Center, VAlign.Center, false);
     }
 }
 
@@ -282,34 +295,117 @@ internal sealed class WindWidget : HudWidget
         bool turn = o.Bool("turn");
         double? toward = f.WindDir is { } from ? from + Math.PI : null;
         if (turn && f.YawNorth is null) toward = null;
-        WindArrow.Draw(p, area, f.WindSpeed, toward, turn ? f.YawNorth ?? 0 : 0, o.Choice("colors"), v.Units, o.Bool("unit"), o.Choice("speedUnit"));
+        WindArrow.Draw(p, area, f.WindSpeed, toward, turn ? f.YawNorth ?? 0 : 0, o.Choice("colors"), v.Units, o.Bool("unit"), o.Choice("speedUnit"), !turn || f.YawNorth is not null);
     }
 }
+
+internal enum EventKind { Session, Pit, Flag, Incident, Gained, Lost, Best }
 
 internal sealed class EventsWidget : HudWidget
 {
     public static IReadOnlyList<HudOption> Options { get; } = new[] { TitleRow, HudOption.Int("count", "Events listed", 8, 3, 30) };
+
+    public const double FreshFor = 30, CurrentFor = 300;
+    private static readonly string[] ShortTimes = { "00:00" }, LongTimes = { "0:00:00" };
+    private readonly PointF[] _glyph = new PointF[4];
+
+    public static EventKind KindOf(in RaceEvent e)
+    {
+        string t = e.Text;
+        if (t.StartsWith("Gained ", StringComparison.Ordinal)) return EventKind.Gained;
+        if (t.StartsWith("Lost ", StringComparison.Ordinal)) return EventKind.Lost;
+        if (t.StartsWith("Best lap", StringComparison.Ordinal)) return EventKind.Best;
+        if (t.StartsWith("Pit ", StringComparison.Ordinal)) return EventKind.Pit;
+        if (t.StartsWith('+') || t.StartsWith("Off track", StringComparison.Ordinal)) return EventKind.Incident;
+        if (t.Contains(" · ", StringComparison.Ordinal)) return EventKind.Session;
+        return EventKind.Flag;
+    }
+
+    private static Color GlyphColor(HudPainter p, EventKind kind, in RaceEvent e) => kind switch
+    {
+        EventKind.Gained => p.P.Good,
+        EventKind.Lost => p.P.Danger,
+        EventKind.Best => p.P.Fastest,
+        EventKind.Incident => e.Level == AlertLevel.Critical ? p.P.Danger : p.P.Warn,
+        EventKind.Pit => p.P.Muted,
+        EventKind.Flag => e.Level switch
+        {
+            AlertLevel.Critical => p.P.Danger,
+            AlertLevel.Warning => p.P.Warn,
+            AlertLevel.Good => p.P.Good,
+            _ => e.Text.StartsWith("Blue", StringComparison.Ordinal) ? p.P.Lapped : p.P.Heading,
+        },
+        _ => p.P.Accent,
+    };
+
+    private void Glyph(HudPainter p, EventKind kind, float cx, float cy, float s, Color c)
+    {
+        switch (kind)
+        {
+            case EventKind.Gained:
+            case EventKind.Lost:
+                float dir = kind == EventKind.Gained ? -1 : 1;
+                _glyph[0] = new PointF(cx - s, cy - dir * s * 0.7f);
+                _glyph[1] = new PointF(cx + s, cy - dir * s * 0.7f);
+                _glyph[2] = new PointF(cx, cy + dir * s * 0.8f);
+                _glyph[3] = _glyph[2];
+                p.G.FillPolygon(p.Brush(c), _glyph);
+                break;
+            case EventKind.Incident:
+                _glyph[0] = new PointF(cx, cy - s * 1.1f);
+                _glyph[1] = new PointF(cx + s * 1.1f, cy);
+                _glyph[2] = new PointF(cx, cy + s * 1.1f);
+                _glyph[3] = new PointF(cx - s * 1.1f, cy);
+                p.G.FillPolygon(p.Brush(c), _glyph);
+                break;
+            case EventKind.Flag:
+                p.Fill(new RectangleF(cx - s * 0.85f, cy - s * 0.85f, s * 1.7f, s * 1.7f), c);
+                break;
+            case EventKind.Pit:
+                p.G.DrawEllipse(p.Pen(c, 1.5f), cx - s * 0.8f, cy - s * 0.8f, s * 1.6f, s * 1.6f);
+                break;
+            case EventKind.Session:
+                p.Fill(new RectangleF(cx - s, cy - 1, s * 2, 2), c);
+                break;
+            default:
+                p.Dot(cx, cy, s, c);
+                break;
+        }
+    }
 
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v, "Race events")) return;
         var events = v.Race.Events;
         var area = p.Header("Race events");
-        float rowH = p.LineHeight(p.Small) * 1.55f * p.Density, y = area.Y;
-        p.NeedBelow(area, rowH * v.Options.Int("count"));
+        float d = p.Density;
+        float rowH = p.LineHeight(p.Small) * 1.55f * d, y = area.Y;
+        int count = v.Options.Int("count");
+        p.NeedBelow(area, rowH * count);
         if (events.Count == 0) { p.Text("Nothing yet", p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center); return; }
-        float timeW = p.Measure("00:00:00", p.Small) + 8 * p.Density;
-        for (int i = events.Count - 1, n = 0; i >= 0 && n < v.Options.Int("count"); i--, n++)
+        bool hours = false;
+        for (int i = events.Count - 1, n = 0; i >= 0 && n < count; i--, n++)
+            if (events[i].SessionTime >= 3600) { hours = true; break; }
+        float timeW = p.Widest(hours ? LongTimes : ShortTimes, p.Small);
+        double now = v.Frame.SessionTime ?? double.NaN;
+        float glyphX = area.X + timeW + 13 * d, textX = glyphX + 11 * d, s = 4.4f * d;
+        for (int i = events.Count - 1, n = 0; i >= 0 && n < count; i--, n++)
         {
             if (y + rowH > area.Bottom + 1) break;
-            if (n > 0) p.AccentRule(area.X + 2, area.Right - 2, MathF.Round(y) + 0.5f);
+            if (n > 0) p.Line(area.X, MathF.Round(y) + 0.5f, area.Right, MathF.Round(y) + 0.5f, p.P.Line, 1);
             var e = events[i];
-            var row = new RectangleF(area.X, y, area.Width, rowH);
-            var time = row.Left(timeW, out var rest);
-            p.Text(RaceFormat.Clock(e.SessionTime), p.Small, p.P.Muted, time.Inflated(-2, 0), HAlign.Left);
-            var c = e.Level switch { AlertLevel.Critical => p.P.Danger, AlertLevel.Warning => p.P.Warn, AlertLevel.Good => p.P.Good, _ => p.P.Accent };
-            p.Dot(rest.X + 4, rest.Y + rowH / 2, 3.5f, c);
-            p.Text(e.Text, p.Small, p.P.Text, new RectangleF(rest.X + 13, rest.Y, rest.Width - 13, rowH), HAlign.Left);
+            var kind = KindOf(e);
+            double age = now - e.SessionTime;
+            bool fresh = age is >= 0 and < FreshFor, old = !(age is >= 0 and < CurrentFor);
+            bool critical = e.Level == AlertLevel.Critical;
+            var glyph = GlyphColor(p, kind, e);
+            if (old && !critical) glyph = HudPalette.Alpha(glyph, 150);
+            var textColor = critical ? p.P.DangerText : kind == EventKind.Best && !old ? p.P.Fastest : fresh ? p.P.Heading : old ? p.P.Muted : p.P.Text;
+            var font = critical || fresh ? p.SmallBold : p.Small;
+            float cy = y + rowH / 2;
+            p.Text(RaceFormat.Clock(e.SessionTime), p.Small, old ? p.P.Faint : p.P.Muted, new RectangleF(area.X, y, timeW + 2, rowH), HAlign.Right, VAlign.Center, false);
+            Glyph(p, kind, glyphX, cy, s, glyph);
+            p.Text(e.Text, font, textColor, new RectangleF(textX, y, Math.Max(0, area.Right - textX), rowH), HAlign.Left);
             y += rowH;
         }
     }
@@ -355,7 +451,9 @@ internal sealed class BlockWidget : HudWidget
         double warn = o.Number("warn"), crit = o.Number("crit");
         bool above = o.Bool("above");
         bool Past(double t) => t != 0 && value is { } vv && (above ? vv >= t : vv <= t);
-        var color = Past(crit) ? p.P.DangerText : Past(warn) ? p.P.WarnText : p.P.Heading;
+        bool critical = Past(crit), warning = !critical && Past(warn);
+        var color = critical ? p.P.DangerText : warning ? p.P.WarnText : p.P.Heading;
+        if (critical || warning) p.Fill(new RectangleF(b.X + 1, b.Y + pad * 0.6f, 3 * p.Density, b.Height - pad * 1.2f), critical ? p.P.Danger : p.P.Warn);
         string labelText = p.LabelText(p.Shortened(label, p.Label, area.Width));
         string visual = o.Choice("visual");
         float headH = p.LineHeight(p.Label) + 3, bodyH = Math.Max(0, area.Height - headH);
@@ -375,7 +473,7 @@ internal sealed class BlockWidget : HudWidget
         float unitW = shownUnit.Length > 0 ? p.Measure(shownUnit, p.SmallBold) + 4 : 0;
         var font = p.Fitting(text, main.Width - unitW, main.Height + 4, p.Huge, p.Font(26f, true), p.Big, p.Bold);
         p.Number(text, shownUnit, font, color, main, HAlign.Center, VAlign.Center);
-        if (visual == "bar") p.Bar(new RectangleF(lower.X + 4, lower.Y + lower.Height / 2 - 3, lower.Width - 8, 6), frac, Past(crit) ? p.P.Danger : Past(warn) ? p.P.Warn : p.P.Accent);
+        if (visual == "bar") p.Bar(new RectangleF(lower.X + 4, lower.Y + lower.Height / 2 - 3, lower.Width - 8, 6), frac, critical ? p.P.Danger : warning ? p.P.Warn : p.P.Accent);
         if (visual == "graph")
         {
             if (v.Now - _lastSample >= 0.25 && value is { } gv)

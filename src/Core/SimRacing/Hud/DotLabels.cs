@@ -1,6 +1,5 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using Core.Overlay;
 
 namespace Core.SimRacing.Hud;
 
@@ -11,27 +10,27 @@ internal static class DotLabels
     public const float Inner = 0.88f;
     public const float TallestShare = 1.1f;
 
-    private static (float Top, float Bottom)? _digits;
+    private static readonly Dictionary<string, (float Top, float Bottom)> Digits = new(StringComparer.OrdinalIgnoreCase);
 
-    public static (float Top, float Bottom) DigitBand
+    public static (float Top, float Bottom) DigitBand(HudPainter p)
     {
-        get
+        lock (Digits)
         {
-            if (_digits is { } known) return known;
+            if (Digits.TryGetValue(p.FaceId, out var known)) return known;
             float top = 0.3f, bottom = 1.0f;
             try
             {
+                var font = p.Font(ReferencePx, true);
                 using var path = new GraphicsPath();
                 const float em = 100;
-                path.AddString("0123456789", OverlayFonts.Semibold, (int)FontStyle.Regular, em, PointF.Empty, StringFormat.GenericTypographic);
+                path.AddString("0123456789", font.FontFamily, (int)font.Style, em, PointF.Empty, StringFormat.GenericTypographic);
                 var b = path.GetBounds();
                 if (b.Height > 0) { top = b.Top / em; bottom = b.Bottom / em; }
             }
             catch (ArgumentException)
             {
             }
-            _digits = (top, bottom);
-            return (top, bottom);
+            return Digits[p.FaceId] = (top, bottom);
         }
     }
 
@@ -52,7 +51,7 @@ internal static class DotLabels
     public static float RadiusFor(HudPainter p, string text)
     {
         if (text.Length == 0) return 0;
-        var (top, bottom) = DigitBand;
+        var (top, bottom) = DigitBand(p);
         var font = p.Font(LabelPx, true);
         float w = p.Measure(text, font), h = (bottom - top) * font.Size;
         return MathF.Sqrt(w * w + h * h) / 2 / Inner + 0.5f;
@@ -67,7 +66,7 @@ internal static class DotLabels
     public static void Draw(HudPainter p, string text, float x, float y, float r, Color dot)
     {
         if (text.Length == 0) return;
-        var (top, bottom) = DigitBand;
+        var (top, bottom) = DigitBand(p);
         float share = bottom - top;
         var reference = p.Font(ReferencePx, true);
         float textScale = reference.Size / ReferencePx;

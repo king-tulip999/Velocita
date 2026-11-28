@@ -11,18 +11,19 @@ internal sealed class RejoinWidget : HudWidget
     public const string Go = "go", Line = "line", Countdown = "countdown";
     public const double W = 352, H = 172;
     private const int MaxRows = 12;
-    private const double Lookahead = 30, Sample = 0.64;
+    private const double Lookahead = 30, Sample = 0.64, LeaveKmh = 10;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private static readonly string SecondsUnit = " " + Units.S;
+    private static readonly string NoneComing = PooledText.Number("No cars within ", Lookahead, "0", Inv, " " + Core.Services.Units.S);
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
         HudOption.Choice("style", "Style", Countdown,
             new HudChoice(Go, "Wait / go", "One big word, red or green"),
-            new HudChoice(Line, "Traffic line", "The cars coming as a line with the next safe gap boxed"),
-            new HudChoice(Countdown, "Countdown", "Counts down to the next safe gap with the next cars")),
+            new HudChoice(Line, "Traffic line", "The cars coming as a line with the next estimated gap boxed"),
+            new HudChoice(Countdown, "Countdown", "Counts down to the next estimated gap with the next cars")),
         TitleRow,
-        HudOption.Number("gap", "Gap needed", 3, 1, 10, 0.5, Units.S, "How much room to the next car counts as safe"),
+        HudOption.Number("gap", "Gap needed", 3, 1, 10, 0.5, Units.S, "How much room to the next car you want before rejoining"),
         HudOption.Number("slow", "Shows below", 30, 5, 100, 5, Units.Kmh, "Also shows when you're on track but slower than this"),
     };
 
@@ -42,14 +43,26 @@ internal sealed class RejoinWidget : HudWidget
     private RejoinPlan _plan;
     private double _ringMax;
 
-    public override bool HasContent(HudView v) => Rejoin.Shows(v.Frame, v.Options.Number("slow"));
+    private long _liveSeq = long.MinValue;
+    private bool _live;
+
+    public override bool HasContent(HudView v) => Live(v);
+
+    private bool Live(HudView v)
+    {
+        var f = v.Frame;
+        if (f.Sequence == _liveSeq) return _live;
+        _liveSeq = f.Sequence;
+        double slow = v.Options.Number("slow");
+        return _live = Rejoin.Shows(f, slow) || _live && Rejoin.Shows(f, slow + LeaveKmh);
+    }
 
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v, "Rejoin helper")) return;
         var f = v.Frame;
         double needed = v.Options.Number("gap");
-        bool live = Rejoin.Shows(f, v.Options.Number("slow"));
+        bool live = Live(v);
         if (!live && !(p.IsPreview || f.Simulated))
         {
             _ringMax = 0;
@@ -178,18 +191,19 @@ internal sealed class RejoinWidget : HudWidget
         float footH = p.LineHeight(footFont) + 8 * d, gap = 6 * d;
         p.NeedBelow(area, 108 * d + gap + footH);
         bool footer = area.Height >= 70 * d + gap + footH;
-        float ring = Math.Max(0, Math.Min(Math.Min(110 * d, area.Width * 0.4f), area.Height - (footer ? footH + gap : 0)));
+        float ring = Math.Max(0, Math.Min(Math.Min(150 * d, area.Width * 0.4f), area.Height - (footer ? footH + gap : 0)));
+        float mainH = Math.Max(ring, area.Height - (footer ? footH + gap : 0));
         Span<RectangleF> parts = stackalloc RectangleF[2];
-        p.Arrange(v, "rejoin.countdown", area, false, gap, CountdownParts, stackalloc float[] { Math.Max(ring, float.Epsilon), footer ? footH : -1 }, parts);
+        p.Arrange(v, "rejoin.countdown", area, false, gap, CountdownParts, stackalloc float[] { Math.Max(mainH, float.Epsilon), footer ? footH : -1 }, parts);
         Span<RectangleF> halves = stackalloc RectangleF[2];
-        p.Arrange(v, "rejoin.countdown.main", new RectangleF(area.X, parts[0].Y, area.Width, ring), true, gap, CountdownMainParts, stackalloc float[] { Math.Max(ring, float.Epsilon), 0 }, halves);
-        var ringTile = new RectangleF(halves[0].X, parts[0].Y, ring, ring);
+        p.Arrange(v, "rejoin.countdown.main", new RectangleF(area.X, parts[0].Y, area.Width, mainH), true, gap, CountdownMainParts, stackalloc float[] { Math.Max(ring, float.Epsilon), 0 }, halves);
+        var ringTile = new RectangleF(halves[0].X, parts[0].Y, ring, mainH);
         p.Tile(ringTile);
-        var dial = ringTile.Inflated(-6 * d, -6 * d);
-        if (_plan.Go) RingDial.Draw(p, dial, 1, p.P.Good, "GO", "Clear", p.P.GoodText);
-        else RingDial.Draw(p, dial, fraction, p.P.Warn, Bare(_plan.Wait), "Safe in", p.P.Heading);
+        var dial = new RectangleF(ringTile.X, ringTile.Y + (mainH - ring) / 2, ring, ring).Inflated(-6 * d, -6 * d);
+        if (_plan.Go) RingDial.Draw(p, dial, 1, p.P.Good, "GO", "Est. gap", p.P.GoodText, true);
+        else RingDial.Draw(p, dial, fraction, p.P.Warn, Bare(_plan.Wait), "Gap in", p.P.Heading, true);
 
-        DrawTable(p, halves[1], needed);
+        DrawTable(p, new RectangleF(halves[1].X, parts[0].Y, halves[1].Width, mainH), needed);
 
         if (!footer) return;
         var foot = new RectangleF(area.X, parts[1].Y, area.Width, footH);
@@ -201,9 +215,9 @@ internal sealed class RejoinWidget : HudWidget
 
     private (string Left, string Right) FootText()
     {
-        if (_count == 0) return ("Nothing coming", "");
-        if (_plan.ClearFor is not { } clear) return ("Then clear", "");
-        return (_plan.Go ? "Clear for" : "Then clear for", Seconds(clear));
+        if (_count == 0) return (NoneComing, "");
+        if (_plan.ClearFor is not { } clear) return ("Then no more cars seen", "");
+        return (_plan.Go ? "Estimated gap" : "Then an estimated gap of", RaceFormat.About(Seconds(clear)));
     }
 
     private void DrawTable(HudPainter p, RectangleF r, double needed)
@@ -222,7 +236,7 @@ internal sealed class RejoinWidget : HudWidget
         rowH = Math.Min(rowH, p.LineHeight(rowFont) + 10 * d);
         if (_count == 0)
         {
-            p.Text("No cars coming", p.Small, p.P.Faint, RectangleF.FromLTRB(r.X, y, r.Right, r.Bottom), HAlign.Center, VAlign.Center);
+            p.Text(NoneComing, p.Small, p.P.Faint, RectangleF.FromLTRB(r.X, y, r.Right, r.Bottom), HAlign.Center, VAlign.Center);
             return;
         }
         for (int i = 0; i < _count; i++)
@@ -265,8 +279,13 @@ internal sealed class RejoinWidget : HudWidget
         p.Arrange(v, "rejoin.go", area, false, gap, GoParts, stack, parts);
         var big = new RectangleF(area.X, parts[0].Y, area.Width, bigH);
         var bg = go ? p.P.Good : p.P.Danger;
+        var ink = HudPalette.On(bg);
         p.Fill(big, p.Solid(bg, 200), p.CornerRadius(4));
-        p.Display(go ? "GO" : "WAIT", Math.Clamp(bigH / d * 0.58f, 12f, 34f), HudPalette.On(bg), big, HAlign.Center, VAlign.Center);
+        float captionH = p.LineHeight(p.Label);
+        bool caption = bigH >= 46 * d;
+        var word = caption ? new RectangleF(big.X, big.Y, big.Width, big.Height - captionH - 2 * d) : big;
+        p.Display(go ? "GO" : "WAIT", Math.Clamp(word.Height / d * 0.58f, 12f, 34f), ink, word, HAlign.Center, VAlign.Center);
+        if (caption) p.Text(p.LabelText(go ? "Estimated gap" : "Traffic coming"), p.Label, HudPalette.Alpha(ink, 210), new RectangleF(big.X, big.Bottom - captionH - 5 * d, big.Width, captionH), HAlign.Center, VAlign.Center, false);
 
         if (stack[1] >= 0)
         {
@@ -277,7 +296,7 @@ internal sealed class RejoinWidget : HudWidget
             if (go)
             {
                 p.Tile(t1);
-                p.ValueStat(t1.Inflated(-4 * d, -3 * d), "Clear for", _plan.ClearFor is { } c ? Seconds(c) : RaceFormat.Missing, p.P.GoodText, p.Big, HAlign.Center);
+                p.ValueStat(t1.Inflated(-4 * d, -3 * d), "Est. gap", _plan.ClearFor is { } c ? RaceFormat.About(Seconds(c)) : RaceFormat.Missing, p.P.GoodText, p.Big, HAlign.Center);
             }
             else
             {
@@ -295,7 +314,7 @@ internal sealed class RejoinWidget : HudWidget
             string text;
             Color color;
             int show = go ? _plan.Before : 0;
-            if (_count == 0 || show >= _count) { text = "Track clear"; color = p.P.GoodText; }
+            if (_count == 0 || show >= _count) { text = NoneComing; color = p.P.GoodText; }
             else
             {
                 ref var row = ref _rows[show];
@@ -313,7 +332,7 @@ internal sealed class RejoinWidget : HudWidget
     private void DrawLine(HudPainter p, HudView v, double needed)
     {
         float d = p.Density, gap = 6 * d;
-        string right = _plan.Go ? "Clear now" : PooledText.Concat("Gap in ", Seconds(_plan.Wait));
+        string right = _plan.Go ? "Gap now" : PooledText.Concat("Gap in ", Seconds(_plan.Wait));
         var area = p.Header("Coming up behind", right, _plan.Go ? p.P.GoodText : p.P.WarnText);
         var small = p.Small;
         float lineH = 26 * d + p.LineHeight(p.Label) + 2 * p.LineHeight(small) + 14 * d, tileH = p.BoxedStatHeight(p.Bold) + 6 * d;
@@ -340,7 +359,7 @@ internal sealed class RejoinWidget : HudWidget
         {
             p.Fill(safe, HudPalette.Alpha(p.P.Good, 50), p.CornerRadius(4));
             p.Outline(safe, p.P.Good, 1.5f * d, p.CornerRadius(4));
-            string label = _plan.ClearFor is { } c2 ? PooledText.Concat("Safe gap ", Seconds(c2)) : "Safe gap";
+            string label = _plan.ClearFor is { } c2 ? PooledText.Concat("Gap ", RaceFormat.About(Seconds(c2))) : "Gap";
             string caps = p.LabelText(label);
             float lw = p.Measure(caps, p.Label) + 2;
             float lx = Math.Clamp(safe.X + safe.Width / 2 - lw / 2, box.X + 4 * d, box.Right - 4 * d - lw);
@@ -381,7 +400,7 @@ internal sealed class RejoinWidget : HudWidget
         Span<RectangleF> cells = stackalloc RectangleF[3];
         p.Arrange(v, "rejoin.line.stats", new RectangleF(area.X, parts[1].Y, area.Width, tileH), true, gap, LineTileParts, stackalloc float[] { 0, 0, 0 }, cells);
         p.BoxedStat(cells[0], "Next car", _count > 0 ? Seconds(_rows[0].Time) : RaceFormat.Missing, _count > 0 ? TimeColor(p, 0, needed) : p.P.Faint);
-        p.BoxedStat(cells[1], "Safe in", _plan.Go ? "Now" : Seconds(_plan.Wait), _plan.Go ? p.P.GoodText : p.P.WarnText);
+        p.BoxedStat(cells[1], "Gap in", _plan.Go ? "Now" : Seconds(_plan.Wait), _plan.Go ? p.P.GoodText : p.P.WarnText);
         int faster = -1;
         for (int i = 0; i < _count && faster < 0; i++) if (_rows[i].Faster) faster = i;
         if (faster >= 0) p.BoxedStat(cells[2], PooledText.Concat("In ", Seconds(_rows[faster].Time)), _rows[faster].Class, _rows[faster].Color);
@@ -391,7 +410,7 @@ internal sealed class RejoinWidget : HudWidget
 
 internal static class RingDial
 {
-    public static void Draw(HudPainter p, RectangleF box, double fraction, Color color, string value, string label, Color valueColor)
+    public static void Draw(HudPainter p, RectangleF box, double fraction, Color color, string value, string label, Color valueColor, bool dropTight = false)
     {
         float d = p.Density, size = Math.Min(box.Width, box.Height), stroke = Math.Max(4 * d, size * 0.09f);
         var ring = new RectangleF(box.X + (box.Width - size) / 2 + stroke / 2, box.Y + (box.Height - size) / 2 + stroke / 2, size - stroke, size - stroke);
@@ -403,10 +422,14 @@ internal static class RingDial
         string caps = p.LabelText(label);
         float lh = p.LineHeight(p.Label);
         float stack = numH + 5 * d + lh, top = ring.Y + ring.Height / 2 - stack / 2;
+        float rim = ring.Width / 2 - stroke / 2, far = Math.Abs(top + numH + 5 * d + lh / 2 - (ring.Y + ring.Height / 2)) + lh / 2;
+        float chord = far < rim ? 2 * MathF.Sqrt(rim * rim - far * far) : 0;
+        bool labelFits = !dropTight || p.Measure(caps, p.Label) <= chord - 2 * d;
+        if (!labelFits) top = ring.Y + ring.Height / 2 - numH / 2;
         var inner = ring.Inflated(-stroke, 0);
         float vw = p.DisplaySize(value, px).Width;
         if (vw > inner.Width) px *= inner.Width / vw;
         p.Display(value, px, valueColor, new RectangleF(inner.X, top, inner.Width, numH), HAlign.Center, VAlign.Bottom);
-        p.Text(caps, p.Label, p.P.Muted, new RectangleF(inner.X, top + numH + 5 * d, inner.Width, lh), HAlign.Center, VAlign.Center, false);
+        if (labelFits) p.Text(caps, p.Label, p.P.Muted, new RectangleF(inner.X, top + numH + 5 * d, inner.Width, lh), HAlign.Center, VAlign.Center, false);
     }
 }

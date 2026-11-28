@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Globalization;
 using Core.SimRacing.Race;
+using Core.SimRacing.Telemetry;
 using Units = Core.Services.CapsUnits;
 
 namespace Core.SimRacing.Hud.Widgets;
@@ -36,21 +37,28 @@ internal sealed class ErsWidget : HudWidget
 
     private readonly double[] _starts = new double[ErsLog.LapStarts];
 
-    public override bool HasContent(HudView v) => ErsLog.Reports(v.Frame, v.Race.Ers);
+    public override bool HasContent(HudView v) => Reports(v.Frame, v.Race.Ers);
+
+    private static bool HybridLive(TelemetryFrame f) =>
+        ErsLog.Battery(f) is > 0.002 || f.MguKPower is { } w && double.IsFinite(w) && Math.Abs(w) > 1;
+
+    private static bool Reports(TelemetryFrame f, ErsLog log) =>
+        HybridLive(f) || f.DeployMode is not null || log.HasP2P || log.HasDrs || log.HasBoost;
 
     private Energy Read(HudPainter p, HudView v, out bool sample)
     {
         var f = v.Frame;
         var log = v.Race.Ers;
-        sample = !ErsLog.Reports(f, log) && (p.IsPreview || f.Simulated);
+        sample = !Reports(f, log) && (p.IsPreview || f.Simulated);
         if (sample) return Sample(f.Lap);
+        bool hybrid = HybridLive(f) || f.DeployMode is not null;
         var e = new Energy
         {
-            Battery = ErsLog.Battery(f),
-            Power = f.MguKPower is { } w && double.IsFinite(w) ? w : null,
+            Battery = hybrid ? ErsLog.Battery(f) : null,
+            Power = hybrid && f.MguKPower is { } w && double.IsFinite(w) ? w : null,
             Mode = f.DeployMode,
-            Deploy = log.DeployThisLap(f),
-            Regen = f.MguKPower is not null ? log.RegenMJ : null,
+            Deploy = hybrid ? log.DeployThisLap(f) : null,
+            Regen = hybrid && f.MguKPower is not null ? log.RegenMJ : null,
             Budget = ErsLog.Budget(f),
             Count = log.HasP2P ? f.PushToPassCount : null,
             First = log.P2PFirst,
@@ -203,7 +211,7 @@ internal sealed class ErsWidget : HudWidget
         var col = sides[1];
         if (e.Battery is { } b)
         {
-            var cell = new RectangleF(sides[0].X, area.Y, cellW, Math.Max(colH, 150 * d));
+            var cell = new RectangleF(sides[0].X, area.Y, cellW, area.Height);
             cell.Height = Math.Min(cell.Height, area.Height);
             p.Tile(cell);
             BatteryIcon(p, cell.Inflated(-6 * d, -6 * d), b);
@@ -211,6 +219,7 @@ internal sealed class ErsWidget : HudWidget
         }
         Span<float> stack = stackalloc float[] { e.Power is not null || e.Deploy is not null ? deployH : -1, hasPair ? pairH : -1, hasChart ? chartH : -1 };
         Fit(v, "ers.battery.stats", BatteryStatParts, col.Y, col.Bottom, gap, stack, -1, false);
+        if (stack[2] >= 0) stack[2] = 0;
         Span<RectangleF> rows = stackalloc RectangleF[3];
         p.Arrange(v, "ers.battery.stats", col, false, gap, BatteryStatParts, stack, rows);
         if (stack[0] >= 0)
@@ -221,10 +230,9 @@ internal sealed class ErsWidget : HudWidget
             float lh = p.LineHeight(p.Label);
             p.Text(p.LabelText("Deploy this lap"), p.Label, p.P.Muted, new RectangleF(inner.X, inner.Y, inner.Width, lh), HAlign.Left, VAlign.Top);
             float vy = inner.Y + lh;
-            string value = MJ(e.Deploy);
-            p.Text(value, stat, p.P.Heading, new RectangleF(inner.X, vy, inner.Width * 0.5f, p.LineHeight(stat)), HAlign.Left, VAlign.Center, false);
-            string of = e.Budget is { } budget ? PooledText.Number("of ", budget, "0.0", Inv, " MJ") : "MJ";
-            p.Text(of, p.Small, p.P.Muted, new RectangleF(inner.X + inner.Width * 0.4f, vy, inner.Width * 0.6f, p.LineHeight(stat)), HAlign.Right, VAlign.Center);
+            p.Number(MJ(e.Deploy), e.Deploy is null ? "" : "MJ", stat, p.P.Heading, new RectangleF(inner.X, vy, inner.Width * 0.6f, p.LineHeight(stat)), HAlign.Left, VAlign.Center);
+            if (e.Budget is { } budget)
+                p.Text(PooledText.Number("of ", budget, "0.0", Inv, " MJ"), p.Small, p.P.Muted, new RectangleF(inner.X + inner.Width * 0.4f, vy, inner.Width * 0.6f, p.LineHeight(stat)), HAlign.Right, VAlign.Center);
             if (e.Budget is { } all && e.Deploy is { } used) p.Bar(new RectangleF(inner.X, r.Bottom - 7 * d, inner.Width, 4 * d), used / all, p.P.Attack);
         }
         if (stack[1] >= 0)
@@ -234,13 +242,13 @@ internal sealed class ErsWidget : HudWidget
             if (e.Power is not null) p.BoxedStat(pair[0], "Regen MJ", e.Regen is { } rg ? PooledText.Concat("+", MJ(rg)) : RaceFormat.Missing, p.P.GoodText, stat);
             if (e.Mode is { } mode) p.BoxedStat(pair[1], "Deploy mode", ControlLog.Format(mode), p.P.Heading, stat);
         }
-        if (stack[2] >= 0) StartChart(p, new RectangleF(col.X, rows[2].Y, col.Width, chartH), e);
+        if (stack[2] >= 0) StartChart(p, new RectangleF(col.X, rows[2].Y, col.Width, Math.Max(chartH, rows[2].Height)), e);
     }
 
     private static void BatteryIcon(HudPainter p, RectangleF r, double charge)
     {
         float d = p.Density;
-        var pctFont = p.Font(18f, true);
+        var pctFont = p.Font(20f, true);
         float textH = p.LineHeight(pctFont);
         float bodyW = Math.Min(50 * d, r.Width), capH = 5 * d;
         float bodyH = r.Height - textH - capH - 4 * d;

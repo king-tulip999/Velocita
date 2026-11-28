@@ -261,13 +261,17 @@ internal sealed class LedBoardWidget : HudWidget
         float side = Math.Min(b.Width, b.Height);
         var outer = new RectangleF(b.X + (b.Width - side) / 2, b.Y + (b.Height - side) / 2, side, side);
         float rim = MathF.Max(1, MathF.Round(side * 0.012f));
+        float bezel = side < 100 ? 0.05f : 0.07f;
         p.Fill(outer, HousingEdge, side * 0.09f);
         p.Fill(outer.Inflated(-rim, -rim), Housing, side * 0.09f - rim);
-        var recess = outer.Inflated(-side * 0.07f, -side * 0.07f);
+        var recess = outer.Inflated(-side * bezel, -side * bezel);
         p.Fill(recess, Recess, side * 0.04f);
-        float inset = recess.Width * 0.04f;
+        float inset = recess.Width * (side < 100 ? 0.025f : 0.04f);
         var box = recess.Inflated(-inset, -inset);
-        float pitch = box.Width / LedBoard.Size, r = pitch * 0.36f;
+        float pitch = box.Width / LedBoard.Size;
+        bool fine = pitch * p.PixelScale < 3.2f;
+        float r = pitch * (fine ? 0.46f : 0.36f);
+        if (fine) p.Fill(box, HudPalette.Mix(Recess, Unlit, 0.55));
         for (int y = 0; y < LedBoard.Size; y++)
             for (int x = 0; x < LedBoard.Size; x++)
             {
@@ -285,8 +289,20 @@ internal sealed class LedBoardWidget : HudWidget
                 };
                 float level = full == Unlit ? 0 : MathF.Round(_levels[i] * Levels) / Levels;
                 float cx = box.X + (x + 0.5f) * pitch, cy = box.Y + (y + 0.5f) * pitch;
+                if (level <= 0)
+                {
+                    if (!fine) p.Dot(cx, cy, r, Unlit);
+                    continue;
+                }
+                if (fine)
+                {
+                    var c = level >= 1 ? full : HudPalette.Mix(Unlit, full, level);
+                    float x0 = p.Snap(box.X + x * pitch), y0 = p.Snap(box.Y + y * pitch);
+                    p.Fill(RectangleF.FromLTRB(x0, y0, p.Snap(box.X + (x + 1) * pitch), p.Snap(box.Y + (y + 1) * pitch)), c);
+                    continue;
+                }
                 if (level > 0.5f) p.Dot(cx, cy, r * 1.45f, HudPalette.Alpha(full, (int)(70 * (level - 0.5f) * 2)));
-                p.Dot(cx, cy, r, level >= 1 ? full : level <= 0 ? Unlit : HudPalette.Mix(Unlit, full, level));
+                p.Dot(cx, cy, r, level >= 1 ? full : HudPalette.Mix(Unlit, full, level));
             }
     }
 }

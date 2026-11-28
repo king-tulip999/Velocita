@@ -15,7 +15,9 @@ internal sealed class SetupTree : Grid
 {
     public const double RowHeight = 30, Indent = 20, GapHeight = 12;
     private const double NameSize = 13.5, MetaSize = 12.5, IconSize = 16;
-    private const double Threshold = 6, NameMax = 460, NameRoom = 120;
+    private const double Threshold = 6, NameMax = 460, NameRoom = 120, CountWidth = 96, DateWidth = 112;
+
+    private static double NameWidth(int depth) => Math.Max(NameRoom, NameMax - depth * Indent);
 
     private readonly StackPanel _rows = new();
     private readonly Canvas _overlay = new() { IsHitTestVisible = false };
@@ -84,8 +86,9 @@ internal sealed class SetupTree : Grid
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(depth * Indent + 4) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1000, GridUnitType.Star), MaxWidth = NameMax });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1000, GridUnitType.Star), MaxWidth = NameWidth(depth) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(CountWidth) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(DateWidth) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
 
         if (node.IsFolder)
@@ -140,24 +143,30 @@ internal sealed class SetupTree : Grid
         Grid.SetColumn(name, 3);
         grid.Children.Add(name);
 
-        string meta = node.IsFolder
-            ? Plural(node.Files, "setup") + (fresh > 0 ? $" · {fresh} new" : "")
-            : $"{Size(node.Size)} · {Date(node.Modified)}";
-        var metaText = new TextBlock { Text = meta, Style = Ui.Res<Style>("Caption"), FontSize = MetaSize, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-        if (node.IsFolder && fresh > 0) metaText.Foreground = Ui.Res<Brush>("AccentText");
-        Grid.SetColumn(metaText, 4);
-        grid.Children.Add(metaText);
-        double metaWidth = -1, lead = depth * Indent + 4 + 52;
+        string first = node.IsFolder ? (node.Files == 0 ? "Empty" : Plural(node.Files, "setup")) : Size(node.Size);
+        string second = node.IsFolder ? (fresh > 0 ? $"{fresh} new" : "") : Date(node.Modified);
+        string meta = second.Length > 0 ? $"{first} · {second}" : first;
+        TextBlock Meta(string text, int column)
+        {
+            var t = new TextBlock { Text = text, Style = Ui.Res<Style>("Caption"), FontSize = MetaSize, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, TextWrapping = TextWrapping.NoWrap, Margin = new Thickness(0, 0, 12, 0) };
+            Grid.SetColumn(t, column);
+            grid.Children.Add(t);
+            return t;
+        }
+        var firstText = Meta(first, 4);
+        var secondText = Meta(second, 5);
+        if (node.IsFolder && node.Files == 0) firstText.Foreground = Ui.Res<Brush>("TextFaint");
+        if (node.IsFolder && fresh > 0) secondText.Foreground = Ui.Res<Brush>("AccentText");
+        double lead = depth * Indent + 4 + 52;
         grid.SizeChanged += (_, e) =>
         {
-            if (metaWidth < 0)
-            {
-                metaText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                metaWidth = metaText.DesiredSize.Width + metaText.Margin.Right;
-            }
-            bool fits = e.NewSize.Width - lead - metaWidth >= NameRoom;
-            metaText.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
-            grid.ToolTip = fits ? null : meta;
+            double room = e.NewSize.Width - lead - NameRoom;
+            bool both = room >= CountWidth + DateWidth, one = room >= CountWidth;
+            grid.ColumnDefinitions[5].Width = new GridLength(both ? DateWidth : 0);
+            grid.ColumnDefinitions[4].Width = new GridLength(one ? CountWidth : 0);
+            secondText.Visibility = both ? Visibility.Visible : Visibility.Collapsed;
+            firstText.Visibility = one ? Visibility.Visible : Visibility.Collapsed;
+            grid.ToolTip = both ? null : meta;
         };
 
         var row = new Tile
@@ -402,7 +411,11 @@ internal sealed class SetupTree : Grid
         for (int i = 0; i < block.Count; i++) _rows.Children.Insert(index + i, block[i]);
         d.Slot.SetValue(ParentFolderProperty, parent);
         d.Slot.SetValue(DepthProperty, depth);
-        if (d.Slot is Tile { Child: Grid g }) g.ColumnDefinitions[0].Width = new GridLength(depth * Indent + 4);
+        if (d.Slot is Tile { Child: Grid g })
+        {
+            g.ColumnDefinitions[0].Width = new GridLength(depth * Indent + 4);
+            g.ColumnDefinitions[3].MaxWidth = NameWidth(depth);
+        }
         _rows.UpdateLayout();
         foreach (var (e, top) in before)
         {

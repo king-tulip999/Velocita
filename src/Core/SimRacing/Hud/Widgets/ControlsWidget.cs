@@ -110,6 +110,14 @@ internal sealed class ControlsWidget : HudWidget
         float footH = p.LineHeight(p.Small) + 6 * d;
         var area = BodyPanel(p);
         p.NeedBelow(area, tileH + 4 * d + footH);
+        bool subLine = area.Height >= tileH - 1;
+        float baseH = tileH;
+        if (!subLine)
+        {
+            if (p.LineHeight(labelFont) + p.LineHeight(valueFont) + 4 * d > area.Height + 1) valueFont = p.Font(14f, true);
+            tileH = area.Height;
+        }
+        else if (area.Height - 4 * d - footH > tileH) tileH = Math.Min(area.Height - 4 * d - footH, baseH * 1.6f);
         _shown.Clear();
         foreach (var item in log.Items) if (item.Present) _shown.Add(item);
         if (_shown.Count == 0) return;
@@ -137,18 +145,25 @@ internal sealed class ControlsWidget : HudWidget
             if (lit) p.Fill(r, p.P.Accent, p.CornerRadius(4)); else p.Tile(r);
             var fg = lit ? p.P.OnAccent : p.P.Heading;
             var muted = lit ? HudPalette.Alpha(p.P.OnAccent, 210) : p.P.Muted;
-            float y = r.Y + 4 * d;
-            p.Text(p.LabelText(item.Label), labelFont, muted, new RectangleF(r.X + 3 * d, y, r.Width - 6 * d, p.LineHeight(labelFont)), HAlign.Center, VAlign.Top);
+            float y = r.Y + (subLine ? 4 * d + (tileH - baseH) / 2 : Math.Max(1, (tileH - p.LineHeight(labelFont) - p.LineHeight(valueFont)) / 2));
+            string label = p.LabelText(item.Label);
+            if (lit && !subLine && item.Step is not null) label = PooledText.Concat(label, " ", Arrow(item));
+            p.Text(label, labelFont, muted, new RectangleF(r.X + 3 * d, y, r.Width - 6 * d, p.LineHeight(labelFont)), HAlign.Center, VAlign.Top);
             y += p.LineHeight(labelFont);
             p.Text(ControlLog.Format(item.Value), valueFont, fg, new RectangleF(r.X + 2 * d, y, r.Width - 4 * d, p.LineHeight(valueFont)), HAlign.Center, VAlign.Top);
             y += p.LineHeight(valueFont);
+            if (!subLine)
+            {
+                x += tw + gap;
+                continue;
+            }
             string sub = lit ? StepText(item) : Math.Abs(item.Value - item.Start) > 1e-4 ? PooledText.Concat("start ", ControlLog.Format(item.Start)) : "";
             if (sub.Length > 0) p.Text(sub, subFont, lit ? fg : p.P.Faint, new RectangleF(r.X + 2 * d, y, r.Width - 4 * d, p.LineHeight(subFont)), HAlign.Center, VAlign.Top);
             x += tw + gap;
         }
         if (!footShown) return;
         var foot = new RectangleF(area.X, parts[1].Y, area.Width, footH);
-        string right = changed?.ChangedLap is { } lap ? PooledText.Number("L", lap) : "";
+        string right = changed?.ChangedLap is { } lap ? PooledText.Number("Lap ", lap) : "";
         float rw = right.Length > 0 ? p.Measure(right, p.Small) + 2 : 0;
         if (rw > 0) p.Text(right, p.Small, p.P.Faint, new RectangleF(foot.Right - rw, foot.Y, rw, foot.Height), HAlign.Right, VAlign.Center, false);
         float fx = foot.X, limit = foot.Right - rw - 10 * d;
@@ -187,13 +202,18 @@ internal sealed class ControlsWidget : HudWidget
         var big = p.Font(20f, true);
         string value = ControlLog.Format(item.Value), step = StepText(item);
         float lw = p.Measure(item.Label, p.Bold) + 8 * d, vw = p.Measure(value, big) + 8 * d, sw = p.Measure(step, p.SmallBold) + 2;
+        if (step.Length > 0 && lw + vw + sw > r.Width)
+        {
+            step = Arrow(item);
+            sw = p.Measure(step, p.SmallBold) + 2;
+        }
         float total = lw + vw + sw, x = r.X + Math.Max(0, (r.Width - total) / 2);
         p.Text(item.Label, p.Bold, p.P.Muted, new RectangleF(x, r.Y, Math.Min(lw, r.Width), r.Height), HAlign.Left, VAlign.Center);
         x += lw;
         if (x + vw - 8 * d > r.Right) return;
         p.Text(value, big, p.P.Heading, new RectangleF(x, r.Y, vw, r.Height), HAlign.Left, VAlign.Center, false);
         x += vw;
-        if (x + sw <= r.Right + 1) p.Text(step, p.SmallBold, p.P.AccentText, new RectangleF(x, r.Y, sw, r.Height), HAlign.Left, VAlign.Center, false);
+        if (step.Length > 0 && x + sw <= r.Right + 1) p.Text(step, p.SmallBold, p.P.AccentText, new RectangleF(x, r.Y, sw, r.Height), HAlign.Left, VAlign.Center, false);
     }
 
     private static readonly string[] BigParts = { "value", "scale", "summary" };
