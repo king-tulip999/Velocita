@@ -159,7 +159,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         showAll.IsEnabled = h is not null;
         showAll.ToolTip = "Puts every widget on screen and changes each one's style every minute. Not saved.";
         showAll.Margin = Ui.AfterButton;
-        _arrange.Children.Add(showAll);
+        if (AppIdentity.DevBuild) _arrange.Children.Add(showAll);
         if (_app.Demo) return;
         bool simulating = h?.Preview == true;
         var simulate = Ui.LabeledButton("I.Play", simulating ? "Stop simulating" : "Simulate data", () => { Host?.SetPreview(!(Host?.Preview ?? false)); RefreshStatus(); RefreshArrange(); },
