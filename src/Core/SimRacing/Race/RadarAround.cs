@@ -18,13 +18,16 @@ internal struct RadarBlip
 internal sealed class RadarAround
 {
     public const double DefaultCarLength = 4.7, LaneMetres = 3.4, SideBySideMetres = 3.0, AlongsideReach = 1.25;
-    private const double SlideSeconds = 0.12;
+    private const double SlideSeconds = 0.12, TurnSeconds = 0.15, HeadingLookMetres = 8;
 
     private readonly List<RadarBlip> _blips = new(TelemetryFrame.MaxCars);
     private readonly List<int> _near = new(8), _loose = new(TelemetryFrame.MaxCars), _free = new(4), _forget = new(8);
     private readonly Dictionary<int, int> _remembered = new();
     private readonly double[] _offset = new double[TelemetryFrame.MaxCars], _target = new double[TelemetryFrame.MaxCars], _shown = new double[TelemetryFrame.MaxCars];
     private readonly int[] _side = new int[TelemetryFrame.MaxCars], _cars = new int[TelemetryFrame.MaxCars];
+    private readonly PointF[] _heading = new PointF[TelemetryFrame.MaxCars];
+    private PointF _meHeading;
+    private bool _meHeadingSet;
     private readonly bool[] _off = new bool[TelemetryFrame.MaxCars], _seen = new bool[TelemetryFrame.MaxCars], _wasSeen = new bool[TelemetryFrame.MaxCars];
     private double _at = double.NaN;
 
@@ -44,12 +47,20 @@ internal sealed class RadarAround
         int me = f.PlayerCarIdx;
         if ((uint)me >= TelemetryFrame.MaxCars || f.OnPitRoad || f.Session.TrackLengthKm is not { } km || km <= 0 || f.CarLapDistPct[me] < 0) { Forget(); return; }
         double metres = km * 1000, mine = f.CarLapDistPct[me], length = carLength ?? DefaultCarLength;
+        double dt = double.IsNaN(_at) ? 0 : Math.Clamp(now - _at, 0, 0.5);
+        _at = now;
+        double ease = snap || dt <= 0 ? 1 : 1 - Math.Exp(-dt / SlideSeconds);
+        double turn = snap || dt <= 0 ? 1 : 1 - Math.Exp(-dt / TurnSeconds);
+        double look = HeadingLookMetres / metres;
         if (map is { Length: > 0 })
         {
             HasMap = true;
             MetresPerUnit = metres / map.Length;
             Me = map.At(mine);
-            MeHeading = map.Heading(mine);
+            var h = Smooth(map, mine, look);
+            _meHeading = _meHeadingSet ? Blend(_meHeading, h, turn) : h;
+            _meHeadingSet = true;
+            MeHeading = _meHeading;
         }
 
         var cars = _cars.AsSpan();
@@ -75,9 +86,6 @@ internal sealed class RadarAround
         AssignSides(cars[..count], f.Sides, length, sideLanes);
         Spread(cars[..count], length);
 
-        double dt = double.IsNaN(_at) ? 0 : Math.Clamp(now - _at, 0, 0.5);
-        _at = now;
-        double ease = snap || dt <= 0 ? 1 : 1 - Math.Exp(-dt / SlideSeconds);
         var right = new PointF(-MeHeading.Y, MeHeading.X);
         for (int k = 0; k < count; k++)
         {
@@ -96,9 +104,10 @@ internal sealed class RadarAround
                 {
                     double pct = f.CarLapDistPct[i];
                     var at = map!.At(pct);
-                    var h = map.Heading(pct);
+                    var h = Smooth(map, pct, look);
                     blip.World = new PointF((float)(at.X - h.Y * _shown[i] * u), (float)(at.Y + h.X * _shown[i] * u));
-                    blip.Heading = h;
+                    _heading[i] = _wasSeen[i] ? Blend(_heading[i], h, turn) : h;
+                    blip.Heading = _heading[i];
                 }
             }
             _blips.Add(blip);
@@ -106,8 +115,23 @@ internal sealed class RadarAround
         Array.Copy(_seen, _wasSeen, TelemetryFrame.MaxCars);
     }
 
+    internal static PointF Smooth(TrackMap map, double pct, double look)
+    {
+        var a = map.At(pct - look);
+        var b = map.At(pct + look);
+        double len = TrackMap.Distance(a, b);
+        return len <= 0 ? map.Heading(pct) : new PointF((float)((b.X - a.X) / len), (float)((b.Y - a.Y) / len));
+    }
+
+    internal static PointF Blend(PointF from, PointF to, double t)
+    {
+        double x = from.X + (to.X - from.X) * t, y = from.Y + (to.Y - from.Y) * t, len = Math.Sqrt(x * x + y * y);
+        return len < 1e-6 ? to : new PointF((float)(x / len), (float)(y / len));
+    }
+
     private void Forget()
     {
+        _meHeadingSet = false;
         _remembered.Clear();
         Array.Clear(_wasSeen);
         _at = double.NaN;

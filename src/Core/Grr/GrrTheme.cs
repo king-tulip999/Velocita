@@ -71,6 +71,7 @@ internal static class GrrTheme
         ["Coral"] = Hex("#F0524F"), ["CoralSoft"] = Hex("#3B2C27"), ["CoralDeep"] = Hex("#F79A98"),
         ["Slate"] = Hex("#B7C0B8"), ["SlateSoft"] = Hex("#2C352E"), ["SlateDeep"] = Hex("#E8ECE8"),
         ["Plum"] = Hex("#C6F24A"), ["PlumSoft"] = Hex("#353F1C"), ["PlumDeep"] = Hex("#E2F7A6"),
+        ["Violet"] = Hex("#B9A7F2"), ["VioletSoft"] = Hex("#302D42"), ["Steel"] = Hex("#B7C0B8"), ["SteelSoft"] = Hex("#2C352E"),
         ["Knob"] = Hex("#8E988F"),
         ["MeterTrack"] = Hex("#2A352C"), ["GridLine"] = Hex("#252F27"),
         ["Meter1"] = Hex("#E8ECE8"), ["Meter2"] = Hex("#E8ECE8"), ["Meter3"] = Hex("#E8ECE8"), ["Meter4"] = Hex("#E8B931"), ["Meter5"] = Hex("#FF3B3B"),

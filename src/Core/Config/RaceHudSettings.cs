@@ -357,6 +357,8 @@ public sealed class RaceHudSettings
                 if (before7) SwitchToNewLooks(w);
                 if (before2) ShowClassesInsteadOfHiding(w);
                 if (before3 || before8 && string.Equals(w.Kind, "tyres", StringComparison.OrdinalIgnoreCase)) ScaleFromNaturalSize(w);
+                w.Name = string.IsNullOrWhiteSpace(w.Name) ? null : w.Name.Trim();
+                w.Font = null;
                 w.Clamp();
             }
         }
@@ -530,6 +532,8 @@ public sealed class HudWidgetConfig
 
     public string Kind { get; set; } = "";
 
+    public string? Name { get; set; }
+
     public bool Enabled { get; set; } = true;
 
     public string Monitor { get; set; } = "primary";
@@ -590,6 +594,8 @@ public sealed class HudWidgetConfig
 
     public bool VrOnly { get; set; }
 
+    public int VrGroup { get; set; }
+
     public Dictionary<string, string> Options { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public static string NewId(string kind) => $"{(string.IsNullOrEmpty(kind) ? "widget" : kind)}-{Guid.NewGuid().ToString("N")[..6]}";
@@ -616,6 +622,7 @@ public sealed class HudWidgetConfig
         VrHeight = double.IsFinite(VrHeight) && VrHeight > 0 ? Math.Clamp(VrHeight, MinVrHeight, MaxVrHeight) : 0;
         VrTurn = double.IsFinite(VrTurn) ? Math.Clamp(VrTurn, -MaxVrAngle, MaxVrAngle) : 0;
         VrTilt = double.IsFinite(VrTilt) ? Math.Clamp(VrTilt, -MaxVrAngle, MaxVrAngle) : 0;
+        VrGroup = Math.Clamp(VrGroup, 0, SimRacing.Hud.Vr.VrGroups.Count);
         Sessions = (Sessions ?? new()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(RaceHudSettings.SessionKind).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (k, v) in Options ?? new()) if (k is not null && v is not null) options[k] = v;

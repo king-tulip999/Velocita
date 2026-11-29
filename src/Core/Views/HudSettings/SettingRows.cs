@@ -124,6 +124,12 @@ internal static class SettingRows
             case HudOptionKind.Choice:
                 int index = Math.Max(0, o.Choices.ToList().FindIndex(ch => ch.Id == current));
                 if (s.Sample is { } sample) return SampleTiles(label, o, index, sample, i => c.SetOne(s.Key, o.Choices[i].Id), "tile" + c.W.Id + s.Key);
+                if (o.Choices.Any(ch => ch.Group is not null))
+                {
+                    var grouped = GroupedPicker.Create(o.Choices, current, ch => c.SetOne(s.Key, ch.Id), ComboWidth);
+                    System.Windows.Automation.AutomationProperties.SetName(grouped, label);
+                    return Row(label, o.Help, s.InlineHelp, grouped);
+                }
                 if (!s.Dropdown && o.Choices.Count <= 3 && o.Choices.All(ch => ch.Label.Length < 22)
                     && c.Pictures?.Invoke(s.Id, o.Choices.Select(ch => (IReadOnlyDictionary<string, string>)new Dictionary<string, string> { [s.Key] = ch.Id }).ToList()) is { Count: > 0 } pictures && pictures.Count == o.Choices.Count)
                     return PictureRow(label, o.Help, PictureChoice(o.Choices.Select(ch => ch.Label).ToList(), o.Choices.Select(ch => ch.Help).ToList(), pictures, index, i => c.SetOne(s.Key, o.Choices[i].Id), "pic" + c.W.Id + s.Key));

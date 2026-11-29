@@ -92,6 +92,12 @@ internal sealed partial class RaceHudWidgets
 
     private string NameOf(HudWidgetConfig w)
     {
+        if (!string.IsNullOrWhiteSpace(w.Name)) return w.Name;
+        return KindName(w);
+    }
+
+    private string KindName(HudWidgetConfig w)
+    {
         string name = HudCatalog.Find(w.Kind)?.Name ?? w.Kind;
         if (Layout?.Widgets is not { } all) return name;
         int index = 0, count = 0;
@@ -158,7 +164,6 @@ internal sealed partial class RaceHudWidgets
     internal void ShowLook(string kind, string? font)
     {
         if (Layout?.Widgets.FirstOrDefault(w => w.Kind == kind) is not { } w) return;
-        w.Font = font;
         _selected = w.Id;
         _tab = LookTab;
         Fill();
@@ -290,7 +295,7 @@ internal sealed partial class RaceHudWidgets
 
     private PanelTarget? _pendingTarget;
 
-    private const string LookTab = "Appearance", WhenTab = "Visibility", PlacementTab = "Placement";
+    private const string LookTab = "Visibility", WhenTab = "Visibility", PlacementTab = "Placement";
 
     private const double ComboWidth = 194;
 
@@ -330,8 +335,6 @@ internal sealed partial class RaceHudWidgets
     private List<FrameworkElement> LookRows(HudWidgetConfig w, HudWidgetDef def)
     {
         var look = new List<FrameworkElement>();
-        void Redraw() { Changed(); if (_preview is not null) DrawPreview(w); }
-        look.Add(SettingRows.Row("Font", null, true, Ui.Combo(RaceHudSection.FontChoices(S.Appearance.Font), w.Font, c => { w.Font = c.Id; Redraw(); }, ComboWidth)));
         look.Add(SettingRows.Row("Opacity", null, true, Ui.SliderWithValue(20, 100, w.Opacity, "{0:0}%", v => { w.Opacity = (int)v; Changed(); if (_preview is not null) DrawPreview(w); }, ComboWidth - 42, 5)));
         var background = Ui.SliderWithValue(0, 100, w.Background ?? S.Appearance.Background, "{0:0}%", v => { w.Background = (int)v; Changed(); if (_preview is not null) DrawPreview(w); }, ComboWidth - 42, 5);
         var backgroundRow = SettingRows.Row("Background opacity", null, true, background);
@@ -441,9 +444,30 @@ internal sealed partial class RaceHudWidgets
         FrameworkElement Slider(string label, string? help, double min, double max, double metres, Action<double> set) =>
             SettingRows.Row(label, help, true, Ui.SliderWithValue(min, max, Math.Round(metres * 100), v => $"{v:0} {Units.Cm}", v => { set(v / 100); Changed(); }, ComboWidth - 42, 1));
         double reach = HudWidgetConfig.VrReach * 100;
-        rows.Add(Slider("Sideways", "Right of your head is positive.", -reach, reach, w.VrX, v => w.VrX = v));
-        rows.Add(Slider("Up / down", "Above your eyes is positive.", -reach, reach, w.VrY, v => w.VrY = v));
-        rows.Add(Slider("Distance", null, HudWidgetConfig.MinVrDistance * 100, HudWidgetConfig.MaxVrDistance * 100, w.VrDistance, v => w.VrDistance = v));
+        var placed = Layout?.Widgets.Where(o => o.Enabled) ?? Enumerable.Empty<HudWidgetConfig>();
+        void Move(double dx, double dy, double dDistance)
+        {
+            double x = w.VrX, y = w.VrY, d = w.VrDistance;
+            w.VrX += dx;
+            w.VrY += dy;
+            w.VrDistance += dDistance;
+            w.Clamp();
+            SimRacing.Hud.Vr.VrGroups.Shift(w, placed, w.VrX - x, w.VrY - y, w.VrDistance - d);
+        }
+        void Turn(double turn, double tilt)
+        {
+            double oldTurn = w.VrTurn, oldTilt = w.VrTilt;
+            w.VrTurn = turn;
+            w.VrTilt = tilt;
+            w.Clamp();
+            SimRacing.Hud.Vr.VrGroups.Rotate(w, placed, oldTurn, oldTilt);
+        }
+        var groups = Enumerable.Range(0, SimRacing.Hud.Vr.VrGroups.Count + 1).Select(g => new Choice(g.ToString(), g == 0 ? "None" : "Group " + SimRacing.Hud.Vr.VrGroups.Name(g))).ToList();
+        rows.Add(SettingRows.Row("Group", "Widgets in the same group move and turn together, and Face my head turns them into one flat panel.", true,
+            Ui.Combo(groups, w.VrGroup.ToString(), c => { w.VrGroup = int.Parse(c.Id!); Changed(); }, ComboWidth)));
+        rows.Add(Slider("Sideways", "Right of your head is positive.", -reach, reach, w.VrX, v => Move(v - w.VrX, 0, 0)));
+        rows.Add(Slider("Up / down", "Above your eyes is positive.", -reach, reach, w.VrY, v => Move(0, v - w.VrY, 0)));
+        rows.Add(Slider("Distance", null, HudWidgetConfig.MinVrDistance * 100, HudWidgetConfig.MaxVrDistance * 100, w.VrDistance, v => Move(0, 0, v - w.VrDistance)));
         rows.Add(Slider("Width", null, HudWidgetConfig.MinVrWidth * 100, HudWidgetConfig.MaxVrWidth * 100, w.VrWidth, v => w.VrWidth = v));
         rows.Add(SettingRows.Row("Height", "Auto fits the content. Taller shows more rows where the widget has them.", true,
             Ui.SliderWithValue(0, HudWidgetConfig.MaxVrHeight * 100, Math.Round(w.VrHeight * 100), v => v <= 0 ? "Auto" : $"{v:0} {Units.Cm}", v =>
@@ -454,8 +478,8 @@ internal sealed partial class RaceHudWidgets
             }, ComboWidth - 42, 1)));
         FrameworkElement Angle(string label, string help, double degrees, Action<double> set) =>
             SettingRows.Row(label, help, true, Ui.SliderWithValue(-HudWidgetConfig.MaxVrAngle, HudWidgetConfig.MaxVrAngle, Math.Round(degrees), v => $"{v:0}°", v => { set(v); Changed(); }, ComboWidth - 42, 1));
-        rows.Add(Angle("Turn", "Positive turns the face to the right.", w.VrTurn, v => w.VrTurn = v));
-        rows.Add(Angle("Tilt", "Positive tilts the face up.", w.VrTilt, v => w.VrTilt = v));
+        rows.Add(Angle("Turn", "Positive turns the face to the right.", w.VrTurn, v => Turn(v, w.VrTilt)));
+        rows.Add(Angle("Tilt", "Positive tilts the face up.", w.VrTilt, v => Turn(w.VrTurn, v)));
         Button Center(string label, bool below, string tip)
         {
             var b = Ui.LabeledButton("I.Target", label, () =>
@@ -479,11 +503,14 @@ internal sealed partial class RaceHudWidgets
         AddPlaceButton(Center("Center below eye level", true, "Straight ahead, a little below your eyes so it sits over the dash, facing you."));
         var face = Ui.LabeledButton("I.Rotate", "Face my head", () =>
         {
-            (w.VrTurn, w.VrTilt) = SimRacing.Hud.Vr.VrPlacement.FacingHead(w.VrX, w.VrY, w.VrDistance);
+            if (!SimRacing.Hud.Vr.VrGroups.FaceTogether(w, placed))
+                (w.VrTurn, w.VrTilt) = SimRacing.Hud.Vr.VrPlacement.FacingHead(w.VrX, w.VrY, w.VrDistance);
             Changed();
             Fill();
         }, "GhostButton");
-        face.ToolTip = "Turns and tilts it to point straight at your head from where it sits";
+        face.ToolTip = w.VrGroup > 0
+            ? "Turns its whole group to face your head as one flat panel"
+            : "Turns and tilts it to point straight at your head from where it sits";
         AddPlaceButton(face);
         if (w.Vr == HudVrPlacement.Cockpit)
         {
@@ -573,6 +600,10 @@ internal sealed partial class RaceHudWidgets
             dup.ToolTip = $"SimHub takes up to {SimRacing.Hud.Web.HudWebServer.MaxSlot} of each widget";
             ToolTipService.SetShowOnDisabled(dup, true);
         }
+        var rename = Ui.LabeledButton("I.Pencil", "Rename", () => { });
+        rename.Click += (_, _) => Rename(rename, w);
+        rename.Margin = Ui.AfterButton;
+        actions.Children.Add(rename);
         actions.Children.Add(dup);
         var reset = Ui.LabeledButton("I.Undo", "Reset to defaults", () =>
         {
@@ -626,18 +657,31 @@ internal sealed partial class RaceHudWidgets
         var grid = new Grid { Margin = new Thickness(0, 0, 0, 12), MinHeight = 30 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.Children.Add(row);
         if (picked is not null)
         {
             var actions = ActionsRow(picked);
             Grid.SetColumn(actions, 1);
             grid.Children.Add(actions);
+            grid.SizeChanged += (_, e) =>
+            {
+                if (!e.WidthChanged) return;
+                row.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                actions.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                bool below = row.DesiredSize.Width + actions.DesiredSize.Width > grid.ActualWidth + 0.5;
+                Grid.SetRow(actions, below ? 1 : 0);
+                Grid.SetColumn(actions, below ? 0 : 1);
+                Grid.SetColumnSpan(actions, below ? 2 : 1);
+                actions.HorizontalAlignment = below ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+                actions.Margin = new Thickness(0, below ? 10 : 0, 0, 0);
+            };
         }
         return grid;
     }
 
     private const double WidgetPickWidth = 260;
-    private const int AddWidgetColumns = 2;
 
     internal static List<T> DownColumns<T>(IReadOnlyList<T> items, int columns)
     {
@@ -679,7 +723,7 @@ internal sealed partial class RaceHudWidgets
             var add = Ui.IconButton("I.Plus", "Add widget", () => { }, "QuietIconButton");
             add.HorizontalAlignment = HorizontalAlignment.Center;
             add.Margin = new Thickness(0, 4, 0, 0);
-            add.Click += (_, _) => AddMenu(add);
+            add.Click += (_, _) => AddMenu();
             tile.Child = new StackPanel { Children = { fold, pickButton, add } };
             return tile;
         }
@@ -700,10 +744,12 @@ internal sealed partial class RaceHudWidgets
         addButton.Margin = new Thickness(8, 6, 8, 0);
         addButton.HorizontalAlignment = HorizontalAlignment.Stretch;
         addButton.HorizontalContentAlignment = HorizontalAlignment.Left;
-        addButton.Click += (_, _) => AddMenu(addButton);
+        addButton.Click += (_, _) => AddMenu();
+        _addButton = addButton;
         var body = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(head, Dock.Top);
-        DockPanel.SetDock(addButton, Dock.Bottom);
+        addButton.Margin = new Thickness(8, 0, 8, 6);
+        DockPanel.SetDock(addButton, Dock.Top);
         body.Children.Add(head);
         body.Children.Add(addButton);
         body.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, VerticalAlignment = VerticalAlignment.Top });
@@ -761,12 +807,49 @@ internal sealed partial class RaceHudWidgets
         }
         row.MouseEnter += (_, _) => { if (!picked) row.SetResourceReference(Border.BackgroundProperty, "Hover"); };
         row.MouseLeave += (_, _) => { if (!picked) row.Background = Brushes.Transparent; };
-        row.MouseLeftButtonUp += (_, e) => { if (!e.Handled) Pick(); };
+        row.ToolTip = "Drag to reorder";
+        Point? press = null;
+        row.MouseLeftButtonDown += (_, e) => press = e.GetPosition(row);
+        row.MouseMove += (_, e) =>
+        {
+            if (press is not { } start || e.LeftButton != MouseButtonState.Pressed) return;
+            if (Math.Abs(e.GetPosition(row).Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            press = null;
+            DragDrop.DoDragDrop(row, new DataObject(typeof(HudWidgetConfig), w), DragDropEffects.Move);
+        };
+        row.AllowDrop = true;
+        row.DragOver += (_, e) =>
+        {
+            e.Effects = e.Data.GetDataPresent(typeof(HudWidgetConfig)) ? DragDropEffects.Move : DragDropEffects.None;
+            e.Handled = true;
+        };
+        row.Drop += (_, e) =>
+        {
+            if (e.Data.GetData(typeof(HudWidgetConfig)) is not HudWidgetConfig moved || ReferenceEquals(moved, w) || Layout?.Widgets is not { } all) return;
+            int to = all.IndexOf(w);
+            if (to < 0 || !all.Remove(moved)) return;
+            all.Insert(Math.Min(to, all.Count), moved);
+            e.Handled = true;
+            Changed();
+            Fill();
+        };
+        row.MouseLeftButtonUp += (_, e) => { press = null; if (!e.Handled) Pick(); };
         row.KeyDown += (_, e) =>
         {
             if (e.Key is Key.Enter or Key.Space) { Pick(); e.Handled = true; }
         };
         return row;
+    }
+
+    private async void Rename(FrameworkElement from, HudWidgetConfig w)
+    {
+        if (Window.GetWindow(from) is not MainWindow window) return;
+        var name = await window.Prompt("Rename widget", $"Leave it empty for “{KindName(w)}” again.", w.Name ?? KindName(w), _ => null);
+        if (name is null) return;
+        name = name.Trim();
+        w.Name = name.Length == 0 || name == KindName(w) ? null : name;
+        Changed();
+        Fill();
     }
 
     private void PickMenu(FrameworkElement anchor, List<HudWidgetConfig> widgets)
@@ -789,23 +872,51 @@ internal sealed partial class RaceHudWidgets
         if (menu.Items.Count > 0) menu.IsOpen = true;
     }
 
-    private void AddMenu(FrameworkElement anchor)
+    private FrameworkElement? _addButton;
+    private bool _picking;
+    private WidgetPicker? _picker;
+    public void ShowInPicker(string kind) => _picker?.Show(kind);
+    public async Task ShowAddMenu(bool open)
     {
-        var menu = new ContextMenu { PlacementTarget = anchor, MinWidth = WidgetPickWidth };
-        Ui.DropBelow(menu);
-        var addable = HudCatalog.All.Where(d => !(AppIdentity.SimHub && Full(d.Kind))).OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-        var columns = new FrameworkElementFactory(typeof(System.Windows.Controls.Primitives.UniformGrid));
-        columns.SetValue(System.Windows.Controls.Primitives.UniformGrid.ColumnsProperty, AddWidgetColumns);
-        menu.ItemsPanel = new ItemsPanelTemplate(columns);
-        foreach (var def in DownColumns(addable, AddWidgetColumns))
+        if (!open)
         {
-            var kind = def;
-            var sub = new MenuItem { Header = def.Name, ToolTip = def.Description };
-            sub.Click += (_, _) => Add(kind);
-            menu.Items.Add(sub);
+            if (_picking) _section.Modal.CloseModal(false);
+            return;
         }
-        if (menu.Items.Count > 0) menu.IsOpen = true;
+        for (int wait = 0; wait < 40 && _addButton is not { IsVisible: true }; wait++) await Task.Delay(50);
+        AddMenu();
+        await Task.Delay(300);
     }
+
+    private void AddMenu()
+    {
+        var addable = HudCatalog.All.Where(d => !(AppIdentity.SimHub && Full(d.Kind))).ToList();
+        var picker = new WidgetPicker(_section.Modal, addable, PickerPicture, Add);
+        _picking = true;
+        _picker = picker;
+        _ = picker.Open().ContinueWith(_ => _picking = false, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private ImageSource? PickerPicture(HudWidgetDef def, IReadOnlyDictionary<string, string> options, double size)
+    {
+        if (Host is not { } host) return null;
+        try
+        {
+            var config = new HudWidgetConfig { Id = "picker-" + def.Kind, Kind = def.Kind, W = def.W, H = def.H, Background = def.Background };
+            foreach (var (key, value) in options)
+                if (def.Option(key) is { } option && value != option.Default) config.Options[key] = value;
+            double k = _previewPixels;
+            host.RenderPreview(config, _section.Preview.Race, _picturePainter, (float)(size * k), ref _pictureBitmap);
+            var bitmap = _pictureBitmap!;
+            return Crop(bitmap, new System.Drawing.Rectangle(0, 0, bitmap.Width, bitmap.Height), k, 0);
+        }
+        catch (Exception ex)
+        {
+            App.LogError(ex);
+            return null;
+        }
+    }
+
     private static FrameworkElement TitleCard(string title, string text, FrameworkElement? toggle, string? more = null)
     {
         var grid = new Grid();
@@ -1286,11 +1397,15 @@ internal sealed partial class RaceHudWidgets
         }
     }
 
-    private void Add(HudWidgetDef def)
+    private void Add(HudWidgetDef def) => Add(def, new Dictionary<string, string>());
+
+    private void Add(HudWidgetDef def, IReadOnlyDictionary<string, string> options)
     {
         var layout = Layout;
         if (layout is null) return;
         var w = new HudWidgetConfig { Id = HudWidgetConfig.NewId(def.Kind), Kind = def.Kind, W = def.W, H = def.H, Anchor = HudAnchor.Center, Background = def.Background };
+        foreach (var (key, value) in options)
+            if (def.Option(key) is { } option && value != option.Default) w.Options[key] = value;
         var monitors = HudHost.ReadMonitors();
         var monitor = HudGeometry.MonitorFor("primary", monitors);
         var others = layout.Widgets.Where(x => x.Enabled && HudGeometry.MonitorFor(x.Monitor, monitors) == monitor).Select(x => HudGeometry.Place(x, monitor)).ToList();

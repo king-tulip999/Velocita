@@ -177,6 +177,71 @@ internal sealed class HudHost : IDisposable
 
     public bool Editing => _editing;
     public bool Preview => _preview;
+    public bool ShowingAll => _showAll is not null;
+
+    private HudLayout? _showAll;
+    private long _lookStep;
+    private int _page, _pages = 1;
+    private Dictionary<string, int> _pageOf = new();
+
+    private void Repack(float width, float height)
+    {
+        _pageOf = HudPresets.Pack(_showAll!.Widgets, width, height, w => ScreenSizeOf(w, Race));
+        _pages = _pageOf.Count == 0 ? 1 : _pageOf.Values.Max() + 1;
+    }
+
+    private void ShowPage()
+    {
+        if (_showAll is null) return;
+        foreach (var w in _showAll.Widgets) w.Enabled = _pageOf.GetValueOrDefault(w.Id) == _page;
+        foreach (var s in _slots.Values) s.Dirty = true;
+    }
+    private static readonly TimeSpan LookTime = TimeSpan.FromSeconds(60);
+
+    private (float Width, float Height) ShowAllScreen()
+    {
+        var m = HudGeometry.MonitorFor("primary", Monitors);
+        float s = m.Scale <= 0 ? 1 : m.Scale;
+        return (m.Bounds.Width / s, m.Bounds.Height / s);
+    }
+
+    private void NextLooks()
+    {
+        if (_showAll is null || Stopwatch.GetElapsedTime(_lookStep) < LookTime) return;
+        _lookStep = Stopwatch.GetTimestamp();
+        if (++_page < _pages)
+        {
+            ShowPage();
+            return;
+        }
+        _page = 0;
+        foreach (var s in _slots.Values)
+        {
+            if (s.Def.Option("look") is not { Choices.Count: > 1 } look) continue;
+            int at = look.Choices.ToList().FindIndex(c => string.Equals(c.Id, s.Options.Raw("look"), StringComparison.OrdinalIgnoreCase));
+            s.Config.Options["look"] = look.Choices[(at + 1) % look.Choices.Count].Id;
+            s.Dirty = true;
+        }
+        var (width, height) = ShowAllScreen();
+        Repack(width, height);
+        ShowPage();
+    }
+
+    public void SetShowAll(bool on)
+    {
+        if (on)
+        {
+            var (width, height) = ShowAllScreen();
+            _showAll = HudPresets.EveryWidget(width, height, w => ScreenSizeOf(w, Race));
+            Repack(width, height);
+            _page = 0;
+            ShowPage();
+        }
+        else _showAll = null;
+        _lookStep = Stopwatch.GetTimestamp();
+        _preview = on && (_app.Demo || _app.Telemetry.Status != SimStatus.Connected || _app.Telemetry.Simulated);
+        Refresh();
+    }
     public int PagePreviewHz { get; set; }
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
@@ -192,6 +257,7 @@ internal sealed class HudHost : IDisposable
             if (_editing) EndEdit(keep: true);
             EndVrAdjust();
             _preview = false;
+            _showAll = null;
         }
         SyncWeb();
         SyncVr();
@@ -382,7 +448,7 @@ internal sealed class HudHost : IDisposable
         Refresh();
     }
 
-    private bool WantsTelemetry => _active && (Settings.Enabled && !_app.Demo || _preview || _editing || _watchers > 0 || WebClients > 0 || HeadsetOnly);
+    private bool WantsTelemetry => _active && (Settings.Enabled && !_app.Demo || _preview || _editing || _watchers > 0 || WebClients > 0 || HeadsetOnly || _showAll is not null);
 
     // Velocita for SimHub has no desktop windows: SimHub shows the monitor overlays, so its own widgets go to the headset only.
     private bool HeadsetOnly => AppIdentity.SimHub && Settings.VrOverlays && !_app.Demo && _vr.Showing;
@@ -435,6 +501,7 @@ internal sealed class HudHost : IDisposable
                     : Settings.LayoutForClass(player?.CarName ?? "", player?.ClassName ?? "") is { } byClass && byClass.Layout == layout ? $"the {byClass.Class} class" : null;
         }
         else layout = Settings.Layout(Settings.ActiveLayout) ?? Settings.Layouts.FirstOrDefault();
+        if (_showAll is not null) layout = _showAll;
         string name = layout?.Name ?? "";
         if (!force && name == _layoutName) return;
         bool changed = name != _layoutName;
@@ -497,14 +564,16 @@ internal sealed class HudHost : IDisposable
         ResolveLayout(force: false);
         bool normal = (Settings.Enabled || HeadsetOnly) && !_hidden && ShowWhen(frame);
         bool vrAll = _editor is { ShowAll: true };
-        bool show = !_app.Demo && (_editing || _preview || normal || vrAll);
+        bool all = _showAll is not null;
+        NextLooks();
+        bool show = (!_app.Demo || _showAll is not null) && (_editing || _preview || normal || vrAll);
         int fastest = 0;
         bool anyShown = false;
         long now = Stopwatch.GetTimestamp();
         foreach (var s in _slots.Values)
         {
             bool forced = _editing || vrAll && s.Config.Vr != HudVrPlacement.Off;
-            bool visible = show && (forced || _preview || normal) && s.Config.Enabled && (forced || !HiddenByKeybind(s.Config)) && (forced || frame.Status != SimStatus.Connected
+            bool visible = show && (forced || _preview || normal || all) && s.Config.Enabled && (forced || !HiddenByKeybind(s.Config)) && (forced || all || frame.Status != SimStatus.Connected
                 || s.Config.ShowsIn(frame.SessionKind.ToString()) && !(s.Config.HideInReplay && frame.IsReplayPlaying) && !(s.Config.OnlyOnTrack && !frame.Driving))
                 && (!AppIdentity.SimHub || _vr.Wants(s.Config));
             if (!visible)
@@ -1017,7 +1086,7 @@ internal sealed class HudHost : IDisposable
     public void VrNudge(int right, int up)
     {
         if (_editor is null) return;
-        VrAdjust.Nudge(VrPick, Settings, _vrSetting, right, up);
+        VrAdjust.Nudge(VrPick, Settings, _vrSetting, right, up, _editor.Candidates.OfType<HudWidgetConfig>());
         _app.Save();
         _editorDirty = true;
         VrRedraw();

@@ -75,6 +75,9 @@ internal static class VrEditorPainter
                 case VrEditorPart.Face:
                     Button(p, e.Box, "Face my head", hover, false);
                     break;
+                case VrEditorPart.Group:
+                    Button(p, e.Box, editor.GroupLabel, hover, false);
+                    break;
             }
         }
         string hint = editor.Picked is null ? "Drag a slider, or scroll over it for small steps" : "Sliders click into line with other widgets. Scroll for exact steps";

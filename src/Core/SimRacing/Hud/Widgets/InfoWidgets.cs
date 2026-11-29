@@ -415,7 +415,7 @@ internal sealed class BlockWidget : HudWidget
 {
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
-        new HudOption("source", "Value", HudOptionKind.Choice, "fuelLaps") { Choices = HudChannels.All.Select(c => new HudChoice(c.Id, c.Label, HudChannels.KindText(c.Kind))).ToArray() },
+        new HudOption("source", "Value", HudOptionKind.Choice, "fuelLaps") { Choices = HudChannels.ByTopic().Select(c => new HudChoice(c.Id, c.Label, HudChannels.KindText(c.Kind), HudChannels.TopicOf(c.Id))).ToArray() },
         HudOption.Int("decimals", "Decimals", -1, -1, 4, help: "−1 = the value's own."),
         HudOption.Choice("visual", "Show as", "number", new HudChoice("number", "Number"), new HudChoice("bar", "Number + bar"), new HudChoice("graph", "Number + graph")),
         HudOption.Number("min", "Bar / graph from", 0, -100000, 100000, 1),

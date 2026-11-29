@@ -53,7 +53,7 @@ internal sealed partial class MapWidget : HudWidget
 
     private const float PitMinPx = 2.5f;
     private const double HeadingLookMetres = 25;
-    private const double TurnSettleSeconds = 0.3;
+    private const double TurnSettleSeconds = 0.3, MarkerTurnSeconds = 0.15;
 
     private readonly HudMapSource _maps = new();
     private TrackMap? _angleFor;
@@ -298,16 +298,25 @@ internal sealed partial class MapWidget : HudWidget
         if (_avoidCount < _avoid.Length) _avoid[_avoidCount++] = new RectangleF(x - halfW, y - halfH, halfW * 2, halfH * 2);
     }
 
-    private PointF ScreenHeading(TrackMap map, double pct, double? trackKm)
+    private PointF _meDir;
+    private long _meDirAt;
+
+    private PointF ScreenHeading(HudPainter p, TrackMap map, double pct, double? trackKm)
     {
-        var h = Heading(map, pct, trackKm);
+        var target = Heading(map, pct, trackKm);
+        long now = Stopwatch.GetTimestamp();
+        double dt = _meDirAt == 0 ? 0 : Math.Min(0.5, Stopwatch.GetElapsedTime(_meDirAt, now).TotalSeconds);
+        _meDirAt = now;
+        bool snap = dt <= 0 || p.IsPreview || p.ReducedMotion || _meDir.X * target.X + _meDir.Y * target.Y < -0.5f;
+        _meDir = snap ? target : RadarAround.Blend(_meDir, target, 1 - Math.Exp(-dt / MarkerTurnSeconds));
+        var h = _meDir;
         float cos = MathF.Cos(_view.Angle), sin = MathF.Sin(_view.Angle);
         return new PointF(cos * h.X - sin * h.Y, sin * h.X + cos * h.Y);
     }
 
     private void Me(HudPainter p, TrackMap map, double pct, double? trackKm, float x, float y, float r, Color color)
     {
-        var dir = ScreenHeading(map, pct, trackKm);
+        var dir = ScreenHeading(p, map, pct, trackKm);
         _marker.Draw(p, x, y, r, dir.X, dir.Y, color);
         float outer = MapMarker.Outer(r, p.Density), shift = outer * (MapMarker.TipReach - 1) / 2;
         Avoid(x + dir.X * shift, y + dir.Y * shift, outer + shift, outer + shift);

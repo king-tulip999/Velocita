@@ -186,6 +186,30 @@ internal static class HudChannels
         _ => "",
     };
 
+    public const string OtherTopic = "Other";
+
+    public static readonly (string Topic, string[] Ids)[] Topics =
+    [
+        ("Driving", ["speed", "rpm", "gear", "throttle", "brake", "clutch", "steer", "handbrake", "latG", "longG", "boost"]),
+        ("Car settings", ["bias", "tc", "abs", "absCut", "battery", "bopPower", "bopWeight"]),
+        ("Engine", ["water", "oil", "oilPress", "oilLevel", "waterLevel", "fuelPress", "voltage"]),
+        ("Fuel", ["fuel", "fuelPct", "fuelLaps", "fuelPerLap", "fuelHour", "fuelToFinish", "fuelSurplus", "tank"]),
+        ("Lap times", ["lap", "last", "best", "avgLap", "deltaBest", "deltaLast", "deltaSession", "deltaSessionOptimal", "consistency", "spread5"]),
+        ("Race", ["position", "classPosition", "gapAhead", "gapBehind", "distAhead", "distBehind", "lapNumber", "lapsToGo", "stint", "stintLaps", "incidents", "incLimit", "offTracks", "irChange", "jokerLeft", "pacing"]),
+        ("Session", ["timeLeft", "lapsLeft", "trackLength"]),
+        ("Pits", ["pitLimit", "pitLimiter", "pitsOpen", "pitTimer", "pitTires", "pitPressLF", "pitPressRF", "pitPressLR", "pitPressRR", "tireSetsLeft", "tireSetsUsed", "tireSetLimit"]),
+        ("Tires", ["tirePressLF", "tirePressRF", "tirePressLR", "tirePressRR", "tireSurfaceLF", "tireSurfaceRF", "tireSurfaceLR", "tireSurfaceRR", "tireTreadLF", "tireTreadRF", "tireTreadLR", "tireTreadRR"]),
+        ("Weather and track", ["air", "track", "trackTrend", "wetness", "wind", "humidity", "rain"]),
+    ];
+
+    private static readonly Dictionary<string, (int Order, string Topic)> TopicIndex = Topics
+        .SelectMany((t, i) => t.Ids.Select(id => (id, i, t.Topic)))
+        .ToDictionary(x => x.id, x => (x.i, x.Topic), StringComparer.OrdinalIgnoreCase);
+
+    public static string TopicOf(string id) => TopicIndex.TryGetValue(id, out var t) ? t.Topic : OtherTopic;
+
+    public static IEnumerable<HudChannel> ByTopic() => All.OrderBy(c => TopicIndex.TryGetValue(c.Id, out var t) ? t.Order : Topics.Length);
+
     public static string KindText(ChannelKind k) => k switch
     {
         ChannelKind.Live => "live",

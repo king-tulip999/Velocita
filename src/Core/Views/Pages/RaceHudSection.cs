@@ -19,6 +19,7 @@ namespace Core.Views.Pages;
 internal interface IHudEditorHost
 {
     PreviewSource Preview { get; }
+    IModalHost Modal { get; }
     string ShownLayout { get; }
     void Changed();
     Task<bool> Confirm(string title, string message, string confirmText, bool danger);
@@ -32,6 +33,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
 
     private readonly AppServices _app;
     private readonly IModalHost _window;
+    public IModalHost Modal => _window;
     private readonly Border _body = new();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly TextBlock _status = TextFit.TipWhenTrimmed(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap, MaxWidth = 300 });
@@ -151,6 +153,14 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
             _arrange.Children.Add(Ui.LabeledButton("I.Check", "Done arranging", () => { Host?.EndEdit(keep: true); RefreshArrange(); }, "PrimaryButton"));
             return;
         }
+        bool all = h?.ShowingAll == true;
+        var showAll = Ui.LabeledButton("I.Play", all ? "Hide all" : "Show all", () => { Host?.SetShowAll(!(Host?.ShowingAll ?? false)); RefreshStatus(); RefreshArrange(); },
+            all ? "SelectedButton" : "GhostButton");
+        showAll.IsEnabled = h is not null;
+        showAll.ToolTip = "Puts every widget on screen and changes each one's style every minute. Not saved.";
+        showAll.Margin = Ui.AfterButton;
+        _arrange.Children.Add(showAll);
+        if (_app.Demo) return;
         bool simulating = h?.Preview == true;
         var simulate = Ui.LabeledButton("I.Play", simulating ? "Stop simulating" : "Simulate data", () => { Host?.SetPreview(!(Host?.Preview ?? false)); RefreshStatus(); RefreshArrange(); },
             simulating ? "SelectedButton" : "GhostButton");
@@ -420,7 +430,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         row.Children.Add(add);
 
         Ui.Anchor(row, LayoutsAnchor);
-        _carsCard = new Tile { Style = Ui.Res<Style>("Card"), Margin = new Thickness(0, 0, 0, Ui.PanelSpacing), Padding = new Thickness(13, 10, 13, 10) };
+        _carsCard = new Tile { Style = Ui.Res<Style>("Card"), Margin = new Thickness(0, 0, 0, Ui.PanelSpacing), Padding = new Thickness(13, 6, 13, 6) };
         FillCars();
         if (!AppIdentity.SimHub)
         {
@@ -509,17 +519,46 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         _carsCard.Child = stack;
     }
 
+    private const double CarPickWidth = 1410, CarPickCarWidth = 262, CarPickClassWidth = 188;
+
     private void PickCars(HudLayout layout, DriverEntry? me)
     {
         var classes = new HashSet<string>(layout.Classes, StringComparer.OrdinalIgnoreCase);
         var cars = new HashSet<string>(layout.Cars, StringComparer.OrdinalIgnoreCase);
         var items = new List<(FrameworkElement Box, string Name, FrameworkElement Group)>();
 
-        CheckBox Item(string name, HashSet<string> picked, double width)
+        var order = Core.SimRacing.Setups.SetupCars.Classes.ToList();
+        var counts = new List<Action>();
+
+        CheckBox Item(string name, HashSet<string> picked, double width, string colour, bool mark)
         {
             var text = TextFit.TipWhenTrimmed(new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
-            var box = new CheckBox { Content = text, IsChecked = picked.Contains(name), Width = width, Margin = new Thickness(0, 0, 8, 4) };
-            box.Click += (_, _) => { if (box.IsChecked == true) picked.Add(name); else picked.Remove(name); };
+            var content = new DockPanel();
+            if (mark)
+            {
+                var dot = new Border { Width = 8, Height = 8, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+                dot.SetResourceReference(Border.BackgroundProperty, colour);
+                dot.SetResourceReference(Border.CornerRadiusProperty, "R.Tiny");
+                DockPanel.SetDock(dot, Dock.Left);
+                content.Children.Add(dot);
+            }
+            content.Children.Add(text);
+            var box = new CheckBox { Content = content, IsChecked = picked.Contains(name), Width = width - 8, Margin = new Thickness(4, 2, 4, 2) };
+            var wash = new Border { Child = box, Margin = new Thickness(0, 0, 6, 3) };
+            wash.SetResourceReference(Border.CornerRadiusProperty, "R.Small");
+            void Paint()
+            {
+                if (box.IsChecked == true) wash.SetResourceReference(Border.BackgroundProperty, colour + "Soft");
+                else wash.Background = Brushes.Transparent;
+            }
+            Paint();
+            box.Click += (_, _) =>
+            {
+                if (box.IsChecked == true) picked.Add(name); else picked.Remove(name);
+                Paint();
+                foreach (var count in counts) count();
+            };
+            box.Tag = wash;
             return box;
         }
 
@@ -532,27 +571,36 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         var classPanel = new WrapPanel();
         foreach (var c in SessionNames.Merge(null, S.KnownClasses.Append(me?.ClassName), SessionNames.Classes).Concat(layout.Classes).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var box = Item(c, classes, 150);
-            classPanel.Children.Add(box);
-            items.Add((box, c, classHead));
+            var box = Item(c, classes, CarPickClassWidth, CarClassColours.Of(c, order), true);
+            classPanel.Children.Add((FrameworkElement)box.Tag);
+            items.Add(((FrameworkElement)box.Tag, c, classHead));
         }
         body.Children.Add(classPanel);
 
         body.Children.Add(Ui.SubHeader("Cars"));
         var allCars = SessionNames.Merge(null, S.KnownCars.Append(me?.CarName).Concat(layout.Cars), Core.SimRacing.Setups.SetupCars.BuiltInNames);
-        var order = Core.SimRacing.Setups.SetupCars.Classes.ToList();
         foreach (var group in allCars.GroupBy(Core.SimRacing.Setups.SetupCars.ClassOfName, StringComparer.OrdinalIgnoreCase)
                      .OrderBy(g => order.IndexOf(g.Key) is var i && i >= 0 ? i : order.Count))
         {
-            var head = Ui.TableHead(group.Key);
-            head.Margin = new Thickness(0, 6, 0, 4);
+            string colour = CarClassColours.Of(group.Key, order);
+            var title = new TextBlock { Text = group.Key, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center };
+            title.SetResourceReference(TextBlock.ForegroundProperty, colour);
+            var count = new TextBlock { Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            var names = group.ToList();
+            void Count() => count.Text = $"{names.Count(cars.Contains)} of {names.Count}";
+            Count();
+            counts.Add(Count);
+            var line = new Border { Height = 2, Opacity = 0.5, Margin = new Thickness(0, 4, 6, 6) };
+            line.SetResourceReference(Border.BackgroundProperty, colour);
+            line.SetResourceReference(Border.CornerRadiusProperty, "R.Tiny");
+            var head = new StackPanel { Margin = new Thickness(0, 8, 0, 0), Children = { new TrimRow { Children = { title, count } }, line } };
             body.Children.Add(head);
             var panel = new WrapPanel();
             foreach (var car in group)
             {
-                var box = Item(car, cars, 290);
-                panel.Children.Add(box);
-                items.Add((box, car, head));
+                var box = Item(car, cars, CarPickCarWidth, colour, false);
+                panel.Children.Add((FrameworkElement)box.Tag);
+                items.Add(((FrameworkElement)box.Tag, car, head));
             }
             body.Children.Add(panel);
         }
@@ -576,7 +624,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
             FillCars();
             return true;
         });
-        var dialog = Ui.Dialog(_window, $"Classes and cars for “{layout.Name}”", "Ticking one that's on another layout moves it here. A car ticked here beats its class.", body, buttons, width: 860);
+        var dialog = Ui.Dialog(_window, $"Classes and cars for “{layout.Name}”", "Ticking one that's on another layout moves it here. A car ticked here beats its class.", body, buttons, width: CarPickWidth);
         dialog.Loaded += (_, _) => search.Focus();
         _ = _window.ShowModal(dialog);
     }
@@ -1024,7 +1072,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         root.Children.Add(Group("Overlay", null, overlayRows.ToArray()));
         root.Children.Add(Group("Units and clock", null, unitRows));
         root.Children.Add(Group("Appearance", null, LookRows(a, changed, rebuild, (t, d, c, f) => Ui.SettingRow(t, d, c, f is null ? null : D(f.Value.Same, f.Value.Reset, f.Value.Shown))).Prepend(nightRow).Concat(new UIElement[] {
-            Ui.SettingRow("Font", "Applies to every widget without its own font.", Ui.Combo(FontChoices(null), a.Font, c => { a.Font = c.Id ?? HudFonts.Saira; changed(); }),
+            Ui.SettingRow("Font", null, Ui.Combo(FontChoices(null), a.Font, c => { a.Font = c.Id ?? HudFonts.Saira; changed(); }),
                 D(() => a.Font == stdLook.Font, () => a.Font = stdLook.Font, HudFonts.Label(stdLook.Font))),
             Ui.SettingRow("Background opacity", null, Ui.SliderWithValue(0, 100, a.Background, "{0:0}%", v => { a.Background = (int)v; changed(); }),
                 D(() => a.Background == stdLook.Background, () => a.Background = stdLook.Background, stdLook.Background + "%")),
@@ -1537,6 +1585,10 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
             _widgets?.ScrollPageBy(900);
             await Task.Delay(300);
         });
+        yield return ("hud-add-widget", async () => { if (_widgets is { } w) await w.ShowAddMenu(true); await Task.Delay(300); });
+        yield return ("hud-add-widget-style", async () => { _widgets?.ShowInPicker("flatmap"); await Task.Delay(300); });
+        yield return ("hud-add-widget-value", async () => { _widgets?.ShowInPicker("block"); await Task.Delay(300); });
+        yield return ("hud-add-widget-done", () => _widgets?.ShowAddMenu(false) ?? Task.CompletedTask);
         yield return ("hud-every-widget", () => { _widgets?.DrawEveryKind(); _widgets?.Select("fuel"); return Task.CompletedTask; });
         yield return ("hud-standings-click-class-heading", () => { _widgets?.Reveal("standings", "classInfo"); return Task.CompletedTask; });
         yield return ("hud-standings-hover-title-row", () => { _widgets?.Reveal("standings", "titleRow"); return Task.CompletedTask; });

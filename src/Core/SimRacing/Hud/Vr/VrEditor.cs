@@ -4,7 +4,7 @@ using Units = Core.Services.CapsUnits;
 
 namespace Core.SimRacing.Hud.Vr;
 
-internal enum VrEditorPart { None, Done, LayoutPrevious, LayoutNext, Previous, Next, Minus, Plus, Track, Curve, VrOnly, Face, Grip, ShowAll }
+internal enum VrEditorPart { None, Done, LayoutPrevious, LayoutNext, Previous, Next, Minus, Plus, Track, Curve, VrOnly, Face, Grip, ShowAll, Group }
 
 internal readonly record struct VrEditorHit(VrEditorPart Part, int Row = -1)
 {
@@ -90,19 +90,19 @@ internal sealed class VrEditor
         double reach = HudWidgetConfig.VrReach * 100;
         if (Picked is { } w)
         {
-            rows.Add(new("Sideways", -reach, reach, 1, Units.Cm, () => w.VrX * 100, v => w.VrX = v / 100,
+            rows.Add(new("Sideways", -reach, reach, 1, Units.Cm, () => w.VrX * 100, v => Move(w, v / 100 - w.VrX, 0, 0),
                 v => Cm(VrAlign.Move(w, true, v / 100, Placed, _settings, _aspect, _name))));
-            rows.Add(new("Up / down", -reach, reach, 1, Units.Cm, () => w.VrY * 100, v => w.VrY = v / 100,
+            rows.Add(new("Up / down", -reach, reach, 1, Units.Cm, () => w.VrY * 100, v => Move(w, 0, v / 100 - w.VrY, 0),
                 v => Cm(VrAlign.Move(w, false, v / 100, Placed, _settings, _aspect, _name))));
-            rows.Add(new("Distance", HudWidgetConfig.MinVrDistance * 100, HudWidgetConfig.MaxVrDistance * 100, 1, Units.Cm, () => w.VrDistance * 100, v => w.VrDistance = v / 100,
+            rows.Add(new("Distance", HudWidgetConfig.MinVrDistance * 100, HudWidgetConfig.MaxVrDistance * 100, 1, Units.Cm, () => w.VrDistance * 100, v => Move(w, 0, 0, v / 100 - w.VrDistance),
                 v => Cm(VrAlign.Distance(w, v / 100, Placed, _name))));
             rows.Add(new("Width", HudWidgetConfig.MinVrWidth * 100, HudWidgetConfig.MaxVrWidth * 100, 1, Units.Cm, () => w.VrWidth * 100, v => w.VrWidth = v / 100,
                 v => Cm(VrAlign.Width(w, v / 100, Placed, _name))));
             rows.Add(new("Height", HudWidgetConfig.MinVrHeight * 100, HudWidgetConfig.MaxVrHeight * 100, 1, Units.Cm, () => w.VrWidth * _aspect(w) * 100,
                 v => VrPlacement.SetHeight(w, v / 100, w.VrWidth * _natural(w)),
                 v => Cm(VrAlign.Height(w, v / 100, Placed, _aspect, _natural, _name)), () => w.VrHeight <= 0));
-            rows.Add(new("Turn", -HudWidgetConfig.MaxVrAngle, HudWidgetConfig.MaxVrAngle, VrAdjust.AngleStep, "°", () => w.VrTurn, v => w.VrTurn = v));
-            rows.Add(new("Tilt", -HudWidgetConfig.MaxVrAngle, HudWidgetConfig.MaxVrAngle, VrAdjust.AngleStep, "°", () => w.VrTilt, v => w.VrTilt = v));
+            rows.Add(new("Turn", -HudWidgetConfig.MaxVrAngle, HudWidgetConfig.MaxVrAngle, VrAdjust.AngleStep, "°", () => w.VrTurn, v => Turn(w, v, w.VrTilt)));
+            rows.Add(new("Tilt", -HudWidgetConfig.MaxVrAngle, HudWidgetConfig.MaxVrAngle, VrAdjust.AngleStep, "°", () => w.VrTilt, v => Turn(w, w.VrTurn, v)));
         }
         else if (AllPicked)
         {
@@ -113,6 +113,27 @@ internal sealed class VrEditor
         }
         return rows;
     }
+
+    private void Move(HudWidgetConfig w, double dx, double dy, double dDistance)
+    {
+        double x = w.VrX, y = w.VrY, d = w.VrDistance;
+        w.VrX += dx;
+        w.VrY += dy;
+        w.VrDistance += dDistance;
+        w.Clamp();
+        VrGroups.Shift(w, Placed, w.VrX - x, w.VrY - y, w.VrDistance - d);
+    }
+
+    private void Turn(HudWidgetConfig w, double turn, double tilt)
+    {
+        double oldTurn = w.VrTurn, oldTilt = w.VrTilt;
+        w.VrTurn = turn;
+        w.VrTilt = tilt;
+        w.Clamp();
+        VrGroups.Rotate(w, Placed, oldTurn, oldTilt);
+    }
+
+    public string GroupLabel => Picked is { } w ? "Group: " + VrGroups.Name(w.VrGroup) : "";
 
     private static VrSnap Cm(VrSnap snap) => snap with { Value = snap.Value * 100 };
 
@@ -156,7 +177,8 @@ internal sealed class VrEditor
                 list.Add(new(VrEditorPart.VrOnly, -1, new RectangleF(Pad * 2 + half, y, half, 30)));
             }
             y += 36;
-            list.Add(new(VrEditorPart.Face, -1, new RectangleF(Pad, y, Width - Pad * 2, 30)));
+            list.Add(new(VrEditorPart.Group, -1, new RectangleF(Pad, y, half, 30)));
+            list.Add(new(VrEditorPart.Face, -1, new RectangleF(Pad * 2 + half, y, half, 30)));
         }
         return list;
     }
@@ -227,8 +249,13 @@ internal sealed class VrEditor
             case VrEditorPart.ShowAll: ShowAll = !ShowAll; return VrEditorResult.Redraw;
             case VrEditorPart.Curve when Picked is { } c: c.VrCurve = !c.VrCurve; return VrEditorResult.Changed;
             case VrEditorPart.VrOnly when Picked is { } o: o.VrOnly = !o.VrOnly; return VrEditorResult.Changed;
+            case VrEditorPart.Group when Picked is { } g:
+                g.VrGroup = VrGroups.Next(g.VrGroup);
+                Note = VrGroups.Members(g, Placed, _name);
+                return VrEditorResult.Changed;
             case VrEditorPart.Face when Picked is { } f:
-                (f.VrTurn, f.VrTilt) = VrPlacement.FacingHead(f.VrX, f.VrY, f.VrDistance);
+                if (VrGroups.FaceTogether(f, Placed)) Note = $"Group {VrGroups.Name(f.VrGroup)} faces you as one panel";
+                else (f.VrTurn, f.VrTilt) = VrPlacement.FacingHead(f.VrX, f.VrY, f.VrDistance);
                 return VrEditorResult.Changed;
             default: return VrEditorResult.None;
         }

@@ -6,9 +6,9 @@
 
 **Everything around racing in iRacing, in one free Windows app.**
 
-[![Download](https://img.shields.io/github/v/release/king-tulip999/Distro?label=Download&style=for-the-badge&color=e0157a)](https://github.com/king-tulip999/Distro/releases/latest)
+[![Download](https://img.shields.io/github/v/release/king-tulip999/Velocita?label=Download&style=for-the-badge&color=e0157a)](https://github.com/king-tulip999/Velocita/releases/latest)
 &nbsp;
-[![Download for SimHub](https://img.shields.io/badge/Download-for%20SimHub-e0157a?style=for-the-badge)](https://github.com/king-tulip999/Distro/releases/latest/download/Velocita-SimHub.zip)
+[![Download for SimHub](https://img.shields.io/badge/Download-for%20SimHub-e0157a?style=for-the-badge)](https://github.com/king-tulip999/Velocita/releases/latest/download/Velocita-SimHub.zip)
 &nbsp;
 [![Website](https://img.shields.io/badge/Website-distrotv.pages.dev-49c8f5?style=for-the-badge)](https://distrotv.pages.dev)
 &nbsp;
@@ -48,7 +48,7 @@ See every widget and Session Stats on the **[website](https://distrotv.pages.dev
 
 ### Velocita for SimHub
 
-Already using SimHub? **[Velocita-SimHub.zip](https://github.com/king-tulip999/Distro/releases/latest/download/Velocita-SimHub.zip)** puts every widget into SimHub as its own overlay, no Velocita needed. Unzip it, run `Install.cmd`, start SimHub and allow the Velocita plugin. The widgets are in Dash Studio → Overlays, named "Velocita - ...". It updates itself from the same releases.
+Already using SimHub? **[Velocita-SimHub.zip](https://github.com/king-tulip999/Velocita/releases/latest/download/Velocita-SimHub.zip)** puts every widget into SimHub as its own overlay, no Velocita needed. Unzip it, run `Install.cmd`, start SimHub and allow the Velocita plugin. The widgets are in Dash Studio → Overlays, named "Velocita - ...". It updates itself from the same releases.
 
 ## Session Stats
 
@@ -97,7 +97,7 @@ Measured with all six apps running side by side in the same live iRacing session
 
 ## Getting started
 
-1. **[Download](https://github.com/king-tulip999/Distro/releases/latest)** `Velocita.exe`.
+1. **[Download](https://github.com/king-tulip999/Velocita/releases/latest)** `Velocita.exe`.
 2. Run it. Windows will say it protected your PC: click **More info → Run anyway**.
 3. Pick a few options on the setup screen and click **Get started**. If it runs from Downloads, the setup screen offers to move it to its own install folder.
 

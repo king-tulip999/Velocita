@@ -35,6 +35,72 @@ internal static class HudPresets
         return new() { layout };
     }
 
+    public const string EveryWidgetName = "Every widget";
+
+    public static HudLayout EveryWidget(float screenWidth, float screenHeight, Func<HudWidgetConfig, System.Drawing.SizeF>? sizeOf = null)
+    {
+        var layout = new HudLayout { Name = EveryWidgetName };
+        foreach (var def in HudCatalog.All) layout.Widgets.Add(W(def.Kind, HudAnchor.TopLeft, 0, 0, def.W, def.H));
+        Pack(layout.Widgets, screenWidth, screenHeight, sizeOf);
+        return layout;
+    }
+
+    public const double EveryWidgetScale = 0.8;
+
+    public static Dictionary<string, int> Pack(List<HudWidgetConfig> widgets, float screenWidth, float screenHeight, Func<HudWidgetConfig, System.Drawing.SizeF>? sizeOf = null, float gap = 8)
+    {
+        var sized = widgets.Select(w => (Config: w, Size: sizeOf?.Invoke(w) ?? new System.Drawing.SizeF((float)w.W, (float)w.H)))
+            .OrderByDescending(x => x.Size.Height).ToList();
+        double scale = EveryWidgetScale;
+        int page = 0;
+        var pages = new Dictionary<string, int>();
+        double x = gap, y = gap, row = 0;
+        foreach (var (w, size) in sized)
+        {
+            double width = size.Width * scale, height = size.Height * scale;
+            if (x > gap && x + width > screenWidth - gap)
+            {
+                x = gap;
+                y += row + gap;
+                row = 0;
+            }
+            if (y > gap && y + height > screenHeight - gap)
+            {
+                page++;
+                x = gap;
+                y = gap;
+                row = 0;
+            }
+            w.X = x;
+            w.Y = y;
+            w.Scale = scale;
+            pages[w.Id] = page;
+            x += width + gap;
+            row = Math.Max(row, height);
+        }
+        return pages;
+    }
+
+    internal static List<(double X, double Y)> Shelves(IReadOnlyList<(double W, double H)> sizes, double width, double gap, out double usedHeight)
+    {
+        var spots = new List<(double X, double Y)>(sizes.Count);
+        double x = gap, y = gap, row = 0;
+        foreach (var (w, h) in sizes)
+        {
+            if (x > gap && x + w > width - gap)
+            {
+                x = gap;
+                y += row + gap;
+                row = 0;
+            }
+            spots.Add((x, y));
+            x += w + gap;
+            row = Math.Max(row, h);
+        }
+        usedHeight = y + row + gap;
+        return spots;
+    }
+
     public const string CustomName = "Custom";
 
     public static string? Fork(RaceHudSettings settings) => settings.MarkCustomized(IsDefault, () => DefaultLayouts()[0]);
@@ -55,7 +121,7 @@ internal static class HudPresets
                 || a.OnlyWhenNeeded != b.OnlyWhenNeeded || a.OnlyOnTrack != b.OnlyOnTrack || a.Background != b.Background
                 || a.Vr != b.Vr || Math.Abs(a.VrX - b.VrX) > 0.0005 || Math.Abs(a.VrY - b.VrY) > 0.0005
                 || Math.Abs(a.VrDistance - b.VrDistance) > 0.0005 || Math.Abs(a.VrWidth - b.VrWidth) > 0.0005 || Math.Abs(a.VrHeight - b.VrHeight) > 0.0005
-                || Math.Abs(a.VrTurn - b.VrTurn) > 0.05 || Math.Abs(a.VrTilt - b.VrTilt) > 0.05 || a.VrCurve != b.VrCurve || a.VrOnly != b.VrOnly
+                || Math.Abs(a.VrTurn - b.VrTurn) > 0.05 || Math.Abs(a.VrTilt - b.VrTilt) > 0.05 || a.VrCurve != b.VrCurve || a.VrOnly != b.VrOnly || a.VrGroup != b.VrGroup
                 || !a.Sessions.Order(StringComparer.OrdinalIgnoreCase).SequenceEqual(b.Sessions.Order(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)
                 || !SameOptions(a, b))
                 return false;

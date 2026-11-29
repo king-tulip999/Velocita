@@ -77,7 +77,7 @@ internal static class VrAdjust
         all ? setting == VrAdjustSetting.Move ? VrAdjustSetting.DistanceAndWidth : VrAdjustSetting.Move
             : (VrAdjustSetting)(((int)setting + 1) % 3);
 
-    public static void Nudge(HudWidgetConfig? widget, RaceHudSettings settings, VrAdjustSetting setting, int right, int up)
+    public static void Nudge(HudWidgetConfig? widget, RaceHudSettings settings, VrAdjustSetting setting, int right, int up, IEnumerable<HudWidgetConfig>? group = null)
     {
         if (widget is null)
         {
@@ -90,6 +90,7 @@ internal static class VrAdjust
             settings.ClampVrShift();
             return;
         }
+        double x = widget.VrX, y = widget.VrY, distance = widget.VrDistance, turn = widget.VrTurn, tilt = widget.VrTilt;
         switch (setting)
         {
             case VrAdjustSetting.Move:
@@ -106,6 +107,8 @@ internal static class VrAdjust
                 break;
         }
         widget.Clamp();
+        if (setting == VrAdjustSetting.Angle) VrGroups.Rotate(widget, group, turn, tilt);
+        else VrGroups.Shift(widget, group, widget.VrX - x, widget.VrY - y, widget.VrDistance - distance);
     }
 }
 

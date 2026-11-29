@@ -17,7 +17,7 @@ internal static class VrAlign
         double width = mine.Width, height = mine.Width * aspect(me);
         double cx = sideways ? value + shift : mine.X, cy = sideways ? mine.Y : value + shift;
         var r = new RectangleF((float)(cx - width / 2), (float)(-cy - height / 2), (float)width, (float)height);
-        var others = Others(me, widgets);
+        var others = Others(me, widgets, true);
         var boxes = others.Select(o => Apparent(o, mine.Distance, settings, aspect)).ToList();
         var guides = new List<HudGuide>();
         var area = new RectangleF(-Far, -Far, Far * 2, Far * 2);
@@ -28,7 +28,7 @@ internal static class VrAlign
     }
 
     public static VrSnap Distance(HudWidgetConfig me, double value, IEnumerable<HudWidgetConfig> widgets, Func<HudWidgetConfig, string> name) =>
-        Match(value, Others(me, widgets), o => o.VrDistance, DistanceReach, o => $"Same distance as {name(o)}");
+        Match(value, Others(me, widgets, true), o => o.VrDistance, DistanceReach, o => $"Same distance as {name(o)}");
 
     public static VrSnap Width(HudWidgetConfig me, double value, IEnumerable<HudWidgetConfig> widgets, Func<HudWidgetConfig, string> name) =>
         Match(value, Others(me, widgets), o => o.VrWidth, WidthReach, o => $"Same width as {name(o)}");
@@ -42,8 +42,8 @@ internal static class VrAlign
         return best;
     }
 
-    private static List<HudWidgetConfig> Others(HudWidgetConfig me, IEnumerable<HudWidgetConfig> widgets) =>
-        widgets.Where(o => !ReferenceEquals(o, me) && o.Vr == me.Vr && o.Vr != HudVrPlacement.Off && o.VrWidth > 0).ToList();
+    private static List<HudWidgetConfig> Others(HudWidgetConfig me, IEnumerable<HudWidgetConfig> widgets, bool skipGroup = false) =>
+        widgets.Where(o => !ReferenceEquals(o, me) && o.Vr == me.Vr && o.Vr != HudVrPlacement.Off && o.VrWidth > 0 && !(skipGroup && VrGroups.Mates(me, o))).ToList();
 
     private static VrSnap Match(double value, List<HudWidgetConfig> others, Func<HudWidgetConfig, double> of, double reach, Func<HudWidgetConfig, string> note)
     {

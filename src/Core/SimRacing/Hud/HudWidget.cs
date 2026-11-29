@@ -19,7 +19,7 @@ internal enum HudOptionKind
     Color,
 }
 
-internal sealed record HudChoice(string Id, string Label, string? Help = null);
+internal sealed record HudChoice(string Id, string Label, string? Help = null, string? Group = null);
 
 internal sealed record HudOption(string Key, string Label, HudOptionKind Kind, string Default, string? Help = null)
 {
