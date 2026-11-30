@@ -519,87 +519,24 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         _carsCard.Child = stack;
     }
 
-    private const double CarPickWidth = 1410, CarPickCarWidth = CarPickItems.CarWidth, CarPickClassWidth = CarPickItems.ClassWidth;
+    private const double CarPickWidth = 1120;
 
     private void PickCars(HudLayout layout, DriverEntry? me)
     {
-        var classes = new HashSet<string>(layout.Classes, StringComparer.OrdinalIgnoreCase);
-        var cars = new HashSet<string>(layout.Cars, StringComparer.OrdinalIgnoreCase);
-        var items = new List<(FrameworkElement Box, string Name, FrameworkElement Group)>();
-
-        var order = Core.SimRacing.Setups.SetupCars.Classes.ToList();
-        var counts = new List<Action>();
-
-        CheckBox Item(string name, HashSet<string> picked, double width, string colour, bool mark)
-        {
-            var box = CarPickItems.Item(name, width, colour, mark, picked.Contains(name));
-            box.Click += (_, _) =>
-            {
-                if (box.IsChecked == true) picked.Add(name); else picked.Remove(name);
-                foreach (var count in counts) count();
-            };
-            return box;
-        }
-
-        var body = new StackPanel();
-        var search = Ui.Search(new TextBox { Tag = "Find a class or car", Margin = new Thickness(0, 0, 0, 4) });
-        body.Children.Add(search);
-
-        var classHead = Ui.SubHeader("Classes", true);
-        body.Children.Add(classHead);
-        var classPanel = new WrapPanel();
-        foreach (var c in SessionNames.Merge(null, S.KnownClasses.Append(me?.ClassName), SessionNames.Classes).Concat(layout.Classes).Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            var box = Item(c, classes, CarPickClassWidth, CarClassColours.Of(c, order), true);
-            classPanel.Children.Add((FrameworkElement)box.Tag);
-            items.Add(((FrameworkElement)box.Tag, c, classHead));
-        }
-        body.Children.Add(classPanel);
-
-        body.Children.Add(Ui.SubHeader("Cars"));
-        var allCars = SessionNames.Merge(null, S.KnownCars.Append(me?.CarName).Concat(layout.Cars), Core.SimRacing.Setups.SetupCars.BuiltInNames);
-        foreach (var group in allCars.GroupBy(Core.SimRacing.Setups.SetupCars.ClassOfName, StringComparer.OrdinalIgnoreCase)
-                     .OrderBy(g => order.IndexOf(g.Key) is var i && i >= 0 ? i : order.Count))
-        {
-            string colour = CarClassColours.Of(group.Key, order);
-            var count = new TextBlock();
-            var names = group.ToList();
-            void Count() => count.Text = $"{names.Count(cars.Contains)} of {names.Count}";
-            Count();
-            counts.Add(Count);
-            var head = CarPickItems.GroupHead(group.Key, colour, count);
-            body.Children.Add(head);
-            var panel = new WrapPanel();
-            foreach (var car in group)
-            {
-                var box = Item(car, cars, CarPickCarWidth, colour, false);
-                panel.Children.Add((FrameworkElement)box.Tag);
-                items.Add(((FrameworkElement)box.Tag, car, head));
-            }
-            body.Children.Add(panel);
-        }
-
-        search.TextChanged += (_, _) =>
-        {
-            string find = search.Text.Trim();
-            foreach (var (box, name, _) in items)
-                box.Visibility = find.Length == 0 || name.Contains(find, StringComparison.OrdinalIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
-            foreach (var head in items.Select(i => i.Group).Distinct())
-                head.Visibility = items.Any(i => i.Group == head && i.Box.Visibility == Visibility.Visible) ? Visibility.Visible : Visibility.Collapsed;
-        };
-
+        var classes = SessionNames.Merge(null, S.KnownClasses.Append(me?.ClassName), SessionNames.Classes).Concat(layout.Classes);
+        var cars = SessionNames.Merge(null, S.KnownCars.Append(me?.CarName).Concat(layout.Cars), Core.SimRacing.Setups.SetupCars.BuiltInNames);
+        var picker = new LayoutCarPicker(S, layout, classes, cars);
         var buttons = Ui.DialogButtons(_window, "Save", () =>
         {
-            layout.Classes.RemoveAll(c => !classes.Contains(c));
-            layout.Cars.RemoveAll(c => !cars.Contains(c));
-            foreach (var c in classes.Where(c => !layout.Classes.Contains(c, StringComparer.OrdinalIgnoreCase)).ToList()) S.AssignClass(layout.Name, c);
-            foreach (var c in cars.Where(c => !layout.Cars.Contains(c, StringComparer.OrdinalIgnoreCase)).ToList()) S.AssignCar(layout.Name, c);
+            layout.Classes.RemoveAll(c => !picker.Classes.Contains(c));
+            layout.Cars.RemoveAll(c => !picker.Cars.Contains(c));
+            foreach (var c in picker.Classes.Where(c => !layout.Classes.Contains(c, StringComparer.OrdinalIgnoreCase)).ToList()) S.AssignClass(layout.Name, c);
+            foreach (var c in picker.Cars.Where(c => !layout.Cars.Contains(c, StringComparer.OrdinalIgnoreCase)).ToList()) S.AssignCar(layout.Name, c);
             Changed();
             FillCars();
             return true;
         });
-        var dialog = Ui.Dialog(_window, $"Classes and cars for “{layout.Name}”", "Ticking one that's on another layout moves it here. A car ticked here beats its class.", body, buttons, width: CarPickWidth);
-        dialog.Loaded += (_, _) => search.Focus();
+        var dialog = Ui.Dialog(_window, $"Classes and cars for “{layout.Name}”", "Ticking one that's on another layout moves it here.", picker, buttons, width: CarPickWidth);
         _ = _window.ShowModal(dialog);
     }
 

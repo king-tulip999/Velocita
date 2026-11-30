@@ -26,7 +26,7 @@ I got sick of paying for a handful of subscriptions just to race. So I built it 
 
 See every widget and Session Stats on the **[website](https://distrotv.pages.dev)**.
 
-> Overlays, your stats and the tools around the sim. Setting up the PC itself is **[Tecnica](https://github.com/king-tulip999/Tecnica)**; painting your car is **[Cromatica](https://github.com/king-tulip999/Cromatica)**. Each app works on its own.
+> Overlays, your stats and the tools around the sim. Setting up the PC itself is **[Tecnica](https://github.com/king-tulip999/Tecnica)**; painting your car is **[Graphica](https://github.com/king-tulip999/Graphica)**. Each app works on its own.
 
 <br>
 

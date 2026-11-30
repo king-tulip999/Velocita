@@ -25,7 +25,7 @@ internal sealed class SettingsPage : UserControl, IPage, IScreenshotStates, ISec
 
     public event Action? SectionsChanged { add { } remove { } }
 
-    private static (PageSection Section, string Anchor)[] Cards => AllCards.Where(c => (AppIdentity.IsTecnica || c.Anchor != "settings.access") && (AppIdentity.IsCromatica || c.Anchor != "settings.models")).ToArray();
+    private static (PageSection Section, string Anchor)[] Cards => AllCards.Where(c => (AppIdentity.IsTecnica || c.Anchor != "settings.access") && (AppIdentity.IsGraphica || c.Anchor != "settings.models")).ToArray();
 
     private static readonly (PageSection Section, string Anchor)[] AllCards =
     {
@@ -162,7 +162,7 @@ internal sealed class SettingsPage : UserControl, IPage, IScreenshotStates, ISec
         if (AppIdentity.IsTecnica) BuildHardware();
         BuildDiagnostics();
         BuildData();
-        if (AppIdentity.IsCromatica) BuildModels();
+        if (AppIdentity.IsGraphica) BuildModels();
     }
 
     private void BuildModels()
@@ -176,8 +176,8 @@ internal sealed class SettingsPage : UserControl, IPage, IScreenshotStates, ISec
 
     private async Task OpenModelsAsync()
     {
-        var picker = new CarModelPicker(_app, setup: false) { Height = 600 };
-        var close = new Button { Content = "Close", Style = Ui.Res<Style>("PrimaryButton"), IsDefault = true, IsCancel = true };
+        var picker = new CarModelPicker(_app) { Height = 600 };
+        var close = new Button { Content = "Close", Style = Ui.Res<Style>("GhostButton"), IsDefault = true, IsCancel = true };
         close.Click += (_, _) => _window.CloseModal(false);
         var shown = _window.ShowModal(Ui.Dialog(_window, "3D car models", "", picker, new StackPanel { Children = { close } }, null, 1410));
         close.Focus();
@@ -362,7 +362,7 @@ internal sealed class SettingsPage : UserControl, IPage, IScreenshotStates, ISec
             new Ui.SettingDefault(() => !U.AlwaysOnTop, () => { U.AlwaysOnTop = false; _window.Topmost = false; _app.Save(); Build(); }, "Off"));
         Ui.Anchor(onTop, "settings.ontop");
         window.Children.Add(onTop);
-        if (AppIdentity.IsCromatica)
+        if (AppIdentity.IsGraphica)
         {
             window.Children.Add(Ui.Divider());
             var quitAsk = Ui.SettingRow("Ask before quitting", null,
@@ -953,7 +953,7 @@ internal sealed class SettingsPage : UserControl, IPage, IScreenshotStates, ISec
             _window.CloseModal(false);
             return Task.CompletedTask;
         });
-        if (AppIdentity.IsCromatica)
+        if (AppIdentity.IsGraphica)
         {
             yield return ("models", () =>
             {

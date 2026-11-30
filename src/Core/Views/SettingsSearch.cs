@@ -32,12 +32,12 @@ internal static class SettingsIndex
 
     private static readonly HashSet<string> VelocitaOnly = new(StringComparer.Ordinal) { "settings.grr", "settings.simtools", "settings.overlaypage", "settings.setupspage", "settings.controllerpage", "settings.statspage", "settings.storage" };
 
-    private static readonly HashSet<string> CromaticaOnly = new(StringComparer.Ordinal) { "settings.models", "settings.quitask" };
+    private static readonly HashSet<string> GraphicaOnly = new(StringComparer.Ordinal) { "settings.models", "settings.quitask" };
 
     public static IReadOnlyList<SearchEntry> All => _forApp ??= Entries.Where(e => e.Anchor is null || Fits(e.Anchor)).ToArray();
 
     private static bool Fits(string anchor) =>
-        (AppIdentity.IsVelocita || !VelocitaOnly.Contains(anchor)) && (AppIdentity.IsTecnica || !TecnicaOnly.Contains(anchor)) && (AppIdentity.IsCromatica || !CromaticaOnly.Contains(anchor));
+        (AppIdentity.IsVelocita || !VelocitaOnly.Contains(anchor)) && (AppIdentity.IsTecnica || !TecnicaOnly.Contains(anchor)) && (AppIdentity.IsGraphica || !GraphicaOnly.Contains(anchor));
 
     private static SearchEntry[]? _forApp;
 

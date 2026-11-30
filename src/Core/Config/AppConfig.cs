@@ -116,9 +116,9 @@ public readonly struct AppTheme : IEquatable<AppTheme>
     public static readonly AppTheme Tecnica = new("Tecnica");
     public static readonly AppTheme Velocita = new("Velocita");
 
-    public static readonly AppTheme Cromatica = new("Cromatica");
+    public static readonly AppTheme Graphica = new("Graphica");
 
-    public static AppTheme Glow => AppIdentity.Pick(Tecnica, Velocita, Cromatica);
+    public static AppTheme Glow => AppIdentity.Pick(Tecnica, Velocita, Graphica);
 
     internal static readonly AppTheme[] Numbered = { Glow, Glow, Glow, Glow, Custom };
 
