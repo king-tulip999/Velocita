@@ -817,7 +817,7 @@ internal sealed class HudPainter : IDisposable
 
     public float ValueStatHeight(Font? valueFont = null) => LineHeight((valueFont ?? Big)) + LineHeight(Label) + 3;
 
-    public void Strip(RectangleF r, IReadOnlyList<(string Label, string Value, Color? Color)> items, string? key = null, IReadOnlyList<string>? ids = null)
+    public void Strip(RectangleF r, IReadOnlyList<(string Label, string Value, Color? Color)> items, string? key = null, IReadOnlyList<string>? ids = null, IReadOnlyList<(double Bearing, Color Color)?>? pointers = null)
     {
         if (items.Count == 0) return;
         var inner = r.Inflated(-8 * Density, 0);
@@ -825,9 +825,11 @@ internal sealed class HudPainter : IDisposable
         var labelFont = LabelFont(11.5f);
         float baseline = r.Y + (r.Height - TextHeight(valueFont)) / 2 + Ascent(valueFont);
         float valueTop = baseline - Ascent(valueFont), labelTop = baseline - Ascent(labelFont);
+        float pointerRadius = Ascent(valueFont) * 0.95f, pointerWidth = pointerRadius * 1.1f + 5 * Density;
         float[] widths = new float[items.Count];
         for (int i = 0; i < items.Count; i++)
-            widths[i] = (items[i].Label.Length > 0 ? Measure(Caps(items[i].Label), labelFont) + 4 : 0) + Measure(items[i].Value, valueFont);
+            widths[i] = (items[i].Label.Length > 0 ? Measure(Caps(items[i].Label), labelFont) + 4 : 0) + Measure(items[i].Value, valueFont)
+                + (pointers is not null && i < pointers.Count && pointers[i] is not null ? pointerWidth : 0);
         var (shown, gap) = FitStrip(widths, inner.Width, 14 * Density);
         float natural = 16 * Density + 14 * Density * (items.Count - 1);
         foreach (float w in widths) natural += w + 4 * Density;
@@ -838,6 +840,11 @@ internal sealed class HudPainter : IDisposable
             var (label, value, color) = items[i];
             float lw = label.Length > 0 ? Measure(Caps(label), labelFont) + 4 : 0;
             if (lw > 0) Text(Caps(label), labelFont, LabelColor, new RectangleF(x, labelTop, lw, TextHeight(labelFont)), HAlign.Left, VAlign.Top, false);
+            if (pointers is not null && i < pointers.Count && pointers[i] is { } pointer)
+            {
+                ShaftArrow(x + lw + pointerRadius * 0.55f + 1, baseline - Ascent(valueFont) * 0.36f, pointerRadius * 0.55f, pointer.Bearing, pointer.Color);
+                lw += pointerWidth;
+            }
             float room = (i == shown - 1 ? inner.Right - x : widths[i] + gap) - lw;
             Text(value, valueFont, color ?? P.Heading, new RectangleF(x + lw, valueTop, Math.Max(0, room), TextHeight(valueFont)), HAlign.Left, VAlign.Top);
             if (key is not null && ids is not null && i < ids.Count) Item(key, ids[i], new RectangleF(x - 3, r.Y, widths[i] + 6, r.Height));
@@ -845,6 +852,33 @@ internal sealed class HudPainter : IDisposable
         }
         if (key is not null && ids is not null)
             for (int i = shown; i < items.Count && i < ids.Count; i++) Overflow?.Add((key, ids[i]));
+    }
+
+    private readonly PointF[] _pointer = new PointF[4];
+    private static readonly (float Along, float Across)[] PointerShape = { (0.55f, 0f), (-0.52f, 0.43f), (-0.29f, 0f), (-0.52f, -0.43f) };
+
+    public void Pointer(float cx, float cy, float r, double bearing, Color color)
+    {
+        float ux = (float)Math.Sin(bearing), uy = (float)-Math.Cos(bearing);
+        for (int i = 0; i < _pointer.Length; i++)
+        {
+            var (along, across) = PointerShape[i];
+            _pointer[i] = new PointF(cx + (ux * along - uy * across) * r, cy + (uy * along + ux * across) * r);
+        }
+        G.FillPolygon(Brush(color), _pointer);
+    }
+
+    private readonly PointF[] _head = new PointF[3];
+
+    public void ShaftArrow(float cx, float cy, float half, double bearing, Color color)
+    {
+        float ux = (float)Math.Sin(bearing), uy = (float)-Math.Cos(bearing);
+        float headBack = half * 0.15f, headHalf = half * 0.62f;
+        G.DrawLine(Pen(color, Math.Max(1.5f, half * 0.3f)), cx - ux * half, cy - uy * half, cx + ux * headBack, cy + uy * headBack);
+        _head[0] = new PointF(cx + ux * half, cy + uy * half);
+        _head[1] = new PointF(cx + ux * -headBack - uy * headHalf, cy + uy * -headBack + ux * headHalf);
+        _head[2] = new PointF(cx + ux * -headBack + uy * headHalf, cy + uy * -headBack - ux * headHalf);
+        G.FillPolygon(Brush(color), _head);
     }
 
     internal static (int Shown, float Gap) FitStrip(IReadOnlyList<float> widths, float room, float minGap)

@@ -37,7 +37,7 @@ internal sealed partial class GrrPlugin : Plugin
 
     public override IEnumerable<SearchEntry> SearchEntries { get; } = new SearchEntry[]
     {
-        new("GRR League dashboard", "Your league's next race, championship standings, results and schedule from the GRR website, and your driver profile.", "GRR League", PageKey, GrrParts.Anchor, "grr league standings championship results schedule points driver profile cup gt indycar refresh"),
+        new("GRR League dashboard", "Your league's next race, championship standings, results and schedule from the GRR website, and your driver profile.", "GRR League", PageKey, GrrParts.Anchor, "grr league standings championship results schedule points driver profile cup gt refresh"),
     };
 
     public override IReadOnlyCollection<int>? IracingLeagueIds(AppServices app)
@@ -59,7 +59,7 @@ internal sealed partial class GrrPlugin : Plugin
         var settings = app.Config.Grr;
         if (app.Demo && !app.Config.Ui.SetupPending && app.Config.Extra?.ContainsKey(GrrAccess.Section) != true)
         {
-            settings.Leagues = new() { "cup", "gt", "indycar" };
+            settings.Leagues = new() { "cup", "gt" };
             settings.DriverName = "Sam Driver";
         }
     }

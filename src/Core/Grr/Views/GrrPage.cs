@@ -20,7 +20,7 @@ internal sealed class GrrPage : UserControl, IPage, IScreenshotStates, ISectione
 
     private static readonly Dictionary<string, string> Icons = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["cup"] = "I.Checkered", ["gt"] = "I.Flag", ["indycar"] = "I.FormulaWheel",
+        ["cup"] = "I.Checkered", ["gt"] = "I.Flag",
     };
 
     public GrrPage(AppServices app, MainWindow window)

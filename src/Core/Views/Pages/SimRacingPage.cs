@@ -1,7 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Media;
 using Core.Config;
 using Core.Services;
 
@@ -9,7 +7,7 @@ namespace Core.Views.Pages;
 
 internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRevealAnchor, ISectionedPage, IPageHistory
 {
-    internal static readonly string[] DefaultPanelOrder = { "setups", "iracing", "fov", "companions" };
+    internal static readonly string[] DefaultPanelOrder = { "fov", "companions" };
 
     private const string PageKey = "simracing";
 
@@ -17,15 +15,11 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
     private readonly MainWindow _window;
     private readonly StackPanel _body = new() { Margin = new Thickness(23, 0, 23, 23) };
     private FovSection? _fov;
-    private IracingControllerSection? _controller;
     private CompanionAppSection? _tradingPaints, _garage61;
     private readonly System.Windows.Controls.Primitives.UniformGrid _companions = new() { Columns = 1, VerticalAlignment = VerticalAlignment.Top };
-    private SetupManagerSection? _setups;
     private readonly ScrollViewer _scroll;
     private readonly SectionView _view;
     private bool _shown;
-    private ContentFrame _frame = null!;
-    private const double SetupsWidth = Ui.PageWidth;
 
     public event Action? SectionsChanged;
 
@@ -33,7 +27,7 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
     {
         _app = app;
         _window = window;
-        var scroll = _scroll = new ScrollViewer { Style = Ui.Res<Style>("PageScroll"), Content = _frame = Ui.PageFrame(_body), Focusable = false };
+        var scroll = _scroll = new ScrollViewer { Style = Ui.Res<Style>("PageScroll"), Content = Ui.PageFrame(_body), Focusable = false };
         Ui.ChainWheel(scroll);
         Content = scroll;
         _view = new SectionView(() => _scroll);
@@ -45,19 +39,11 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
 
         _view.Add(Def("fov", "The correct field of view for your seat and screens, so speed, distance and apexes look real.",
             () => _fov ??= new FovSection(app, window), "simracing.fov", () => _fov?.OnShown(), tools: () => _fov?.TitleTools));
-        _view.Add(Def("iracing", "Every iRacing setting with a plain-language description, a health check and backups.",
-            () => _controller = new IracingControllerSection(_app, _window), "simracing.iracing",
-            () => _controller?.OnShown(), tools: () => _controller?.TitleTools));
-        _view.Add(Def("setups", "Your car setups by car: find, rename, move, import and share them with league mates without File Explorer.",
-            () => _setups = new SetupManagerSection(_app, _window), "simracing.setups",
-            () => _setups?.OnShown(), () => _setups?.OnHidden(), () => _setups?.TitleTools));
         _view.Add(Def("companions", "",
             BuildCompanions, "simracing.companions",
             ShowCompanions, HideCompanions));
 
-        var visible = Visible();
-        if (visible.Contains("iracing")) IracingControllerSection.Preload(app);
-        if (visible.Contains("fov")) FovSection.Warm();
+        FovSection.Warm();
         Layout(animate: false);
     }
 
@@ -124,9 +110,7 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
 
     private static readonly PageSection[] Tools =
     {
-        new("setups", "iRacing Setup Manager", "I.Folder"),
         new("fov", "FOV calculator", "I.Compass"),
-        new("iracing", "iRacing Controller", "I.Keyboard"),
         new("companions", "Companion apps", "I.Rocket"),
     };
 
@@ -167,17 +151,13 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
             : Saved is { } saved && visible.Contains(saved, StringComparer.OrdinalIgnoreCase) ? visible.First(v => string.Equals(v, saved, StringComparison.OrdinalIgnoreCase))
             : visible.FirstOrDefault();
         _view.Show(want, animate && _shown);
-        FitFrame();
         SectionsChanged?.Invoke();
     }
-
-    private void FitFrame() => _frame.DesignWidth = _view.Current == "setups" ? SetupsWidth : Ui.PageWidth;
 
     public void ShowSection(string id)
     {
         if (!Visible().Contains(id, StringComparer.OrdinalIgnoreCase) || string.Equals(_view.Current, id, StringComparison.OrdinalIgnoreCase)) return;
         _view.Show(Visible().First(v => string.Equals(v, id, StringComparison.OrdinalIgnoreCase)), _shown);
-        FitFrame();
         _app.Config.Ui.PageSections[PageKey] = _view.Current!;
         _app.Save();
         SectionsChanged?.Invoke();
@@ -229,7 +209,7 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
             _view.Build(id);
             built = true;
         }
-        return built || _controller?.ShowTabFor(anchor) == true;
+        return built;
     }
 
     public void OnShown()
@@ -238,14 +218,6 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
         _shown = true;
         _view.SetActive(true);
         _view.BuildLater(Visible());
-        Motion.AfterPageSettles(Dispatcher, WarmSections);
-    }
-
-    private void WarmSections()
-    {
-        if (!_shown) return;
-        var visible = Visible();
-        if (_controller is null && visible.Contains("iracing")) IracingControllerSection.Preload(_app);
     }
 
     public void OnHidden()
@@ -256,8 +228,6 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
 
     internal ScrollViewer Scroll => _scroll;
 
-    internal SetupManagerSection? Setups => _setups;
-
     private void Only(string id)
     {
         ShowSection(id);
@@ -265,64 +235,12 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
         _scroll.ScrollToTop();
     }
 
-    private void WheelCheck()
-    {
-        Only("setups");
-        var setups = _view.Host("setups")!;
-        setups.UpdateLayout();
-        var inner = Descendants(setups).OfType<ScrollViewer>().Where(v => v.IsVisible && v.ActualHeight > 40).ToList();
-        if (inner.Count == 0) throw new InvalidOperationException("wheel check: no scroll areas in the Setup Manager");
-        foreach (var v in inner)
-        {
-            _scroll.ScrollToTop();
-            v.ScrollToTop();
-            _scroll.UpdateLayout();
-            bool own = v.ScrollableHeight > 0.5;
-            double page = _scroll.VerticalOffset, before = v.VerticalOffset;
-            var args = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = PreviewMouseWheelEvent, Source = v };
-            v.RaiseEvent(args);
-            if (!args.Handled) v.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = MouseWheelEvent, Source = v });
-            _scroll.UpdateLayout();
-            bool pageMoved = _scroll.VerticalOffset > page + 1, innerMoved = v.VerticalOffset > before + 1;
-            if (own ? pageMoved || !innerMoved : !pageMoved && _scroll.ScrollableHeight > 1)
-                throw new InvalidOperationException($"wheel check: {(own ? "scrollable" : "non-scrollable")} area {v.ActualWidth:0}x{v.ActualHeight:0}: page moved {pageMoved}, area moved {innerMoved}");
-        }
-    }
-
-    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
-    {
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            yield return child;
-            foreach (var d in Descendants(child)) yield return d;
-        }
-    }
-
     public IEnumerable<(string Name, Func<Task> Enter)> ScreenshotStates()
     {
         string? start = _view.Current;
-        Only("iracing");
-        foreach (var (name, enter) in _controller?.ScreenshotStates() ?? Enumerable.Empty<(string, Func<Task>)>())
-            yield return ("controller-" + name, async () => { await enter(); _scroll.ScrollToTop(); });
-        yield return ("controller-narrow", () => { _body.MaxWidth = 616; _body.HorizontalAlignment = HorizontalAlignment.Left; _scroll.ScrollToTop(); return Task.CompletedTask; });
-        yield return ("controller-wide", () => { _body.ClearValue(MaxWidthProperty); _body.ClearValue(HorizontalAlignmentProperty); return Task.CompletedTask; });
-        ComboBox? dropdown = null;
-        yield return ("dropdown-open", async () =>
-        {
-            dropdown = Descendants(_view.Host("iracing")!).OfType<ComboBox>().FirstOrDefault(c => c.IsVisible);
-            if (dropdown is not null) { dropdown.Focus(); dropdown.IsDropDownOpen = true; }
-            await Task.Delay(400);
-        });
-        yield return ("menus-closed", () => { if (dropdown is not null) dropdown.IsDropDownOpen = false; return Task.CompletedTask; });
         Only("fov");
         foreach (var state in _fov?.ScreenshotStates() ?? Enumerable.Empty<(string, Func<Task>)>())
             yield return state;
-        Only("setups");
-        foreach (var state in _setups?.ScreenshotStates() ?? Enumerable.Empty<(string, Func<Task>)>())
-            yield return state;
-        yield return ("setups-narrow", () => { _body.MaxWidth = 616; _body.HorizontalAlignment = HorizontalAlignment.Left; _scroll.ScrollToTop(); return Task.CompletedTask; });
-        yield return ("setups-wide", () => { _body.ClearValue(MaxWidthProperty); _body.ClearValue(HorizontalAlignmentProperty); return Task.CompletedTask; });
         yield return ("companions", () => { Only("companions"); return Task.CompletedTask; });
         yield return ("reordered", () =>
         {
@@ -336,7 +254,6 @@ internal sealed class SimRacingPage : UserControl, IPage, IScreenshotStates, IRe
             if (!Sections.Select(s => s.Id).SequenceEqual(DefaultPanelOrder)) throw new InvalidOperationException("Default order didn't put the tools back.");
             return Task.CompletedTask;
         });
-        yield return ("wheel", () => { WheelCheck(); return Task.CompletedTask; });
         yield return ("back-to-start", () => { if (start is not null) ShowSection(start); _scroll.ScrollToTop(); return Task.CompletedTask; });
     }
 }

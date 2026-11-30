@@ -21,7 +21,7 @@ internal static class FieldSettings
         new("Lap times", "last", "best", "delta", "fastest", "classFastest"),
         new("Car and fuel", "fuel", "fuellevel", "bias", "inc"),
         new("Field", "sof", "csof"),
-        new("Weather", "air", "track", "wind", "humidity", "wetness", "rain"),
+        new("Weather", "air", "track", "wind", "windarrow", "humidity", "wetness", "rain"),
     };
 
     public static readonly IReadOnlyDictionary<string, string[]> ItemSettings = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)

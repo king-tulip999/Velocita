@@ -58,6 +58,7 @@
     <EmbeddedResource Include="$(DevKitFolder)SimRacing\IracingFiles\demo-values.json" LogicalName="Core.SimRacing.IracingFiles.demo-values.json" />
     <EmbeddedResource Include="$(DevKitFolder)LiveryShop\LiveryMonkey.js" LogicalName="livery-monkey.js" />
     <EmbeddedResource Include="$(DevKitFolder)LiveryShop\LiveryTagger.js" LogicalName="livery-tagger.js" />
+    <EmbeddedResource Include="$(DevKitFolder)LiveryShop\CarStepper.js" LogicalName="car-stepper.js" />
   </ItemGroup>
 
   <ItemGroup>

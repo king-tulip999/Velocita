@@ -190,9 +190,21 @@ internal sealed class SetupScreen : UserControl
             _app.Plugins.RaiseChanged();
         });
         var sim = _app.Config.SimRacing;
-        Add(rows, "Sim Racing Tools page", "FOV, iRacing controls, setups and companion apps.", sim.ShowPage, true, on =>
+        Add(rows, "Sim Racing Tools page", "FOV calculator and companion apps.", sim.ShowPage, true, on =>
         {
             sim.ShowPage = on;
+            _app.Save();
+            _app.Plugins.RaiseChanged();
+        });
+        Add(rows, "Setup Manager page", "Your car setups by car: find, rename, import and share them.", sim.Setups.ShowPage, true, on =>
+        {
+            sim.Setups.ShowPage = on;
+            _app.Save();
+            _app.Plugins.RaiseChanged();
+        });
+        Add(rows, "iRacing Controller page", "Every iRacing setting explained, keybinds, a health check and backups.", sim.IracingController.ShowPage, true, on =>
+        {
+            sim.IracingController.ShowPage = on;
             _app.Save();
             _app.Plugins.RaiseChanged();
         });

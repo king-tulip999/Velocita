@@ -519,7 +519,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         _carsCard.Child = stack;
     }
 
-    private const double CarPickWidth = 1410, CarPickCarWidth = 262, CarPickClassWidth = 188;
+    private const double CarPickWidth = 1410, CarPickCarWidth = CarPickItems.CarWidth, CarPickClassWidth = CarPickItems.ClassWidth;
 
     private void PickCars(HudLayout layout, DriverEntry? me)
     {
@@ -532,33 +532,12 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
 
         CheckBox Item(string name, HashSet<string> picked, double width, string colour, bool mark)
         {
-            var text = TextFit.TipWhenTrimmed(new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
-            var content = new DockPanel();
-            if (mark)
-            {
-                var dot = new Border { Width = 8, Height = 8, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
-                dot.SetResourceReference(Border.BackgroundProperty, colour);
-                dot.SetResourceReference(Border.CornerRadiusProperty, "R.Tiny");
-                DockPanel.SetDock(dot, Dock.Left);
-                content.Children.Add(dot);
-            }
-            content.Children.Add(text);
-            var box = new CheckBox { Content = content, IsChecked = picked.Contains(name), Width = width - 8, Margin = new Thickness(4, 2, 4, 2) };
-            var wash = new Border { Child = box, Margin = new Thickness(0, 0, 6, 3) };
-            wash.SetResourceReference(Border.CornerRadiusProperty, "R.Small");
-            void Paint()
-            {
-                if (box.IsChecked == true) wash.SetResourceReference(Border.BackgroundProperty, colour + "Soft");
-                else wash.Background = Brushes.Transparent;
-            }
-            Paint();
+            var box = CarPickItems.Item(name, width, colour, mark, picked.Contains(name));
             box.Click += (_, _) =>
             {
                 if (box.IsChecked == true) picked.Add(name); else picked.Remove(name);
-                Paint();
                 foreach (var count in counts) count();
             };
-            box.Tag = wash;
             return box;
         }
 
@@ -583,17 +562,12 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
                      .OrderBy(g => order.IndexOf(g.Key) is var i && i >= 0 ? i : order.Count))
         {
             string colour = CarClassColours.Of(group.Key, order);
-            var title = new TextBlock { Text = group.Key, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center };
-            title.SetResourceReference(TextBlock.ForegroundProperty, colour);
-            var count = new TextBlock { Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            var count = new TextBlock();
             var names = group.ToList();
             void Count() => count.Text = $"{names.Count(cars.Contains)} of {names.Count}";
             Count();
             counts.Add(Count);
-            var line = new Border { Height = 2, Opacity = 0.5, Margin = new Thickness(0, 4, 6, 6) };
-            line.SetResourceReference(Border.BackgroundProperty, colour);
-            line.SetResourceReference(Border.CornerRadiusProperty, "R.Tiny");
-            var head = new StackPanel { Margin = new Thickness(0, 8, 0, 0), Children = { new TrimRow { Children = { title, count } }, line } };
+            var head = CarPickItems.GroupHead(group.Key, colour, count);
             body.Children.Add(head);
             var panel = new WrapPanel();
             foreach (var car in group)

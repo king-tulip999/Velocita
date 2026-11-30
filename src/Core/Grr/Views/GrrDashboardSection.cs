@@ -1097,7 +1097,7 @@ internal sealed class GrrDashboardSection : StackPanel
         yield return ("grr-gt-schedule", () => { _scheduleCard?.BringIntoView(); return Task.CompletedTask; });
         yield return ("grr-cup", () => Pick("cup"));
         yield return ("grr-all", () => Pick("cup", () => { _allStandings = _fullSeason = _allResults = true; }));
-        yield return ("grr-indycar", () => Pick("indycar", () => { _allStandings = _fullSeason = _allResults = false; }));
+        yield return ("grr-gt-short", () => Pick("gt", () => { _allStandings = _fullSeason = _allResults = false; }));
         yield return ("grr-cup-only", () => Pick("gt", () => _app.Config.Grr.Leagues = new() { "cup" }));
         yield return ("grr-none", () => Pick("gt", () => _app.Config.Grr.Leagues = new()));
         yield return ("grr-followed-again", () => Pick("gt", () => _app.Config.Grr.Leagues = followed));

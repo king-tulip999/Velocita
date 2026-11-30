@@ -19,7 +19,6 @@ public static class GrrLeagues
     {
         new GrrLeague("cup", "Cup Series", "/pages/grr-cup-series", "/pages/cup-series-schedule", "/pages/cup-latest-race-results", "/pages/cupstandings"),
         new GrrLeague("gt", "GT League", "/pages/gt-league", "/pages/gt-schedule", "/pages/gt-race-results", "/pages/gt-standings"),
-        new GrrLeague("indycar", "IndyCar", "/pages/indycar", "/pages/indycar-schedule", "/pages/indycar-results", "/pages/indycar-standings"),
     };
 
     public static GrrLeague? Find(string? id) => All.FirstOrDefault(l => string.Equals(l.Id, id, StringComparison.OrdinalIgnoreCase));

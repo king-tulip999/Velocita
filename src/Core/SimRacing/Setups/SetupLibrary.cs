@@ -99,7 +99,7 @@ internal static class SetupCars
         ["kiaoptima"] = ("Kia Optima", "Touring"), ["cadillacctsvr"] = ("Cadillac CTS-V Racecar", "Touring"), ["fr500s"] = ("Ford Mustang FR500S", "Touring"),
         ["bmwm2csr"] = ("BMW M2 CS Racing", "Sports Car"), ["bmwm2g87"] = ("BMW M2 (G87)", "Sports Car"), ["ferrari296challenge"] = ("Ferrari 296 Challenge", "Sports Car"),
         ["porsche911cup"] = ("Porsche 911 GT3 Cup (991)", "Sports Car"), ["porsche992cup"] = ("Porsche 911 GT3 Cup (992)", "Sports Car"), ["porsche9922cup"] = ("Porsche 911 GT3 Cup (992.2)", "Sports Car"),
-        ["porschemissionr"] = ("Porsche Mission R", "Sports Car"), ["mx5 cup"] = ("Mazda MX-5 Cup (2015)", "Sports Car"), ["mx5 mx52016"] = ("Global Mazda MX-5 Cup", "Sports Car"),
+        ["porschemissionr"] = ("Porsche Mission R", "Sports Car"), ["mx5 cup"] = ("Mazda MX-5 Cup (2010)", "Sports Car"), ["mx5 mx52016"] = ("Global Mazda MX-5 Cup", "Sports Car"),
         ["mx5 roadster"] = ("Mazda MX-5 Roadster", "Sports Car"), ["toyotagr86"] = ("Toyota GR86", "Sports Car"), ["solstice"] = ("Pontiac Solstice", "Sports Car"),
         ["solstice rookie"] = ("Pontiac Solstice (Rookie)", "Sports Car"), ["specracer"] = ("Spec Racer Ford", "Sports Car"), ["caterham caterham420r"] = ("Caterham 420R", "Sports Car"),
         ["caterham caterhamacademy"] = ("Caterham Academy", "Sports Car"), ["rufrt12r awd"] = ("RUF RT 12R AWD", "Sports Car"), ["rufrt12r rwd"] = ("RUF RT 12R RWD", "Sports Car"),
@@ -124,7 +124,7 @@ internal static class SetupCars
         ["stockcars2 chevy"] = ("NASCAR Class B Chevrolet Impala", "NASCAR"), ["stockcars2 chevy cot"] = ("NASCAR Chevrolet Impala COT (Class B)", "NASCAR"), ["stockcars2 chevy gen4cup"] = ("NASCAR Gen 4 Cup Chevrolet Monte Carlo", "NASCAR"),
         ["stockcars2 chevy national"] = ("NASCAR Nationwide Chevrolet Impala", "NASCAR"), ["stockcars2 mustang2019"] = ("NASCAR Xfinity Ford Mustang", "NASCAR"), ["stockcars2 nwcamaro2014"] = ("NASCAR Nationwide Chevrolet Camaro (2014)", "NASCAR"),
         ["stockcars2 nwford2013"] = ("NASCAR Nationwide Ford Mustang (2013)", "NASCAR"), ["stockcars2 supra2019"] = ("NASCAR Xfinity Toyota Supra", "NASCAR"), ["trucks fordf150"] = ("NASCAR Truck Ford F-150", "NASCAR"),
-        ["trucks ram2026"] = ("NASCAR Truck Ram", "NASCAR"), ["trucks silverado"] = ("NASCAR Truck Chevrolet Silverado (2013)", "NASCAR"), ["trucks silverado2015"] = ("NASCAR Truck Chevrolet Silverado (2015)", "NASCAR"),
+        ["trucks ram2026"] = ("NASCAR Truck Ram", "NASCAR"), ["trucks silverado"] = ("NASCAR Truck Chevrolet Silverado (2008)", "NASCAR"), ["trucks silverado2015"] = ("NASCAR Truck Chevrolet Silverado (2015)", "NASCAR"),
         ["trucks silverado2019"] = ("NASCAR Truck Chevrolet Silverado", "NASCAR"), ["trucks toyotatundra2022"] = ("NASCAR Truck Toyota Tundra TRD Pro", "NASCAR"), ["trucks tundra2015"] = ("NASCAR Truck Toyota Tundra (2015)", "NASCAR"),
         ["latemodel"] = ("Late Model", "Oval"), ["latemodel2023"] = ("Late Model Stock", "Oval"), ["legends ford34c"] = ("Legends Ford '34 Coupe", "Oval"),
         ["legends ford34c rookie"] = ("Legends Ford '34 Coupe (Rookie)", "Oval"), ["ministock"] = ("Mini Stock", "Oval"), ["silvercrown"] = ("Silver Crown", "Oval"),
@@ -154,6 +154,18 @@ internal static class SetupCars
             return (mine.Name.Trim(), mine.Class is { } mc && Classes.Contains(mc) ? mc : cls, true, true);
         return (name, cls, known, false);
     }
+
+    public const string LegacyGroup = "Legacy";
+
+    private static readonly HashSet<string> LegacyDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "audir8gt3", "audirs3lms", "bmwz4gt3", "dallara", "dallaradw12", "ferrari488gt3", "mclarenmp4", "mercedesamggt3", "porsche911cup", "porsche992cup", "porsche911rgt3",
+        "formulamazda", "mx5 cup", "mx5 roadster", "rileydp", "stockcars impala", "stockcars chevyss", "stockcars fordfusion", "stockcars2 chevy national",
+        "stockcars2 nwcamaro2014", "stockcars2 nwford2013", "stockcars2 camry2015", "trucks silverado", "fordv8sc", "v8supercars ford2014", "v8supercars holden2014",
+        "v8supercars fordmustanggt", "v8supercars holden2019",
+    };
+
+    public static bool IsLegacy(string dir) => LegacyDirs.Contains(dir);
 
     public static string? BuiltInName(string dir) => Known.TryGetValue(dir, out var k) ? k.Name : null;
 

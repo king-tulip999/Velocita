@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="screenshots/velocita-icon.png" width="88" alt="Velocita">
+<img src="Velocita-icon.png" width="88" alt="Velocita">
 
 # Velocita
 

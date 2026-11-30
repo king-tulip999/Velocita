@@ -1521,7 +1521,7 @@ internal static class Strips
         new("fastest", "Fastest lap"), new("classFastest", "Fastest lap in your class"),
         new("fuel", "Laps of fuel"), new("inc", "Your incidents"),
         new("sof", "Strength of field", "The field's iRating, as iRacing works it out"), new("csof", "Your class's strength of field"), new("cars", "Cars (in your class / all)"),
-        new("air", "Air temperature"), new("track", "Track temperature"), new("wind", "Wind (speed and where it blows)"), new("humidity", "Humidity"), new("wetness", "Track wetness"),
+        new("air", "Air temperature"), new("track", "Track temperature"), new("wind", "Wind (speed and where it blows)"), new("windarrow", "Wind arrow", "Turns with your car: up = a tailwind, down = a headwind"), new("humidity", "Humidity"), new("wetness", "Track wetness"),
         new("clock", "Clock (this PC)"),
         new("bias", "Brake bias"), new("trackname", "Track"), new("fuellevel", "Fuel in the tank"), new("rain", "Rain"),
         new("classpos", "Your place in class (P3 / 14)"),
@@ -1539,8 +1539,10 @@ internal static class Strips
         var u = v.Units;
         var items = _items ??= new List<(string, string, Color?)>();
         var ids = _ids ??= new List<string>();
+        var pointers = _pointers ??= new List<(double, Color)?>();
         items.Clear();
         ids.Clear();
+        pointers.Clear();
         int me = f.PlayerCarIdx;
         bool mine = (uint)me < TelemetryFrame.MaxCars;
         string missing = RaceFormat.Missing;
@@ -1611,6 +1613,15 @@ internal static class Strips
                     double? to = f.WindDir is { } from ? from + Math.PI : null;
                     items.Add(("WIND", f.WindSpeed is { } ws ? PooledText.Concat(PooledText.Number("", RaceFormat.SpeedValue(ws, u), "0", CultureInfo.CurrentCulture, " "), RaceFormat.SpeedUnit(u), PooledText.Concat(" ", RaceFormat.Compass(to))) : missing, null));
                     break;
+                case "windarrow":
+                    string windSpeed = f.WindSpeed is { } wsp ? PooledText.Concat(PooledText.Number("", RaceFormat.SpeedValue(wsp, u), "0", CultureInfo.CurrentCulture, " "), RaceFormat.SpeedUnit(u)) : missing;
+                    if (f.WindDir is { } blowsFrom && f.YawNorth is { } heading && f.WindSpeed is > WindArrow.CalmBelow)
+                    {
+                        while (pointers.Count < items.Count) pointers.Add(null);
+                        pointers.Add((blowsFrom + Math.PI - heading, WindArrow.ColorOf(p, WindArrow.Relation(f.WindSpeed, blowsFrom + Math.PI, heading), "headtail")));
+                    }
+                    items.Add(("", windSpeed, f.WindSpeed is null ? p.P.Faint : null));
+                    break;
                 case "humidity": items.Add(("HUMIDITY", f.Humidity is { } h ? PooledText.Number("", h * 100, "0", CultureInfo.CurrentCulture, "%") : missing, null)); break;
                 case "wetness": items.Add(("SURFACE", f.TrackWetness is { } w and > 0 ? RaceFormat.Wetness(w) : missing, f.TrackWetness is > 1 ? p.P.WarnText : null)); break;
                 case "clock": items.Add(("", RaceFormat.TimeOfDay(DateTime.Now, v.Settings.Clock24h), null)); break;
@@ -1626,10 +1637,11 @@ internal static class Strips
             }
             if (items.Count > before) ids.Add(id);
         }
-        p.Strip(r, items, key, ids);
+        p.Strip(r, items, key, ids, pointers.Count > 0 ? pointers : null);
     }
 
     [ThreadStatic] private static List<(string, string, Color?)>? _items;
+    [ThreadStatic] private static List<(double, Color)?>? _pointers;
     [ThreadStatic] private static List<string>? _ids;
     [ThreadStatic] private static SessionInfo? _sofSession;
     [ThreadStatic] private static Dictionary<int, int?>? _sofs;

@@ -94,6 +94,8 @@ public sealed class SimRacingSettings
 
     public int PanelLayoutVersion { get; set; }
 
+    public static readonly string[] MovedPanels = { "setups", "iracing" };
+
     public static readonly string[] RemovedPanels = { "engineer", "fuel", "shakers" };
 
     public void MigratePanelLayout()
@@ -114,6 +116,7 @@ public sealed class SimRacingSettings
             if (at >= 0 && !PanelLayout.Any(s => Is(s, "companions")))
                 PanelLayout.Insert(Math.Min(at, PanelLayout.Count), new PanelSlot { Id = "companions" });
         }
+        PanelLayout.RemoveAll(s => MovedPanels.Contains(s.Id, StringComparer.OrdinalIgnoreCase));
         PanelLayoutVersion = 4;
     }
 
@@ -121,6 +124,8 @@ public sealed class SimRacingSettings
 
 public sealed class IracingControllerSettings
 {
+    public bool ShowPage { get; set; } = true;
+
     public string? KeybindProfile { get; set; }
 
     public string RendererFile { get; set; } = "rendererDX11Monitor.ini";
@@ -146,6 +151,8 @@ public sealed class IracingControllerSettings
 
 public sealed class SetupManagerSettings
 {
+    public bool ShowPage { get; set; } = true;
+
     public List<string> Favorites { get; set; } = new();
 
     public List<string> HiddenCars { get; set; } = new();

@@ -207,6 +207,8 @@ public sealed class UiSettings
 
     public bool OldAppNoticeOff { get; set; }
 
+    public bool DesignQuitAskOff { get; set; }
+
     public bool HomeOfferOff { get; set; }
 
     public AppTheme Theme { get; set; } = AppTheme.Glow;

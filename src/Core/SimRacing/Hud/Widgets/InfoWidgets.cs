@@ -213,8 +213,6 @@ internal static class WindArrow
         : r switch { WindRelation.Head => p.P.DangerText, WindRelation.Cross => p.P.WarnText, WindRelation.Tail => p.P.GoodText, _ => p.P.Muted };
 
     private const string NorthLetter = "N";
-    private static readonly PointF[] Pointer = new PointF[4];
-    private static readonly (float Along, float Across)[] PointerShape = { (0.55f, 0f), (-0.52f, 0.43f), (-0.29f, 0f), (-0.52f, -0.43f) };
     private static readonly (float X, float Y)[] ManyDots = Circle(36), FewDots = Circle(24);
 
     private static (float X, float Y)[] Circle(int count) => Enumerable.Range(0, count)
@@ -257,17 +255,7 @@ internal static class WindArrow
             p.G.DrawLine(tick, cx + tx * r, cy + ty * r, cx + tx * r * 0.8f, cy + ty * r * 0.8f);
         }
         if (showNorth) p.Text(NorthLetter, nf, p.P.Heading, new RectangleF(npx - nw / 2, npy - nw / 2, nw, nw), HAlign.Center, VAlign.Center, false);
-        if (towardRad is { } toward)
-        {
-            double bearing = toward - headingRad;
-            float ux = (float)Math.Sin(bearing), uy = (float)-Math.Cos(bearing);
-            for (int i = 0; i < Pointer.Length; i++)
-            {
-                var (along, across) = PointerShape[i];
-                Pointer[i] = new PointF(cx + (ux * along - uy * across) * r, cy + (uy * along + ux * across) * r);
-            }
-            p.G.FillPolygon(p.Brush(color), Pointer);
-        }
+        if (towardRad is { } toward) p.Pointer(cx, cy, r, toward - headingRad, color);
         var numberBox = new RectangleF(box.X, top + size, box.Width, lh);
         p.Text(text, font, color, numberBox, HAlign.Center, VAlign.Center, false);
         if (showUnit) p.Text(p.LabelText(unit), p.Tiny, p.LabelColor, new RectangleF(box.X, numberBox.Bottom - 2, box.Width, uh), HAlign.Center, VAlign.Center, false);

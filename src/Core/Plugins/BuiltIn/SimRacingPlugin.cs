@@ -11,8 +11,13 @@ internal sealed class SimRacingPlugin : Plugin
     public override string Id => PluginIds.SimRacing;
     public override AppKind App => AppKind.Velocita;
     public override string Name => "Sim Racing Tools";
-    public override bool ShowsPage(AppServices app, string key) =>
-        key == PluginIds.RaceOverlayPage ? app.Config.SimRacing.Hud.ShowPage : app.Config.SimRacing.ShowPage;
+    public override bool ShowsPage(AppServices app, string key) => key switch
+    {
+        PluginIds.RaceOverlayPage => app.Config.SimRacing.Hud.ShowPage,
+        PluginIds.SetupsPage => app.Config.SimRacing.Setups.ShowPage,
+        PluginIds.ControllerPage => app.Config.SimRacing.IracingController.ShowPage,
+        _ => app.Config.SimRacing.ShowPage,
+    };
     public override string Description => "iRacing overlay, setups, fuel, FOV and iRacing settings.";
     public override string Icon => "I.FormulaWheel";
     public override (string Soft, string Deep) Colors => ("CoralSoft", "CoralDeep");
@@ -28,6 +33,8 @@ internal sealed class SimRacingPlugin : Plugin
     {
         new PluginPage(PluginIds.SimRacingPage, "Sim Racing Tools", "I.FormulaWheel", (app, window) => new SimRacingPage(app, window), Sections: SimRacingPage.SectionsFor),
         new PluginPage(PluginIds.RaceOverlayPage, "iRacing Overlay", "I.RaceOverlay", (app, window) => new RaceHudPage(app, window)),
+        new PluginPage(PluginIds.SetupsPage, "Setup Manager", "I.Folder", (app, window) => new SetupManagerPage(app, window)),
+        new PluginPage(PluginIds.ControllerPage, "iRacing Controller", "I.Keyboard", (app, window) => new IracingControllerPage(app, window)),
     };
 
     private const string OverlayPage = PluginIds.RaceOverlayPage;
