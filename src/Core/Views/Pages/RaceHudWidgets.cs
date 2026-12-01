@@ -181,6 +181,30 @@ internal sealed partial class RaceHudWidgets
         _list.Dispatcher.BeginInvoke(() => { if (PageOf(_pickedCard) is { } page) page.ScrollToEnd(); }, System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
+    private string? _addedForShot;
+
+    internal void ShowWhenNeeded(string? kind)
+    {
+        if (kind is null)
+        {
+            if (_addedForShot is { } id) Layout?.Widgets.RemoveAll(x => x.Id == id);
+            _addedForShot = null;
+            _selected = null;
+            Fill();
+            return;
+        }
+        if (Layout is { } layout && layout.Widgets.All(x => x.Kind != kind) && HudCatalog.Find(kind) is { } def)
+        {
+            _addedForShot = HudWidgetConfig.NewId(kind);
+            layout.Widgets.Add(new HudWidgetConfig { Id = _addedForShot, Kind = kind, W = def.W, H = def.H });
+        }
+        if (Layout?.Widgets.FirstOrDefault(x => x.Kind == kind) is not { } w) return;
+        w.OnlyWhenNeeded = true;
+        _selected = w.Id;
+        _tab = WhenTab;
+        Fill();
+    }
+
     internal void ScrollPageBy(double dy)
     {
         if (PageOf(_pickedCard) is { } page) page.ScrollToVerticalOffset(page.VerticalOffset + dy);
@@ -314,9 +338,44 @@ internal sealed partial class RaceHudWidgets
     private List<FrameworkElement> WhenRows(HudWidgetConfig w, HudWidgetDef def)
     {
         var when = new List<FrameworkElement>();
+        FrameworkElement? peekRow = null, plainRow = null;
         if (def.HideWhenEmpty is { } hideByDefault && !def.HideAlways)
+        {
+            FrameworkElement? stayRow = null;
+            if (def.NeededStay is { } stayKey && def.Option(stayKey) is { } stay)
+            {
+                int seconds = new HudOptions(def, w).Int(stayKey);
+                stayRow = SettingRows.Row(stay.Label, null, true, Ui.SliderWithValue(stay.Min, stay.Max, seconds, v => $"{v:0} {Units.S}", v =>
+                {
+                    w.Options[stayKey] = ((int)v).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    Changed();
+                }, ComboWidth - 42, 5));
+                stayRow.Visibility = w.OnlyWhenNeeded ?? hideByDefault ? Visibility.Visible : Visibility.Collapsed;
+            }
             when.Add(SettingRows.Row("Only when needed", def.Needed, true,
-                Ui.Switch(w.OnlyWhenNeeded ?? hideByDefault, v => { w.OnlyWhenNeeded = v; Changed(); })));
+                Ui.Switch(w.OnlyWhenNeeded ?? hideByDefault, v =>
+                {
+                    w.OnlyWhenNeeded = v;
+                    if (stayRow is not null) stayRow.Visibility = v ? Visibility.Visible : Visibility.Collapsed;
+                    if (peekRow is not null) peekRow.Visibility = v ? Visibility.Visible : Visibility.Collapsed;
+                    if (plainRow is not null) plainRow.Visibility = v ? Visibility.Collapsed : Visibility.Visible;
+                    Changed();
+                })));
+            if (stayRow is not null && Layout is { } peekOwner)
+            {
+                bool on = w.OnlyWhenNeeded ?? hideByDefault;
+                var peekBox = KeybindBox(peekOwner, w);
+                var plainBox = KeybindBox(peekOwner, w);
+                peekBox.HotkeyChanged += _ => plainBox.SetHotkey(w.Hotkey);
+                plainBox.HotkeyChanged += _ => peekBox.SetHotkey(w.Hotkey);
+                peekRow = SettingRows.Row("Show / hide keybind", $"Toggles this widget. While Only when needed has it hidden, shows it for the stay time (at least {HudHost.MinPeekSeconds} {Units.S}).", true, peekBox);
+                plainRow = SettingRows.Row("Show / hide keybind", "Toggles this widget on and off.", true, plainBox);
+                peekRow.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+                plainRow.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+                when.Add(stayRow);
+                when.Add(peekRow);
+            }
+        }
         when.Add(SettingRows.Row("Only in the car", "Hidden in the garage and while you're out of the car. Only matters when Show the widgets in Overlay settings isn't In the car.", true, Ui.Switch(w.OnlyOnTrack, v => { w.OnlyOnTrack = v; Changed(); })));
         when.Add(SettingRows.Row("Hide in replays", null, true, Ui.Switch(w.HideInReplay, v => { w.HideInReplay = v; Changed(); })));
         var sessions = SettingRows.Toggles(SessionKinds.Select(k => (k, SessionLabel(k), (string?)null)).ToList(),
@@ -328,14 +387,16 @@ internal sealed partial class RaceHudWidgets
                 Changed();
             });
         when.Add(SettingRows.Row("Show only in", "Inside any layout. Hidden in the sessions left unticked. None ticked = shown in every session.", true, sessions));
-        if (Layout is { } owner) when.Add(SettingRows.Row("Keybind", null, true, KeybindBox(owner, w)));
+        if (plainRow is not null) when.Add(plainRow);
+        else if (Layout is { } owner) when.Add(SettingRows.Row("Show / hide keybind", "Toggles this widget on and off.", true, KeybindBox(owner, w)));
         return when;
     }
 
     private List<FrameworkElement> LookRows(HudWidgetConfig w, HudWidgetDef def)
     {
         var look = new List<FrameworkElement>();
-        look.Add(SettingRows.Row("Opacity", null, true, Ui.SliderWithValue(20, 100, w.Opacity, "{0:0}%", v => { w.Opacity = (int)v; Changed(); if (_preview is not null) DrawPreview(w); }, ComboWidth - 42, 5)));
+        if (w.Opacity < 100)
+            look.Add(SettingRows.Row("Opacity", null, true, Ui.SliderWithValue(20, 100, w.Opacity, "{0:0}%", v => { w.Opacity = (int)v; Changed(); if (_preview is not null) DrawPreview(w); }, ComboWidth - 42, 5)));
         var background = Ui.SliderWithValue(0, 100, w.Background ?? S.Appearance.Background, "{0:0}%", v => { w.Background = (int)v; Changed(); if (_preview is not null) DrawPreview(w); }, ComboWidth - 42, 5);
         var backgroundRow = SettingRows.Row("Background opacity", null, true, background);
         backgroundRow.Visibility = w.Background is not null ? Visibility.Visible : Visibility.Collapsed;

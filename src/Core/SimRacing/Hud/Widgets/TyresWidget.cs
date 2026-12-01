@@ -30,7 +30,10 @@ internal sealed class TyresWidget : HudWidget
         HudOption.Bool("wear", "Wear", true),
         HudOption.Int("low", "Cold below", 70, 20, 120, "°C"),
         HudOption.Int("high", "Hot above", 105, 60, 160, "°C"),
+        HudOption.Int(StayKey, "Stays after the pits", 30, 0, 300),
     };
+
+    public const string StayKey = "stay";
 
     public static SizeF Natural(HudOptions o)
     {
@@ -118,6 +121,21 @@ internal sealed class TyresWidget : HudWidget
         _signature = now;
         if (f.InPitStall) return "In the pit box";
         return _readLap is { } lap ? PooledText.Number("Pit stop, lap ", lap) : "Last pit reading";
+    }
+
+    private double _leftPits = double.NegativeInfinity;
+
+    internal static bool AtPits(TelemetryFrame f) =>
+        f.Status == SimStatus.Connected && !f.IsReplayPlaying && (f.IsInGarage || f.InPitStall || f.OnPitRoad);
+
+    public override bool HasContent(HudView v)
+    {
+        if (AtPits(v.Frame))
+        {
+            _leftPits = v.Now;
+            return true;
+        }
+        return v.Now - _leftPits < v.Options.Int(StayKey);
     }
 
     public override void Draw(HudPainter p, HudView v)

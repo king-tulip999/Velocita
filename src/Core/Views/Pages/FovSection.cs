@@ -933,7 +933,7 @@ internal sealed class FovSection : StackPanel
         var name = new TextBlock { Foreground = Ui.Res<Brush>("TextMuted"), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 6, 0), Background = Brushes.Transparent, ToolTip = help };
         name.Inlines.Add(new System.Windows.Documents.Run(label));
         if (help is not null)
-            name.Inlines.Add(new System.Windows.Documents.InlineUIContainer(new Icon { Data = Ui.Res<Geometry>("I.Info"), Width = 13, Height = 13, Margin = new Thickness(5, 0, 0, 0), Foreground = Ui.Res<Brush>("Text") }) { BaselineAlignment = BaselineAlignment.Center });
+            name.Inlines.Add(new System.Windows.Documents.InlineUIContainer(new Icon { Data = Ui.Res<Geometry>("I.Help"), Width = 13, Height = 13, Margin = new Thickness(5, 0, 0, 0), Foreground = Ui.Res<Brush>("Text") }) { BaselineAlignment = BaselineAlignment.Center });
         grid.Children.Add(name);
         if (control is FrameworkElement fe) { fe.HorizontalAlignment = HorizontalAlignment.Left; fe.VerticalAlignment = VerticalAlignment.Center; }
         Grid.SetColumn(control, 1);

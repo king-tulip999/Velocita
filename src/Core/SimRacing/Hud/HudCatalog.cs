@@ -35,6 +35,7 @@ internal static class HudCatalog
               Limits = "iRacing doesn't publish where other cars are across the track, only which side is taken, so with a car on each side Velocita can't tell which is which. Car lengths are learned from your first few overlaps; until then ahead and behind show as lines." },
         new("tyres", "Tires", "Pressures, temperatures (inner / middle / outer) and wear for each corner.", 280, 168, () => new TyresWidget())
             { MinW = 180, MinH = 60, DefaultHz = 2, Options = TyresWidget.Options, Editor = Editors.TyresEditor.Def, Natural = TyresWidget.Natural,
+              HideWhenEmpty = false, NeededStay = TyresWidget.StayKey, Needed = "Shows in the garage and on pit road, where iRacing updates the tires, and for a while after you leave the pits.",
               Limits = "iRacing updates tire data in the pit box, not while driving." },
         new("weather", "Weather and track", "The sky, a compass with the wind turning with your car, air and track temperature, humidity, rain, rubber and the track's wetness.", WeatherWidget.PanelW, WeatherWidget.PanelH, () => new WeatherWidget())
             { FixedSize = true, MinW = 140, MinH = 80, DefaultHz = 5, Options = WeatherWidget.Options, Editor = Editors.WeatherEditor.Def,

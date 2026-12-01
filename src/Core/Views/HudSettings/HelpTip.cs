@@ -11,7 +11,7 @@ internal static class HelpTip
 {
     public static FrameworkElement For(string text, string? name = null)
     {
-        var icon = new Icon { Data = Ui.Res<Geometry>("I.Info"), Width = 13, Height = 13 };
+        var icon = new Icon { Data = Ui.Res<Geometry>("I.Help"), Width = 13, Height = 13 };
         icon.SetResourceReference(Control.ForegroundProperty, "Text");
         var box = new Border
         {

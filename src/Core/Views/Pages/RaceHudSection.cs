@@ -425,7 +425,9 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         layoutLabel.Margin = new Thickness(0, 0, 10, 0);
         row.Children.Add(layoutLabel);
         row.Children.Add(pick);
-        foreach (var b in new[] { rename, dup, delete }) { b.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0); row.Children.Add(b); }
+        var keys = _layoutKeys = Ui.IconButton("I.Keyboard", "Keybinds to switch layouts", () => { });
+        keys.Click += (_, _) => LayoutKeysBox(keys);
+        foreach (var b in new[] { rename, dup, delete, keys }) { b.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0); row.Children.Add(b); }
         add.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
         row.Children.Add(add);
 
@@ -560,6 +562,51 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         tile.Margin = new Thickness(0, 3, 6, 3);
         tile.VerticalAlignment = VerticalAlignment.Center;
         return tile;
+    }
+
+    private Button? _layoutKeys;
+    private Popup? _layoutKeysBox;
+
+    private void LayoutKeysBox(Button anchor)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        void Add(string label, string id, Func<string?> get, Action<string?> set)
+        {
+            int row = grid.RowDefinitions.Count;
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var text = Ui.Text(label, "Muted");
+            text.VerticalAlignment = VerticalAlignment.Center;
+            text.Margin = new Thickness(0, row == 0 ? 0 : 6, 12, 0);
+            var box = KeyBox(_app, id, get, set, label + " keybind");
+            box.Margin = new Thickness(0, row == 0 ? 0 : 6, 0, 0);
+            Grid.SetRow(text, row);
+            Grid.SetRow(box, row);
+            Grid.SetColumn(box, 1);
+            grid.Children.Add(text);
+            grid.Children.Add(box);
+        }
+        Add("Next layout", "hud.layout", () => S.NextLayoutHotkey, k => S.NextLayoutHotkey = k);
+        Add("Previous layout", "hud.layout.previous", () => S.PreviousLayoutHotkey, k => S.PreviousLayoutHotkey = k);
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock { Text = "Layout keybinds", Style = Ui.Res<Style>("H3"), Margin = new Thickness(0, 0, 0, 8) });
+        stack.Children.Add(grid);
+        var box = new Popup
+        {
+            PlacementTarget = anchor, Placement = PlacementMode.Bottom, StaysOpen = false, AllowsTransparency = true, PopupAnimation = PopupAnimation.Fade,
+            Child = new Tile { Style = Ui.Res<Style>("LiftedCard"), Padding = new Thickness(15, 11, 15, 13), Margin = new Thickness(0, 5, 0, 0), Child = stack },
+        };
+        RenderOptions.SetClearTypeHint(box.Child, ClearTypeHint.Enabled);
+        Ui.DropBelow(box);
+        Ui.FollowTarget(box);
+        box.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape && System.Windows.Input.Keyboard.FocusedElement is not Core.Controls.HotkeyBox) { box.IsOpen = false; e.Handled = true; }
+        };
+        WindowScale.Follow(box);
+        _layoutKeysBox = box;
+        box.IsOpen = true;
     }
 
     internal static void NewLayoutBox(Button anchor, RaceHudSettings settings, HudLayout? current, Action<HudLayout> add)
@@ -980,9 +1027,14 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
             overlayRows.RemoveAt(2);
             overlayRows.RemoveAt(1);
         }
+        else overlayRows.Insert(1, Ui.SettingRow("Show / hide keybind", "Turns the whole overlay on and off, like the Show the overlay switch at the top.",
+            KeyBox(app, "hud.toggle", () => S.ToggleHotkey, k => S.ToggleHotkey = k, "Show / hide the overlay keybind")));
+        var nightRows = new List<UIElement> { nightRow };
+        if (!AppIdentity.SimHub)
+            nightRows.Add(Ui.SettingRow("Night mode keybind", "Switches night mode on and off.", KeyBox(app, "hud.night", () => S.NightHotkey, k => S.NightHotkey = k, "Night mode keybind")));
         root.Children.Add(Group("Overlay", null, overlayRows.ToArray()));
         root.Children.Add(Group("Units and clock", null, unitRows));
-        root.Children.Add(Group("Appearance", null, LookRows(a, changed, rebuild, (t, d, c, f) => Ui.SettingRow(t, d, c, f is null ? null : D(f.Value.Same, f.Value.Reset, f.Value.Shown))).Prepend(nightRow).Concat(new UIElement[] {
+        root.Children.Add(Group("Appearance", null, nightRows.Concat(LookRows(a, changed, rebuild, (t, d, c, f) => Ui.SettingRow(t, d, c, f is null ? null : D(f.Value.Same, f.Value.Reset, f.Value.Shown)))).Concat(new UIElement[] {
             Ui.SettingRow("Font", null, Ui.Combo(FontChoices(null), a.Font, c => { a.Font = c.Id ?? HudFonts.Saira; changed(); }),
                 D(() => a.Font == stdLook.Font, () => a.Font = stdLook.Font, HudFonts.Label(stdLook.Font))),
             Ui.SettingRow("Background opacity", null, Ui.SliderWithValue(0, 100, a.Background, "{0:0}%", v => { a.Background = (int)v; changed(); }),
@@ -1001,9 +1053,11 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         root.Children.Add(Group("Widget positioning", null,
             Ui.SettingRow("Snap while positioning", "Edges and centers line up with other widgets and the screen, and gaps match the gaps already between widgets; else a grid. Hold Alt to place freely.", Ui.Switch(S.Snap, on => { if (Host() is { } host) host.SetSnap(on); else S.Snap = on; changed(); })),
             Ui.SettingRow("Show the grid while positioning", "Snapping works with the grid hidden.", Ui.Switch(S.GridShown, on => { if (Host() is { } host) host.SetGridShown(on); else S.GridShown = on; changed(); })),
-            Ui.SettingRow("Grid spacing", app.Demo ? "The grid is shown over your screens while you adjust it (not with demo data)." : "Shown over your screens while you adjust it.", grid)));
-        root.Children.Add(KeybindCard(new KeybindTree(app, e => e.Id.StartsWith("hud.", StringComparison.Ordinal) && !e.Id.StartsWith("hud.vr.", StringComparison.Ordinal), skip: 2, label: ShortKeybindLabel, flat: true,
-            heading: c => S.Layouts.FirstOrDefault(l => SimRacingPlugin.WidgetGroup(l) == c) is { } layout ? $"Widgets in “{layout.Name}”" : null)));
+            Ui.SettingRow("Grid spacing", app.Demo ? "The grid is shown over your screens while you adjust it (not with demo data)." : "Shown over your screens while you adjust it.", grid),
+            Ui.SettingRow("Arrange on screen keybind", "Starts and ends arranging, like the Arrange on screen button at the top.",
+                KeyBox(app, "hud.edit", () => S.EditHotkey, k => S.EditHotkey = k, "Arrange on screen keybind")),
+            Ui.SettingRow("Edit layout keybind", "Opens the overlay editor over the game, like the Edit layout button at the top.",
+                KeyBox(app, "hud.quickedit", () => S.QuickEditHotkey, k => S.QuickEditHotkey = k, "Edit layout keybind"))));
 
         return root;
     }
@@ -1098,6 +1152,26 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         return $"#{chosen.R:X2}{chosen.G:X2}{chosen.B:X2}";
     }
 
+    internal static Core.Controls.HotkeyBox KeyBox(AppServices app, string id, Func<string?> get, Action<string?> set, string name)
+    {
+        var box = new Core.Controls.HotkeyBox { Width = 160, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Works in any program. A key or a wheel button" };
+        System.Windows.Automation.AutomationProperties.SetName(box, name);
+        box.SetHotkey(get());
+        box.HotkeyChanged += hk =>
+        {
+            if (app.Hotkeys.Clash(hk, id) is { } clash)
+            {
+                app.Notify("Keybind not changed", clash, NoticeKind.Warning, important: true);
+                box.SetHotkey(get());
+                return;
+            }
+            set(string.IsNullOrWhiteSpace(hk) ? null : hk);
+            app.Save();
+            app.Hotkeys.RegisterAll();
+        };
+        return box;
+    }
+
     internal static string ShortKeybindLabel(string label)
     {
         string text = label.Replace("the iRacing Overlay", "", StringComparison.Ordinal).Replace("iRacing Overlay", "", StringComparison.Ordinal);
@@ -1178,6 +1252,16 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         about.VerticalAlignment = VerticalAlignment.Center;
         about.Margin = new Thickness(0, 0, 10, 0);
         buttons.Children.Add(about);
+        if (!AppIdentity.SimHub)
+        {
+            var dismissLabel = Ui.Text("Dismiss keybind", "Muted");
+            dismissLabel.VerticalAlignment = VerticalAlignment.Center;
+            dismissLabel.Margin = new Thickness(0, 0, 8, 0);
+            var dismiss = KeyBox(_app, "hud.dismiss", () => S.DismissHotkey, k => S.DismissHotkey = k, "Dismiss alerts keybind");
+            dismiss.Margin = new Thickness(0, 0, Ui.GroupGap, 0);
+            buttons.Children.Insert(0, dismiss);
+            buttons.Children.Insert(0, dismissLabel);
+        }
         foldAll.Margin = new Thickness(0);
         buttons.Children.Add(foldAll);
         root.Children.Add(buttons);
@@ -1515,6 +1599,10 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         yield return ("hud-relative-all-classes", () => { _widgets?.SetOption("relative", "classes", null); return Task.CompletedTask; });
         yield return ("hud-timing", () => { _widgets?.ShowAll("timing"); return Task.CompletedTask; });
         yield return ("hud-fuel-sections", () => { _widgets?.ShowAll("fuel"); return Task.CompletedTask; });
+        yield return ("hud-layout-keys", async () => { if (_layoutKeys is { } b) LayoutKeysBox(b); await Task.Delay(300); });
+        yield return ("hud-layout-keys-done", () => { if (_layoutKeysBox is { } p) p.IsOpen = false; return Task.CompletedTask; });
+        yield return ("hud-tyres-when-needed",() => { _widgets?.ShowWhenNeeded("tyres"); return Task.CompletedTask; });
+        yield return ("hud-tyres-when-needed-done", () => { _widgets?.ShowWhenNeeded(null); return Task.CompletedTask; });
         yield return ("hud-widget-look", () => { _widgets?.ShowLook("relative", HudFonts.Narrow); return Task.CompletedTask; });
         yield return ("hud-widget-look-done", () => { _widgets?.ShowLook("relative", null); return Task.CompletedTask; });
         if (!AppIdentity.SimHub)

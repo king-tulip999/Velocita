@@ -67,6 +67,7 @@ internal sealed class HudHost : IDisposable
         public double PerSecond;
         public bool Empty;
         public long LastContent;
+        public long PeekUntil;
         public float BandPx;
         public bool BandTop;
         public bool DragBandTop;
@@ -332,14 +333,35 @@ internal sealed class HudHost : IDisposable
         Refresh();
     }
 
+    public const int MinPeekSeconds = 5;
+
     public void ToggleWidget(HudWidgetConfig widget)
     {
+        if (Peek(widget)) return;
         bool hidden = !_hiddenWidgets.Remove(widget);
         if (hidden) _hiddenWidgets.Add(widget);
         if (widget.Vr != HudVrPlacement.Off && HudCatalog.Find(widget.Kind) is { } def) VrToast(def.Name + (hidden ? " hidden" : " shown"), null);
         foreach (var s in _slots.Values)
             if (ReferenceEquals(s.Config, widget)) s.Dirty = true;
         Refresh();
+    }
+
+    private bool Peek(HudWidgetConfig widget)
+    {
+        if (HiddenByKeybind(widget)) return false;
+        foreach (var s in _slots.Values)
+        {
+            if (!ReferenceEquals(s.Config, widget) || s.Def.NeededStay is not { } key || !s.Def.Hides(s.Config)) continue;
+            long now = Stopwatch.GetTimestamp();
+            if (s.PeekUntil > now) s.PeekUntil = 0;
+            else if (s.Empty) s.PeekUntil = now + (long)(Math.Max(MinPeekSeconds, s.Options.Int(key)) * (double)Stopwatch.Frequency);
+            else return false;
+            s.Dirty = true;
+            if (widget.Vr != HudVrPlacement.Off) VrToast(s.Def.Name + (s.PeekUntil > 0 ? " shown" : " hidden"), null);
+            Refresh();
+            return true;
+        }
+        return false;
     }
 
     public bool HiddenByKeybind(HudWidgetConfig widget) => !string.IsNullOrWhiteSpace(widget.Hotkey) && _hiddenWidgets.Contains(widget);
@@ -593,6 +615,7 @@ internal sealed class HudHost : IDisposable
                     bool has;
                     try { has = s.Widget.HasContent(new HudView { Frame = frame, Race = Race, Settings = Settings, Config = s.Config, Options = s.Options, Def = s.Def }); }
                     catch (Exception ex) { LogOnce(s.Def.Kind, ex); has = false; }
+                    has |= s.PeekUntil > now;
                     if (has) s.LastContent = now;
                     s.Empty = !ShowHold.Shows(has, s.Empty, Stopwatch.GetElapsedTime(s.LastContent, now).TotalSeconds);
                     if (s.Empty) { s.Dirty = false; s.LastSeq = frame.Sequence; s.LastDraw = Stopwatch.GetTimestamp(); }
