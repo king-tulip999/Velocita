@@ -131,6 +131,8 @@ public partial class MainWindow : Window, IModalHost
             if (!SetupOpen) LaunchLights.Play(Brand);
         };
         Activated += (_, _) => Motion.SetWindowActive(true);
+        Activated += (_, _) => IracingSetupDialog.Resume(this, _app);
+        _app.Watcher.Stopped += process => IracingSetupDialog.SimClosed(this, _app, process);
         Deactivated += (_, _) => Motion.SetWindowActive(false);
 
         Loaded += (_, _) =>
@@ -149,7 +151,8 @@ public partial class MainWindow : Window, IModalHost
     private async Task StartChecks()
     {
         if (await AppHomeDialog.Offer(this, _app)) return;
-        OldAppDialog.CheckLater(this, _app);
+        await OldAppDialog.CheckLater(this, _app);
+        IracingSetupDialog.CheckLater(this, _app);
     }
 
     private static (string Page, string? Anchor)? Moved(string? key) => key switch
@@ -1411,6 +1414,8 @@ public partial class MainWindow : Window, IModalHost
     }
 
     internal bool SetupOpen => SetupLayer.Visibility == Visibility.Visible;
+
+    internal bool ModalOpen => _modal is not null;
 
     internal void ShowSetup(bool firstRun)
     {

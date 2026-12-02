@@ -393,7 +393,7 @@ internal sealed partial class RaceHudWidgets
     {
         var grip = new Icon { Data = Ui.Res<Geometry>("I.Move"), Width = 11, Height = 11, Margin = new Thickness(8, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = on ? Visibility.Visible : Visibility.Hidden };
         grip.SetResourceReference(Control.ForegroundProperty, "TextFaint");
-        var name = TextFit.TipWhenTrimmed(new TextBlock { Text = choice.Label, Style = Ui.Res<Style>("Body"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+        var name = new TextBlock { Text = choice.Label, Style = Ui.Res<Style>("Body"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         if (!on) name.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
         var tick = ToggleCards.Row(Ui.Switch(on, toggle), name, null);
         tick.VerticalAlignment = VerticalAlignment.Center;
@@ -410,7 +410,7 @@ internal sealed partial class RaceHudWidgets
         dock.Children.Add(tick);
         var tile = Hairline.Frame(new Border
         {
-            Height = TileHeight, Margin = new Thickness(0, 0, 0, TileGap), CornerRadius = ThemeManager.Round(8), Child = dock, Tag = choice.Id,
+            MinHeight = TileHeight, Padding = new Thickness(0, 3, 0, 3), Margin = new Thickness(0, 0, 0, TileGap), CornerRadius = ThemeManager.Round(8), Child = dock, Tag = choice.Id,
             Cursor = on ? Cursors.SizeAll : null, ToolTip = choice.Help ?? (on ? "Drag to reorder" : null),
         });
         TileLook(tile, false);

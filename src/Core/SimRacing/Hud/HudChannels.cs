@@ -66,7 +66,7 @@ internal static class HudChannels
         new("trackLength", "Track length (km)", ChannelKind.Session, ChannelUnit.None, v => v.Frame.Session.TrackLengthKm, 2),
         new("pitLimit", "Pit speed limit", ChannelKind.Session, ChannelUnit.Speed, v => v.Frame.Session.PitSpeedLimitKph / 3.6, 0),
         new("tank", "Usable tank", ChannelKind.Session, ChannelUnit.Fuel, v => v.Race.Tank),
-        new("incLimit", "Incident limit", ChannelKind.Session, ChannelUnit.Count, v => v.Frame.Session.IncidentLimit, 0),
+        new("incLimit", "Incident limit", ChannelKind.Session, ChannelUnit.Count, v => v.Frame.Session.NextIncidentLimit(v.Frame.Incidents ?? 0), 0),
         new("fuelPerLap", "Fuel per lap (average)", ChannelKind.Calculated, ChannelUnit.Fuel, v => v.Race.FuelPerLap, 2),
         new("fuelLaps", "Laps of fuel", ChannelKind.Calculated, ChannelUnit.None, v => v.Race.Fuel?.LapsOfFuel),
         new("fuelToFinish", "Fuel to the flag (estimate)", ChannelKind.Calculated, ChannelUnit.Fuel, v => v.Race.Fuel?.ToFinish),

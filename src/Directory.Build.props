@@ -4,7 +4,7 @@
        Velocita for SimHub uses Velocita's. The running app reads the version of its own exe. -->
   <PropertyGroup>
     <TecnicaVersion>5.0.03</TecnicaVersion>
-    <VelocitaVersion>5.0.05</VelocitaVersion>
+    <VelocitaVersion>5.0.06</VelocitaVersion>
     <GraphicaVersion>5.0.00</GraphicaVersion>
   </PropertyGroup>
 

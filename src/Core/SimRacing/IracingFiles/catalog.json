@@ -6368,10 +6368,10 @@
    "section": "Graphics",
    "key": "serverTransmitMaxCars",
    "label": "Max cars",
-   "help": "Most cars the server sends you. Higher costs CPU and FPS; timing apps want 63.",
+   "help": "Most cars the server sends you. Overlays and timing apps have no data for the rest, so they want 71; higher costs CPU and FPS.",
    "type": "num",
    "min": 10,
-   "max": 64,
+   "max": 71,
    "caution": "High values can cut FPS noticeably on weaker CPUs.",
    "source": "research",
    "tier": "core"

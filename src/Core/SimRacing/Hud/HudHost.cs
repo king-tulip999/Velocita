@@ -698,9 +698,10 @@ internal sealed class HudHost : IDisposable
     private void Draw(Slot s, TelemetryFrame frame)
     {
         long start = Stopwatch.GetTimestamp();
+        bool refit = false;
         var monitor = HudGeometry.MonitorFor(s.Config.Monitor, Monitors);
         var natural = SizeOf(s.Config, Race);
-        var fit = VrPlacement.Screen(s.Config, natural, MinHeight(s.Def));
+        var fit = VrPlacement.Screen(s.Config, natural, MinHeight(s.Config, Race));
         bool onMonitor = !AppIdentity.SimHub && !(s.Config.VrOnly && !_editing && _vr.On && s.Config.Vr != HudVrPlacement.Off);
         if (!onMonitor && s.Window?.Visible == true) { s.Window.Hide(); s.Window.ReleaseSurface(); }
         if (onMonitor)
@@ -750,6 +751,7 @@ internal sealed class HudHost : IDisposable
                 s.Widget.Paint(painter, view);
                 painter.EndInset();
                 painter.FinishPanels();
+                refit = painter.DroppedParts && Refit(s.Config, s.Def);
                 if (_editing) EditFrame(painter, s, _picked == s.Config.Id, band, s.BandTop);
                 painter.End(window.SurfaceDc, size);
                 if (!window.Visible) { window.Show(); Stack(window); }
@@ -772,7 +774,7 @@ internal sealed class HudHost : IDisposable
             }
         }
         else _vr.Hide(s.Config.Id);
-        s.Dirty = false;
+        s.Dirty = refit;
         s.LastSeq = frame.Sequence;
         s.LastDraw = start;
         double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -803,9 +805,19 @@ internal sealed class HudHost : IDisposable
 
     private static float MinHeight(HudWidgetDef? def) => (float)Math.Max(def?.MinH ?? 0, HudWidgetConfig.MinSize);
 
+    private float MinHeight(HudWidgetConfig config, RaceState race)
+    {
+        float least = _fits.TryGetValue(race, out var fits) && fits.TryGetValue(config, out var had) ? had.Least : 0;
+        return Math.Max(MinHeight(HudCatalog.Find(config.Kind)), Math.Min(least, VrPlacement.MaxCanvasHeight));
+    }
+
     private static SizeF VrCanvas(HudWidgetConfig config, HudWidgetDef? def, SizeF fit) => VrPlacement.Canvas(config, fit, MinHeight(def));
 
-    public SizeF ScreenSizeOf(HudWidgetConfig config, RaceState race) => VrPlacement.Screen(config, SizeOf(config, race), MinHeight(HudCatalog.Find(config.Kind)));
+    public SizeF ScreenSizeOf(HudWidgetConfig config, RaceState race)
+    {
+        var natural = SizeOf(config, race);
+        return VrPlacement.Screen(config, natural, MinHeight(config, race));
+    }
 
     public double VrAspect(HudWidgetConfig w, bool asShown)
     {
@@ -1774,7 +1786,7 @@ internal sealed class HudHost : IDisposable
     public void RenderPreview(HudWidgetConfig config, RaceState race, HudPainter painter, float scale, ref Bitmap? bitmap)
     {
         var natural = SizeOf(config, race);
-        var layout = VrPlacement.Screen(config, natural, MinHeight(HudCatalog.Find(config.Kind)));
+        var layout = VrPlacement.Screen(config, natural, MinHeight(config, race));
         int w = Math.Max(1, (int)Math.Round(layout.Width * scale)), h = Math.Max(1, (int)Math.Round(layout.Height * scale));
         painter.FillHeight = config.ScreenHeight > 0;
         if (bitmap is null || bitmap.Width != w || bitmap.Height != h)
@@ -1829,10 +1841,12 @@ internal sealed class HudHost : IDisposable
 
     private readonly record struct FitShape(bool Connected, SessionKind Kind, int Classes, int Cars, int Standings, int Player, int Sectors);
 
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<RaceState, Dictionary<HudWidgetConfig, (int Hash, FitShape Shape, SizeF Size)>> _fits = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<RaceState, Dictionary<HudWidgetConfig, (int Hash, FitShape Shape, SizeF Size, bool Settled, float Least)>> _fits = new();
     private readonly HudPainter _fitPainter = new() { Overflow = new() };
 
     private const float FitTall = 2400;
+
+    private float _fitLeast;
 
     public SizeF SizeOf(HudWidgetConfig config, RaceState race)
     {
@@ -1846,11 +1860,24 @@ internal sealed class HudHost : IDisposable
         if (known && had.Hash == hash && (had.Shape == shape || !shape.Connected)) return had.Size;
         if (!shape.Connected && def.Natural is null) return known ? had.Size : stored;
         SizeF size;
+        _fitLeast = known ? had.Least : 0;
         try { size = Fit(config, def, race, stored); }
         catch (Exception ex) { LogOnce("fit:" + def.Kind, ex); size = stored; }
         if (fits.Count > 256) fits.Clear();
-        fits[config] = (hash, shape, size);
+        fits[config] = (hash, shape, size, false, _fitLeast);
         return size;
+    }
+
+    private bool Refit(HudWidgetConfig config, HudWidgetDef def)
+    {
+        if (def.FixedSize || def.Natural is not null || !_fits.TryGetValue(Race, out var fits) || !fits.TryGetValue(config, out var had) || had.Settled) return false;
+        SizeF size;
+        _fitLeast = had.Least;
+        try { size = Fit(config, def, Race, new SizeF((float)Math.Max(1, config.W), (float)Math.Max(1, config.H))); }
+        catch (Exception ex) { LogOnce("fit:" + def.Kind, ex); size = had.Size; }
+        bool same = size == had.Size && _fitLeast == had.Least;
+        fits[config] = (had.Hash, had.Shape, size, same, _fitLeast);
+        return !same;
     }
 
     private int FitHash(HudWidgetConfig c)
@@ -1878,6 +1905,7 @@ internal sealed class HudHost : IDisposable
         }
         float minW = (float)Math.Max(def.MinW, HudWidgetConfig.MinSize), minH = (float)Math.Max(def.MinH, HudWidgetConfig.MinSize);
         var first = Trial(config, race, stored.Width, FitTall);
+        _fitLeast = _fitPainter.LeastHeight;
         if (first.Needed is { } need)
             return new SizeF(Math.Clamp(Math.Max(need.Width, first.MinWidth), minW, (float)HudWidgetConfig.MaxSize), Math.Clamp(need.Height, minH, FitTall));
         float width = Math.Max(stored.Width, first.MinWidth);

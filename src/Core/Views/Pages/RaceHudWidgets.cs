@@ -9,6 +9,7 @@ using Core.Plugins.BuiltIn;
 using Core.Services;
 using Core.SimRacing.Hud;
 using Core.SimRacing.Hud.Editors;
+using Core.SimRacing.Telemetry;
 using Core.Theme;
 using Core.Views.HudSettings;
 
@@ -698,6 +699,16 @@ internal sealed partial class RaceHudWidgets
         if (picked is not null)
         {
             var w = picked;
+            var shown = Ui.IconButton(w.Enabled ? "I.Eye" : "I.EyeOff", "Show in game", () =>
+            {
+                w.Enabled = !w.Enabled;
+                Changed();
+                Fill();
+            }, "QuietIconButton");
+            shown.VerticalAlignment = VerticalAlignment.Center;
+            shown.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
+            if (!w.Enabled) shown.Opacity = 0.45;
+            row.Children.Add(shown);
             string about = string.Join("\n\n", new[] { def?.Description, def?.Limits }.OfType<string>());
             if (about.Length > 0)
             {
@@ -706,14 +717,6 @@ internal sealed partial class RaceHudWidgets
                 tip.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
                 row.Children.Add(tip);
             }
-            var shown = Ui.PageSwitch("Show in game", Ui.Switch(w.Enabled, on =>
-            {
-                w.Enabled = on;
-                Changed();
-                Fill();
-            }));
-            shown.Margin = new Thickness(Ui.GroupGap, 0, 0, 0);
-            row.Children.Add(shown);
         }
         var grid = new Grid { Margin = new Thickness(0, 0, 0, 12), MinHeight = 30 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -785,7 +788,7 @@ internal sealed partial class RaceHudWidgets
             add.HorizontalAlignment = HorizontalAlignment.Center;
             add.Margin = new Thickness(0, 4, 0, 0);
             add.Click += (_, _) => AddMenu();
-            tile.Child = new StackPanel { Children = { fold, pickButton, add } };
+            tile.Child = new StackPanel { Children = { TelemetryCard(true), fold, pickButton, add } };
             return tile;
         }
         tile.Width = RailWidth;
@@ -811,11 +814,78 @@ internal sealed partial class RaceHudWidgets
         DockPanel.SetDock(head, Dock.Top);
         addButton.Margin = new Thickness(8, 0, 8, 6);
         DockPanel.SetDock(addButton, Dock.Top);
+        var live = TelemetryCard(false);
+        DockPanel.SetDock(live, Dock.Top);
+        body.Children.Add(live);
         body.Children.Add(head);
         body.Children.Add(addButton);
         body.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, VerticalAlignment = VerticalAlignment.Top });
         tile.Child = body;
         return tile;
+    }
+
+    private System.Windows.Shapes.Ellipse? _liveDot;
+    private TextBlock? _liveText, _liveWhere;
+    private (string Text, string Brush, string Where) _liveShown;
+
+    private FrameworkElement TelemetryCard(bool folded)
+    {
+        _liveDot = new System.Windows.Shapes.Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center };
+        _liveText = null;
+        _liveWhere = null;
+        _liveShown = default;
+        FrameworkElement card;
+        if (folded)
+        {
+            _liveDot.HorizontalAlignment = HorizontalAlignment.Center;
+            _liveDot.Margin = new Thickness(0, 10, 0, 4);
+            card = _liveDot;
+        }
+        else
+        {
+            _liveText = new TextBlock { Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 0, 0) };
+            _liveText.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
+            _liveWhere = TextFit.TipWhenTrimmed(new TextBlock { Style = Ui.Res<Style>("Caption"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 3, 0, 0) });
+            var state = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0), Children = { _liveDot, _liveText } };
+            var lines = new StackPanel { Children = { new TextBlock { Text = "iRacing", Style = Ui.Res<Style>("Eyebrow") }, state, _liveWhere } };
+            var frame = Hairline.Frame(new Border { Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 0, 2), Child = lines }, Sides.Bottom);
+            frame.SetResourceReference(Border.BorderBrushProperty, "Line");
+            card = frame;
+        }
+        System.Windows.Automation.AutomationProperties.SetName(card, "iRacing telemetry");
+        SyncTelemetry();
+        return card;
+    }
+
+    public void SyncTelemetry()
+    {
+        if (_liveDot is null) return;
+        var telemetry = _app.Telemetry;
+        var host = Host;
+        var (text, brush) = telemetry.Simulated && _app.Demo ? ("Simulated (demo)", "PlumDeep")
+            : telemetry.Status switch
+            {
+                SimStatus.Connected => (host?.Preview == true ? "Preview" : "Telemetry live", "SageDeep"),
+                SimStatus.Waiting => ("iRacing loading", "WarnDeep"),
+                _ => ("Waiting for iRacing", "SlateDeep"),
+            };
+        string where = "";
+        if (telemetry.Status == SimStatus.Connected && host?.Race.Frame is { } frame)
+        {
+            string session = frame.CurrentSession?.Type is { Length: > 0 } type ? type : frame.SessionKind.ToString();
+            string track = frame.Session.TrackDisplayName is { Length: > 0 } name ? name : frame.Session.TrackName;
+            where = track.Length > 0 ? $"{session} · {track}" : session;
+        }
+        if ((text, brush, where) == _liveShown) return;
+        _liveShown = (text, brush, where);
+        _liveDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, brush);
+        _liveDot.ToolTip = where.Length > 0 ? $"{text} · {where}" : text;
+        if (_liveText is not null) TextCase.Set(_liveText, text);
+        if (_liveWhere is not null)
+        {
+            TextCase.Set(_liveWhere, where);
+            _liveWhere.Visibility = where.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private FrameworkElement RailRow(HudWidgetConfig w)

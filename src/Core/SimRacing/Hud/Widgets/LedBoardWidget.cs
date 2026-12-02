@@ -57,11 +57,11 @@ internal sealed class LedBoardWidget : HudWidget
     public override bool HasContent(HudView v)
     {
         string show = v.Options.Choice("show");
-        return Lights(show, v.Frame.Flags, show == "flag" ? "" : Text(v, show));
+        return Lights(show, v.Frame.Flags, show == "flag" ? "" : Text(v, show), v.Frame.SessionKind == SessionKind.Race);
     }
 
-    internal static bool Lights(string show, RaceFlags flags, string text) =>
-        show == "flag" ? LedFlags.Of(LedBoard.FlagOf(HudFlags.BannerKind(flags))) is not null : text.Length > 0;
+    internal static bool Lights(string show, RaceFlags flags, string text, bool race = true) =>
+        show == "flag" ? LedFlags.Of(LedBoard.FlagOf(HudFlags.BannerKind(flags, race))) is not null : text.Length > 0;
 
     public override void Draw(HudPainter p, HudView v)
     {
@@ -70,7 +70,7 @@ internal sealed class LedBoardWidget : HudWidget
         string show = o.Choice("show");
         if (show == "flag")
         {
-            var flag = PreviewFlag(p, o) ?? LedBoard.FlagOf(HudFlags.BannerKind(v.Frame.Flags));
+            var flag = PreviewFlag(p, o) ?? LedBoard.FlagOf(HudFlags.BannerKind(v.Frame.Flags, v.Frame.SessionKind == SessionKind.Race));
             if (LedFlags.Of(flag) is { } kind)
             {
                 double t = o.Bool("animate") && !p.ReducedMotion ? v.Now : 0;

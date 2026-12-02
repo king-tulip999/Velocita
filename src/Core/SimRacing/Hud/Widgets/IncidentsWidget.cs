@@ -50,7 +50,7 @@ internal sealed class IncidentsWidget : HudWidget
 
     private static int Total(HudView v) => v.Frame.Incidents ?? 0;
 
-    private static int? Limit(HudView v) => v.Frame.Session.IncidentLimit is > 0 and var l ? l : null;
+    private static int? Limit(HudView v) => v.Frame.Session.NextIncidentLimit(Total(v));
 
     internal static int Margin(HudView v) => v.Race.Alerts.Threshold("incidents.limit") is >= 1 and var t ? (int)Math.Round(t) : IncidentBudget.DefaultMargin;
 

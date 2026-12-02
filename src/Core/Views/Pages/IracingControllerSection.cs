@@ -431,7 +431,9 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
             return;
         }
         var layout = _ws.ChangedOnDisk() ? new List<LayoutGuard.Difference>() : LayoutGuard.Differences(Session!, S.SavedLayout);
-        int problems = report.Findings.Count + (report.TelemetryLarge ? 1 : 0) + (layout.Count > 0 ? 1 : 0);
+        var setup = S.IgnoredFindings.Contains(SetupFinding) ? new List<SetupCheck>() : SetupChecks.Run(Session, S.SetupTicked);
+        var setupOpen = setup.Where(c => !c.Done).ToList();
+        int problems = report.Findings.Count + (report.TelemetryLarge ? 1 : 0) + (layout.Count > 0 ? 1 : 0) + (setupOpen.Count > 0 ? 1 : 0);
 
         var line = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         void Figure(string value, string label, string brush)
@@ -465,6 +467,12 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
                         ShowTab();
                     }));
                 })));
+
+        if (setupOpen.Count > 0)
+            _tab.Children.Add(FindingCard(Rating.Concerning, $"iRacing setup: {setup.Count - setupOpen.Count} of {setup.Count} done",
+                "Still open: " + string.Join(", ", setupOpen.Select(c => c.Title)) + ".",
+                ("Open the checklist", () => _ = OpenSetup()),
+                ("Ignore", () => { S.IgnoredFindings.Add(SetupFinding); _app.Save(); ShowTab(); })));
 
         foreach (var f in report.Findings)
         {
@@ -512,6 +520,19 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
                 wrap.Children.Add(PassedChip(p));
             _tab.Children.Add(wrap);
         }
+    }
+
+    private const string SetupFinding = "iracing-setup";
+
+    private async Task OpenSetup()
+    {
+        await IracingSetupDialog.Show(_window, _app);
+        if (Session is { } session && !session.Pending.Any() && _ws.ChangedOnDisk())
+        {
+            _ws.Load();
+            Build();
+        }
+        else ShowTab();
     }
 
     private static Tile FindingCard(Rating rating, string title, string detail, params (string Label, Action Run)[] actions)

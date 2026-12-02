@@ -219,6 +219,17 @@ internal sealed class RaceState
 
     private readonly double[] _carPitAt = new double[TelemetryFrame.MaxCars], _carPitTime = new double[TelemetryFrame.MaxCars];
     private readonly int[] _carPitLap = new int[TelemetryFrame.MaxCars];
+    private readonly bool[] _carUnwatched = new bool[TelemetryFrame.MaxCars], _carStopsUnsure = new bool[TelemetryFrame.MaxCars];
+    private readonly bool[] _carLeftFromTrack = new bool[TelemetryFrame.MaxCars];
+    private readonly int[] _carGoneLaps = Enumerable.Repeat(-1, TelemetryFrame.MaxCars).ToArray();
+    private double? _carsAt;
+    private bool _notSentTold;
+    private const double FrameGap = 1;
+    private const int LapsToCallNotSent = 2;
+
+    public bool PartialField { get; private set; }
+
+    public bool CarsNotSent { get; private set; }
 
     public double? PitLaneTime(int car)
     {
@@ -227,13 +238,14 @@ internal sealed class RaceState
         return _carPitTime[car] > 0 ? _carPitTime[car] : null;
     }
 
-    public int? LastPitLap(int car) => (uint)car < TelemetryFrame.MaxCars && _carPitLap[car] > 0 ? _carPitLap[car] : null;
+    public int? LastPitLap(int car) => (uint)car < TelemetryFrame.MaxCars && _carPitLap[car] > 0 && !_carUnwatched[car] ? _carPitLap[car] : null;
 
     public bool OnOutLap(int car) => (uint)car < TelemetryFrame.MaxCars && _carLeftPits[car] && !Frame.CarOnPitRoad[car] && Frame.CarLapCompleted[car] == _carPitExitLap[car];
 
-    public int StintLapsOf(int car) => (uint)car < TelemetryFrame.MaxCars ? Math.Max(0, Frame.CarLapCompleted[car] - _carPitExitLap[car]) : 0;
+    public int? StintLapsOf(int car) =>
+        (uint)car < TelemetryFrame.MaxCars && !_carUnwatched[car] && Frame.CarLapCompleted[car] >= 0 ? Math.Max(0, Frame.CarLapCompleted[car] - _carPitExitLap[car]) : null;
 
-    public int StopsOf(int car) => (uint)car < TelemetryFrame.MaxCars ? _carStops[car] : 0;
+    public int StopsOf(int car) => (uint)car < TelemetryFrame.MaxCars && !(PartialField && _carStopsUnsure[car]) ? _carStops[car] : 0;
 
     private readonly bool[] _carTowing = new bool[TelemetryFrame.MaxCars];
     private readonly TrackSurface[] _carSurfaceWas = Enumerable.Repeat(TrackSurface.NotInWorld, TelemetryFrame.MaxCars).ToArray();
@@ -258,35 +270,97 @@ internal sealed class RaceState
         return t > 0 ? t : null;
     }
 
-    public double? PaceOf(int car, int n = 5)
+    public double? PaceOf(int car, int n = 5) => Pace(car, n)?.Average;
+
+    internal (double Average, double Fastest, double Slowest, int Laps)? Pace(int car, int n = 5)
     {
         if ((uint)car >= TelemetryFrame.MaxCars || _carLapCount[car] == 0) return null;
-        int count = Math.Min(n, Math.Min(_carLapCount[car], CarLapHistory));
-        double sum = 0;
-        for (int k = 0; k < count; k++) sum += _carLaps[car, (_carLapCount[car] - 1 - k) % CarLapHistory];
-        return sum / count;
+        int count = Math.Min(Math.Max(1, n), Math.Min(_carLapCount[car], CarLapHistory));
+        Span<double> laps = stackalloc double[count], sorted = stackalloc double[count];
+        for (int k = 0; k < count; k++) laps[k] = _carLaps[car, (_carLapCount[car] - 1 - k) % CarLapHistory];
+        laps.CopyTo(sorted);
+        sorted.Sort();
+        double limit = (count % 2 == 1 ? sorted[count / 2] : (sorted[count / 2 - 1] + sorted[count / 2]) / 2) * LapMath.OutlierShare;
+        double sum = 0, fastest = double.MaxValue, slowest = 0;
+        int used = 0;
+        foreach (double t in laps)
+        {
+            if (t > limit) continue;
+            sum += t;
+            used++;
+            fastest = Math.Min(fastest, t);
+            slowest = Math.Max(slowest, t);
+        }
+        return used > 0 ? (sum / used, fastest, slowest, used) : null;
     }
+
+    private static bool OnTheTrack(TrackSurface surface) => surface is TrackSurface.OnTrack or TrackSurface.OffTrack;
 
     private void TrackCars(TelemetryFrame f)
     {
         bool caution = (f.Flags & (RaceFlags.Caution | RaceFlags.CautionWaving)) != 0;
+        bool jump = f.SessionTime is { } at && _carsAt is { } before && (at < before || at - before > FrameGap);
+        _carsAt = f.SessionTime;
+        if (jump)
+        {
+            Array.Clear(_carLeftFromTrack);
+            Array.Fill(_carGoneLaps, -1);
+        }
+        else if (!PartialField)
+            for (int i = 0; i < TelemetryFrame.MaxCars; i++)
+                if (_carLeftFromTrack[i] && i != f.PlayerCarIdx && OnTheTrack(f.CarSurface[i]) && !f.CarOnPitRoad[i])
+                {
+                    PartialField = true;
+                    Array.Clear(_carTowing);
+                    break;
+                }
         for (int i = 0; i < TelemetryFrame.MaxCars; i++)
         {
-            bool pit = f.CarOnPitRoad[i];
             var surface = f.CarSurface[i];
-            if (surface != TrackSurface.NotInWorld) _carTowing[i] = false;
-            else if (TowStarts(_carSurfaceWas[i], surface, _carWasPit[i], f.Phase)) _carTowing[i] = true;
+            bool watched = !jump && _carSurfaceWas[i] != TrackSurface.NotInWorld;
+            bool pit = surface != TrackSurface.NotInWorld && f.CarOnPitRoad[i];
+            if (surface == TrackSurface.NotInWorld)
+            {
+                if (watched)
+                {
+                    _carLeftFromTrack[i] = !_carWasPit[i] && (OnTheTrack(_carSurfaceWas[i]) || _carSurfaceWas[i] == TrackSurface.ApproachingPits);
+                    if (!PartialField && TowStarts(_carSurfaceWas[i], surface, _carWasPit[i], f.Phase)) _carTowing[i] = true;
+                }
+                _carUnwatched[i] = true;
+                if (f.Phase >= SessionPhase.Racing) _carStopsUnsure[i] = true;
+                int lapsDone = f.CarLapCompleted[i];
+                if (_carGoneLaps[i] < 0 || lapsDone < _carGoneLaps[i]) _carGoneLaps[i] = lapsDone;
+                else if (lapsDone >= _carGoneLaps[i] + LapsToCallNotSent && !CarsNotSent && f.SessionKind == SessionKind.Race)
+                {
+                    CarsNotSent = PartialField = true;
+                    Array.Clear(_carTowing);
+                }
+            }
+            else
+            {
+                _carTowing[i] = false;
+                _carLeftFromTrack[i] = false;
+                _carGoneLaps[i] = -1;
+                if (pit && !_carWasPit[i])
+                {
+                    if (f.Phase >= SessionPhase.Racing && (watched || f.CarLapCompleted[i] > 0)) _carStops[i]++;
+                    _carPitAt[i] = watched ? f.SessionTime ?? 0 : 0;
+                    _carPitLap[i] = Math.Max(1, f.CarLap[i]);
+                }
+                if (!pit && _carWasPit[i])
+                {
+                    _carLeftPits[i] = watched;
+                    _carPitTime[i] = watched && _carPitAt[i] > 0 && f.SessionTime is { } now ? Math.Max(0, now - _carPitAt[i]) : 0;
+                    if (watched)
+                    {
+                        _carPitExitLap[i] = f.CarLapCompleted[i];
+                        _carUnwatched[i] = false;
+                    }
+                }
+                _carWasPit[i] = pit;
+            }
             _carSurfaceWas[i] = surface;
             if (pit || caution) _carLapDirty[i] = true;
-            if (pit && !_carWasPit[i] && f.Phase >= SessionPhase.Racing) _carStops[i]++;
-            if (pit && !_carWasPit[i]) { _carPitAt[i] = f.SessionTime ?? 0; _carPitLap[i] = Math.Max(1, f.CarLap[i]); }
-            if (!pit && _carWasPit[i])
-            {
-                _carPitExitLap[i] = f.CarLapCompleted[i];
-                _carLeftPits[i] = true;
-                if (_carPitAt[i] > 0 && f.SessionTime is { } now) _carPitTime[i] = Math.Max(0, now - _carPitAt[i]);
-            }
-            _carWasPit[i] = pit;
             double last = f.CarLastLap[i];
             if (last > 0 && Math.Abs(last - _carLastSeen[i]) > 1e-6)
             {
@@ -392,6 +466,7 @@ internal sealed class RaceState
             TrackPit(f);
             TrackCars(f);
             TrackFlags(f);
+            TrackLeader(f);
             TrackPositions(f);
         }
         if (!f.IsReplayPlaying) Radar.Learn(f, f.Session.Player?.CarPath ?? "");
@@ -445,6 +520,18 @@ internal sealed class RaceState
         Array.Copy(f.CarOnPitRoad, _carWasPit, TelemetryFrame.MaxCars);
         Array.Clear(_carTowing);
         Array.Copy(f.CarSurface, _carSurfaceWas, TelemetryFrame.MaxCars);
+        Array.Clear(_carUnwatched);
+        Array.Clear(_carStopsUnsure);
+        Array.Clear(_carLeftFromTrack);
+        Array.Clear(_fasterBehind);
+        Array.Clear(_slowerAhead);
+        _carsAt = null;
+        PartialField = CarsNotSent = _notSentTold = false;
+        Array.Fill(_carGoneLaps, -1);
+        _raceLapsWas = -1;
+        _leaderCrossedAt = -1;
+        _leaderSeenAt = null;
+        _whiteLap = null;
         _standingsSeq = -1;
         _lastIncidents = -1;
         _lastClassPos = 0;
@@ -500,7 +587,7 @@ internal sealed class RaceState
         if (f.Incidents is not { } inc) return;
         if (_lastIncidents >= 0 && inc > _lastIncidents)
         {
-            Alerts.Fire("incident.new", Now, $"+{inc - _lastIncidents}x incident", $"{inc}x total" + (f.Session.IncidentLimit is { } l ? $" / {l}" : ""));
+            Alerts.Fire("incident.new", Now, $"+{inc - _lastIncidents}x incident", $"{inc}x total" + (f.Session.NextIncidentLimit(inc) is { } l ? $" / {l}" : ""));
             AddEvent(f, $"+{inc - _lastIncidents}x incident ({inc}x)", AlertLevel.Warning);
             AddIncident(new IncidentRecord(f.SessionTime ?? 0, f.Lap, Laps.CurrentSector, inc - _lastIncidents, inc));
         }
@@ -515,6 +602,33 @@ internal sealed class RaceState
         foreach (var kind in RaceControl.Active(added))
             if (kind is not (FlagKind.StartReady or FlagKind.StartSet))
                 AddEvent(f, RaceControl.Label(kind), RaceControl.Level(kind));
+    }
+
+    private int _raceLapsWas = -1;
+    private double _leaderCrossedAt = -1;
+    private double? _leaderSeenAt;
+    private int? _whiteLap;
+
+    private void TrackLeader(TelemetryFrame f)
+    {
+        if ((f.Flags & RaceFlags.White) == 0) _whiteLap = null;
+        else if (_whiteLap is null && f.LapCompleted is { } done) _whiteLap = f.LapDistPct is < 0.5 ? done - 1 : done;
+        if (f.SessionTime is not { } t) return;
+        bool jump = _leaderSeenAt is { } seen && (t < seen || t - seen > FrameGap);
+        _leaderSeenAt = t;
+        if (f.RaceLaps is not { } laps) return;
+        if (!jump && _raceLapsWas >= 0 && laps == _raceLapsWas + 1) _leaderCrossedAt = t;
+        else if (jump || laps != _raceLapsWas) _leaderCrossedAt = -1;
+        _raceLapsWas = laps;
+    }
+
+    private double? LeaderProgress(TelemetryFrame f, int leader, double lapTime)
+    {
+        double pct = f.CarLapDistPct[leader];
+        if (pct >= 0 && pct <= 1) return pct;
+        if (_leaderCrossedAt < 0 || f.SessionTime is not { } t || t < _leaderCrossedAt) return null;
+        double progress = (t - _leaderCrossedAt) / lapTime;
+        return progress < 1 ? progress : null;
     }
 
     private void TrackPositions(TelemetryFrame f)
@@ -585,25 +699,36 @@ internal sealed class RaceState
             return (RaceDistanceEstimator.LapLimitedLapsRemaining(Math.Max(0, total - lapsDown), Math.Max(0, f.LapCompleted ?? 0), pct), false);
         if (f.SessionTimeRemain is { } remain && remain >= 0 && session?.TimeSeconds is not null && f.SessionKind == SessionKind.Race)
         {
-            double? Pace(int car) => f.CarLastLap[car] > 0 ? f.CarLastLap[car] : f.CarBestLap[car] > 0 ? f.CarBestLap[car] : FieldOrder.LapTimeOf(f, car);
-            double? myPace = Laps.Laps.Count > 0 ? LapMath.Stats(Laps.Laps, 5)?.Average ?? Pace(me) : Pace(me);
-            if (Pace(leader) is not > 0 || myPace is not > 0) return null;
-            double leaderPct = f.CarLapDistPct[leader] is var lp && lp >= 0 && lp <= 1 ? lp : pct;
+            double? Lap(int car) => f.CarLastLap[car] > 0 ? f.CarLastLap[car] : f.CarBestLap[car] > 0 ? f.CarBestLap[car] : FieldOrder.LapTimeOf(f, car);
+            var mine = Laps.Laps.Count > 0 ? LapMath.Stats(Laps.Laps, PaceLaps) : null;
+            var leading = leader == me ? null : Pace(leader, PaceLaps);
+            double? myLap = mine?.Average ?? Lap(me), leaderLap = leader == me ? myLap : leading?.Average ?? Lap(leader);
+            if (leaderLap is not > 0 || myLap is not > 0) return null;
+            double? leaderPct = leader == me ? pct : LeaderProgress(f, leader, leaderLap.Value);
+            bool white = (f.Flags & RaceFlags.White) != 0, checkered = (f.Flags & RaceFlags.Checkered) != 0, finished = f.Phase >= SessionPhase.Checkered;
+            if (white && !checkered && !finished && leaderPct is null && _whiteLap is { } whiteLap && f.LapCompleted is { } done)
+                return (1 - pct + (done > whiteLap ? 0 : 1), false);
             var e = RaceDistanceEstimator.EstimateTimedRace(new TimedRaceInput
             {
                 SessionTimeRemainingSeconds = remain,
-                LeaderLapProgress = leaderPct,
-                LeaderLapTimeSeconds = Pace(leader)!.Value,
+                LeaderLapProgress = leaderPct ?? 0,
+                LeaderTimingUnknown = leaderPct is null || leader != me && leading is not { Laps: >= 2 },
+                LeaderLapTimeSeconds = leaderLap.Value,
+                LeaderLapTimeFastestSeconds = leader == me ? mine?.Best : leading?.Fastest,
+                LeaderLapTimeSlowestSeconds = leader == me ? mine?.Best + mine?.Spread : leading?.Slowest,
                 PlayerLapProgress = pct,
-                PlayerLapTimeSeconds = myPace.Value,
-                WhiteFlagObserved = (f.Flags & RaceFlags.White) != 0,
-                CheckeredFlagObserved = (f.Flags & RaceFlags.Checkered) != 0,
-                LeaderFinished = f.Phase >= SessionPhase.Checkered,
+                PlayerLapTimeSeconds = myLap.Value,
+                PlayerLapTimeFastestSeconds = mine?.Best,
+                WhiteFlagObserved = white,
+                CheckeredFlagObserved = checkered,
+                LeaderFinished = finished,
             });
-            return (e.LapsRemainingExpected, !e.IsAuthoritative);
+            return (e.LapsRemainingUpper ?? e.LapsRemainingExpected, !e.IsAuthoritative);
         }
         return null;
     }
+
+    public const int PaceLaps = 5;
 
     private void CheckAlerts(TelemetryFrame f, RaceHudSettings s)
     {
@@ -647,7 +772,7 @@ internal sealed class RaceState
         }
         var penalty = RaceControl.Active(f.Flags).FirstOrDefault(k => k is FlagKind.Black or FlagKind.Meatball or FlagKind.Disqualified);
         Alerts.Set("flag.penalty", penalty != FlagKind.None, now, RaceControl.Label(penalty), RaceControl.Meaning(penalty));
-        if (f.Incidents is { } inc && f.Session.IncidentLimit is { } lim && lim > 0)
+        if (f.Incidents is { } inc && f.Session.NextIncidentLimit(inc) is { } lim)
             Alerts.Set("incidents.limit", inc >= lim - Alerts.Threshold("incidents.limit"), now, detail: $"{inc}x of {lim}x");
         var bad = f.Warnings & (EngineWarnings.WaterTemp | EngineWarnings.OilTemp | EngineWarnings.OilPressure | EngineWarnings.FuelPressure);
         Alerts.Set("engine.warning", bad != EngineWarnings.None && f.Driving, now, detail: RaceFormat.Warnings(bad));
@@ -656,8 +781,13 @@ internal sealed class RaceState
             double left = s.Fuel.MaxStintMinutes * 60 - (t - st);
             Alerts.Set("stint.limit", f.Driving && left <= Alerts.Threshold("stint.limit") * 60, now, detail: left > 0 ? $"{left / 60:0} min left in the stint" : "Stint time reached");
         }
+        if (CarsNotSent && !_notSentTold)
+        {
+            _notSentTold = true;
+            Alerts.Fire("field.partial", now, detail: "Raise Max Cars or Connection type in iRacing");
+        }
         int me = f.PlayerCarIdx;
-        bool traffic = (uint)me < TelemetryFrame.MaxCars && f.Driving && f.Session.NumCarClasses > 1;
+        bool traffic = (uint)me < TelemetryFrame.MaxCars && f.Driving && f.Session.NumCarClasses > 1 && !f.AloneOnTrack;
         if (!traffic && _trafficRaised)
         {
             for (int i = 0; i < TelemetryFrame.MaxCars; i++)
@@ -665,6 +795,8 @@ internal sealed class RaceState
                 Alerts.Set("traffic.faster", false, now, key: FasterKeys[i]);
                 Alerts.Set("traffic.slower", false, now, key: SlowerKeys[i]);
             }
+            Array.Clear(_fasterBehind);
+            Array.Clear(_slowerAhead);
         }
         _trafficRaised = traffic;
         if (traffic)
@@ -678,17 +810,20 @@ internal sealed class RaceState
                 {
                     Alerts.Set("traffic.faster", false, now, key: FasterKeys[i]);
                     Alerts.Set("traffic.slower", false, now, key: SlowerKeys[i]);
+                    _fasterBehind[i] = _slowerAhead[i] = false;
                     continue;
                 }
                 var gap = FieldOrder.GapSeconds(f, me, i, Profile);
                 double? lap = FieldOrder.LapTimeOf(f, i);
                 bool isFaster = lap is { } l && myLap is { } m && l < m * 0.98;
                 bool closing = Gaps.Trend(i) is < -0.01;
-                bool fasterBehind = isFaster && gap is < 0 and var g1 && -g1 < faster && closing;
+                bool fasterBehind = isFaster && gap is < 0 and var g1 && -g1 < faster && (closing || _fasterBehind[i]);
+                _fasterBehind[i] = fasterBehind;
                 Alerts.Set("traffic.faster", fasterBehind, now,
                     fasterBehind ? $"Faster car behind · {f.Session.ByCar.GetValueOrDefault(i)?.ClassLabel}" : null,
                     fasterBehind ? $"{Name(f, i)} · {-(gap ?? 0):0.0} {Units.S}" : null, FasterKeys[i]);
-                bool slowerAhead = !isFaster && lap is { } l2 && myLap is { } m2 && l2 > m2 * 1.02 && gap is > 0 && gap < slower && closing;
+                bool slowerAhead = !isFaster && lap is { } l2 && myLap is { } m2 && l2 > m2 * 1.02 && gap is > 0 && gap < slower && (closing || _slowerAhead[i]);
+                _slowerAhead[i] = slowerAhead;
                 Alerts.Set("traffic.slower", slowerAhead, now,
                     slowerAhead ? $"Slower car ahead · {f.Session.ByCar.GetValueOrDefault(i)?.ClassLabel}" : null,
                     slowerAhead ? $"{Name(f, i)} · {gap:0.0} {Units.S}" : null, SlowerKeys[i]);
@@ -697,6 +832,7 @@ internal sealed class RaceState
     }
 
     private bool _trafficRaised;
+    private readonly bool[] _fasterBehind = new bool[TelemetryFrame.MaxCars], _slowerAhead = new bool[TelemetryFrame.MaxCars];
 
     private static readonly string[] FasterKeys = Enumerable.Range(0, TelemetryFrame.MaxCars).Select(i => "traffic.faster:" + i).ToArray();
     private static readonly string[] SlowerKeys = Enumerable.Range(0, TelemetryFrame.MaxCars).Select(i => "traffic.slower:" + i).ToArray();

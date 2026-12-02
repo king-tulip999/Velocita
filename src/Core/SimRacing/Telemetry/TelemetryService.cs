@@ -179,6 +179,7 @@ internal sealed class TelemetryService : IDisposable
     {
         IrsdkMemory? mem = null;
         var decoder = new FrameDecoder();
+        var results = new ResultFill();
         var session = SessionInfo.Empty;
         int sessionVersion = 0, lastSessionUpdate = -1, lastTick = int.MinValue;
         long lastData = 0;
@@ -273,6 +274,7 @@ internal sealed class TelemetryService : IDisposable
                 frame.Session = session;
                 frame.SessionVersion = sessionVersion;
                 decoder.Decode(mem.Data, frame);
+                results.Apply(frame);
                 frame.Status = SimStatus.Connected;
                 frame.Tick = tick;
                 frame.Sequence = ++_sequence;

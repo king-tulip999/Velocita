@@ -88,7 +88,7 @@ internal sealed class SessionWidget : HudWidget
                 case "phase": cells.Add((id, "PHASE", RaceControl.SessionPhaseLabel(f.Phase) is { Length: > 0 } ph ? ph : RaceFormat.Missing)); break;
                 case "track": cells.Add((id, "TRACK", f.Session.TrackConfig.Length > 0 ? f.Session.TrackConfig : f.Session.TrackDisplayName)); break;
                 case "temps": cells.Add((id, "AIR / TRACK", PooledText.Concat(RaceFormat.Temp(f.AirTemp, v.Units), " / ", RaceFormat.Temp(f.TrackTemp, v.Units)))); break;
-                case "inc": cells.Add((id, "INCIDENTS", f.Incidents is { } i ? (f.Session.IncidentLimit is { } lim ? PooledText.Number("", i, "x / ", lim, "x") : PooledText.Number("", i, "x")) : RaceFormat.Missing)); break;
+                case "inc": cells.Add((id, "INCIDENTS", f.Incidents is { } i ? (f.Session.NextIncidentLimit(i) is { } lim ? PooledText.Number("", i, "x / ", lim, "x") : PooledText.Number("", i, "x")) : RaceFormat.Missing)); break;
                 case "clock": cells.Add((id, "TIME", RaceFormat.TimeOfDay(DateTime.Now, v.Settings.Clock24h))); break;
                 case "finish":
                     double? togo = v.Race.Fuel?.LapsToGo ?? (f.SessionKind == SessionKind.Race ? v.Race.LapsToGo(f) : null);

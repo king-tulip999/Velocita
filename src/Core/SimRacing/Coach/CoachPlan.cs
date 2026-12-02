@@ -4,7 +4,7 @@ namespace Core.SimRacing.Coach;
 
 internal enum CoachCallKind { BrakeLater, CarrySpeed, ThrottleSooner, NoClearCall, KeepItTheSame }
 
-internal sealed record CoachCall(CoachCallKind Kind, double Size)
+internal sealed record CoachCall(CoachCallKind Kind, double Size, double Gain = 0)
 {
     public bool Quiet => Kind is CoachCallKind.NoClearCall or CoachCallKind.KeepItTheSame;
 
@@ -12,7 +12,7 @@ internal sealed record CoachCall(CoachCallKind Kind, double Size)
     {
         CoachCallKind.BrakeLater => "Brake later",
         CoachCallKind.CarrySpeed => "Carry more speed",
-        CoachCallKind.ThrottleSooner => "Full throttle sooner",
+        CoachCallKind.ThrottleSooner => "Throttle sooner",
         CoachCallKind.NoClearCall => "No clear call",
         _ => "Keep it the same",
     };
@@ -31,11 +31,12 @@ internal sealed class PlanTurn
     public double? Brake { get; internal set; }
     public double MinSpeed { get; internal set; }
     public int Gear { get; internal set; }
+    public double? Throttle { get; internal set; }
     public double? FullThrottle { get; internal set; }
     public double BestTime { get; internal set; }
-    public double WorstTime { get; internal set; }
-    public double AverageLost { get; internal set; }
+    public double UsualLost { get; internal set; }
     public double? UsualBrake { get; internal set; }
+    public CoachTurnResult? Usual { get; internal set; }
     public CoachGroup Group { get; internal set; } = null!;
 }
 
@@ -55,7 +56,7 @@ internal sealed class CoachGroup
     public double Usual { get; internal set; }
 }
 
-internal sealed record CoachTurnResult(double Lost, double Entry, double? Brake, double MinSpeed, double? FullThrottle)
+internal sealed record CoachTurnResult(double Lost, double Entry, double? Brake, double MinSpeed, double? Throttle)
 {
     public double Exit => Lost - Entry;
 }
@@ -64,6 +65,7 @@ internal sealed class CoachPlan
 {
     public const int LeastLaps = 3;
     public const double BrakeOn = 0.15, BrakeOff = 0.05, BrakeQuietM = 30, FullOn = 0.98, ApexWindowM = 60;
+    public const double ThrottleOn = 0.5, ThrottleHeldM = 20;
     public const double BendDegPerM = 0.3, BendLeastDeg = 20, BendJoinM = 16, HeadingSpanM = 20;
     public const double GroupGapS = 5, ExitHoldM = 40;
     public const double SameBrakeM = 3, SameSpeedMs = 1 / 3.6, SameThrottleM = 4, LeastCostS = 0.05, EvenS = 0.02;
@@ -165,7 +167,7 @@ internal sealed class CoachPlan
         return Groups[0];
     }
 
-    public static CoachPlan? Build(IReadOnlyList<LapTrace> clean)
+    public static CoachPlan? Build(IReadOnlyList<LapTrace> clean, CoachPlan? before = null)
     {
         var laps = clean.Where(Usable).ToList();
         if (laps.Count < LeastLaps) return null;
@@ -174,8 +176,8 @@ internal sealed class CoachPlan
         if (laps.Any(l => Math.Abs(l.StepM - step) > 1e-9)) laps = laps.Where(l => Math.Abs(l.StepM - step) <= 1e-9).ToList();
         if (laps.Count < LeastLaps) return null;
         double length = laps.Min(l => l.LengthM);
-        var bends = Bends(best[TraceChannel.X]!, best[TraceChannel.Y]!, step);
-        var speed = best[TraceChannel.Speed]!;
+        var bends = Bends(Middle(laps.Select(l => Curve(l[TraceChannel.X]!, l[TraceChannel.Y]!, step)).ToList()), step);
+        var speed = Middle(laps.Select(l => l[TraceChannel.Speed]!).ToList());
         var apexes = bends.Select(b => Slowest(speed, step, b.From, b.To)).Where(a => a < length).ToList();
         if (apexes.Count == 0) return null;
         var turns = new List<PlanTurn>();
@@ -186,19 +188,29 @@ internal sealed class CoachPlan
                 From = k == 0 ? 0 : (apexes[k - 1] + apexes[k]) / 2, To = k + 1 < apexes.Count ? (apexes[k] + apexes[k + 1]) / 2 : length,
                 PrevApex = k == 0 ? 0 : apexes[k - 1], NextApex = k + 1 < apexes.Count ? apexes[k + 1] : length,
             });
-        var onsets = laps.ToDictionary(l => l, l => LapReplay.Onsets(l[TraceChannel.Brake]!, l.StepM, BrakeOn, BrakeOff, BrakeQuietM));
+        var groups = new List<List<PlanTurn>>();
         foreach (var t in turns)
         {
-            var times = laps.Select(l => PieceTime(l, t.From, t.To)).ToList();
-            t.BestTime = times.Min();
-            t.WorstTime = times.Max();
-            var r = laps[times.IndexOf(t.BestTime)];
-            t.Reference = r;
-            t.Brake = FirstOnset(onsets[r], t.PrevApex, t.Apex);
-            var low = Lowest(r[TraceChannel.Speed]!, r.StepM, t.Apex);
-            t.MinSpeed = low.Speed;
-            t.Gear = r[TraceChannel.Gear] is { } g ? (int)Math.Round(LapReplay.At(g, r.StepM, low.At)) : 0;
-            t.FullThrottle = Full(r, t.Apex, t.NextApex);
+            if (groups.Count > 0 && Median(laps.Select(l => PieceTime(l, groups[^1][^1].Apex, t.Apex))) < GroupGapS) groups[^1].Add(t);
+            else groups.Add(new List<PlanTurn> { t });
+        }
+        var built = groups.Select((g, i) => new CoachGroup { Index = i, Turns = g }).ToList();
+        var onsets = laps.ToDictionary(l => l, l => LapReplay.Onsets(l[TraceChannel.Brake]!, l.StepM, BrakeOn, BrakeOff, BrakeQuietM));
+        foreach (var g in built)
+        {
+            var r = laps.MinBy(l => PieceTime(l, g.From, g.To))!;
+            foreach (var t in g.Turns)
+            {
+                t.Group = g;
+                t.Reference = r;
+                t.BestTime = PieceTime(r, t.From, t.To);
+                t.Brake = BrakeFor(r, onsets[r], t);
+                var low = Lowest(r[TraceChannel.Speed]!, r.StepM, t);
+                t.MinSpeed = low.Speed;
+                t.Gear = r[TraceChannel.Gear] is { } gear ? (int)Math.Round(LapReplay.At(gear, r.StepM, low.At)) : 0;
+                t.Throttle = ThrottleFor(r, t);
+                t.FullThrottle = Full(r, t.Apex, t.To);
+            }
         }
         var plan = new CoachPlan
         {
@@ -207,45 +219,75 @@ internal sealed class CoachPlan
         };
         foreach (var l in laps) plan._lines[l] = Aligned(l, best);
         plan._refTime = plan.BuildReferenceTime();
+        var others = new Dictionary<PlanTurn, List<CoachTurnResult>>();
         foreach (var t in turns)
         {
-            var mine = laps.Select(l => plan.Result(l, t, onsets[l])).ToList();
-            t.AverageLost = mine.Average(m => m.Lost);
-            var usual = laps.Where(l => l != t.Reference).Select(l => FirstOnset(onsets[l], t.PrevApex, t.Apex)).OfType<double>().ToList();
-            t.UsualBrake = usual.Count > 0 ? usual.Average() : null;
+            var mine = laps.Where(l => l != t.Reference).Select(l => plan.Result(l, t, onsets[l])).ToList();
+            others[t] = mine;
+            t.UsualLost = mine.Count > 0 ? Median(mine.Select(m => m.Lost)) : 0;
+            t.Usual = mine.Count > 0 ? new CoachTurnResult(t.UsualLost, Median(mine.Select(m => m.Entry)), Middle(mine.Select(m => m.Brake)), Median(mine.Select(m => m.MinSpeed)), Middle(mine.Select(m => m.Throttle))) : null;
+            var usual = laps.Where(l => l != t.Reference).Select(l => BrakeFor(l, onsets[l], t)).OfType<double>().ToList();
+            t.UsualBrake = usual.Count > 0 ? Median(usual) : null;
         }
-        var groups = new List<List<PlanTurn>>();
-        foreach (var t in turns)
-        {
-            if (groups.Count > 0 && plan.ReferenceTime(t.Apex) - plan.ReferenceTime(groups[^1][^1].Apex) < GroupGapS) groups[^1].Add(t);
-            else groups.Add(new List<PlanTurn> { t });
-        }
-        var built = groups.Select((g, i) => new CoachGroup { Index = i, Turns = g }).ToList();
         foreach (var g in built)
         {
-            foreach (var t in g.Turns) t.Group = g;
-            var w = g.Turns.MaxBy(t => t.AverageLost)!;
-            g.CallTurn = w;
-            g.Usual = g.Turns.Sum(t => t.AverageLost);
-            g.Call = plan.CallFor(w, laps.Where(l => l != w.Reference).Select(l => plan.Result(l, w, onsets[l])).ToList());
+            g.Usual = g.Turns.Sum(t => t.UsualLost);
+            var calls = g.Turns.Select(t => (Turn: t, Held: before?.HeldCall(t, turns))).Select(c => (c.Turn, c.Held, Call: CallFor(c.Turn, others[c.Turn], c.Held))).ToList();
+            var clear = calls.Where(c => !c.Call.Quiet).ToList();
+            var pick = clear.Count > 0 ? clear.MaxBy(c => c.Call.Gain) : calls.MaxBy(c => c.Turn.UsualLost);
+            foreach (var c in clear)
+                if (c.Held == c.Call.Kind && pick.Call.Gain - c.Call.Gain < EvenS) { pick = c; break; }
+            g.CallTurn = pick.Turn;
+            g.Call = pick.Call;
         }
         plan.Groups = built;
         return plan;
     }
 
-    internal CoachCall CallFor(PlanTurn t, IReadOnlyList<CoachTurnResult> others)
+    private CoachCallKind? HeldCall(PlanTurn turn, IReadOnlyList<PlanTurn> turns)
     {
-        if (t.AverageLost < LeastCostS) return new CoachCall(CoachCallKind.KeepItTheSame, 0);
-        if (others.Count == 0) return new CoachCall(CoachCallKind.NoClearCall, 0);
-        double entry = others.Average(o => o.Entry), exit = others.Average(o => o.Exit);
-        var brakes = others.Select(o => o.Brake).OfType<double>().ToList();
-        var fulls = others.Select(o => o.FullThrottle).OfType<double>().ToList();
-        double? brake = brakes.Count > 0 ? brakes.Average() : null, full = fulls.Count > 0 ? fulls.Average() : null;
-        double speed = others.Average(o => o.MinSpeed);
-        if (entry >= exit && brake is >= SameBrakeM) return new CoachCall(CoachCallKind.BrakeLater, brake.Value);
-        if (entry < exit && full is >= SameThrottleM) return new CoachCall(CoachCallKind.ThrottleSooner, full.Value);
-        if (speed <= -SameSpeedMs) return new CoachCall(CoachCallKind.CarrySpeed, -speed);
-        return new CoachCall(CoachCallKind.NoClearCall, 0);
+        foreach (var g in Groups)
+            if (!g.Call.Quiet && Math.Abs(g.CallTurn.Apex - turn.Apex) <= ApexWindowM && turns.MinBy(t => Math.Abs(t.Apex - g.CallTurn.Apex)) == turn) return g.Call.Kind;
+        return null;
+    }
+
+    internal static CoachCall CallFor(PlanTurn t, IReadOnlyList<CoachTurnResult> others, CoachCallKind? held = null)
+    {
+        if (t.UsualLost < LeastCostS) return new CoachCall(CoachCallKind.KeepItTheSame, 0);
+        CoachCall? Of(CoachCallKind kind, bool lenient = false) => (kind switch
+        {
+            CoachCallKind.BrakeLater => Usual(others, o => o.Brake, o => o.Entry, SameBrakeM, lenient),
+            CoachCallKind.ThrottleSooner => Usual(others, o => o.Throttle, o => o.Exit, SameThrottleM, lenient),
+            _ => Usual(others, o => -o.MinSpeed, o => o.Lost, SameSpeedMs, lenient),
+        }) is { } found ? new CoachCall(kind, found.Size, found.Gain) : null;
+        var kinds = new[] { CoachCallKind.BrakeLater, CoachCallKind.CarrySpeed, CoachCallKind.ThrottleSooner };
+        var clear = kinds.Select(k => Of(k, k == held)).OfType<CoachCall>().ToList();
+        if (clear.Count == 0) return new CoachCall(CoachCallKind.NoClearCall, 0);
+        var most = clear.MaxBy(c => c.Gain)!;
+        return clear.FirstOrDefault(c => c.Kind == held) is { } same && most.Gain - same.Gain < EvenS ? same : most;
+    }
+
+    private static (double Size, double Gain)? Usual(IReadOnlyList<CoachTurnResult> laps, Func<CoachTurnResult, double?> value, Func<CoachTurnResult, double> cost, double least, bool held)
+    {
+        var found = laps.Select(o => (Value: value(o), Cost: cost(o))).Where(o => o.Value is not null).Select(o => (Value: o.Value!.Value, o.Cost)).ToList();
+        if (found.Count == 0) return null;
+        double middle = Median(found.Select(o => o.Value));
+        int agree = found.Count(o => o.Value > 0);
+        double gain = TimePer(found) * middle;
+        if (held) return middle >= least / 2 && agree * 2 >= found.Count && gain > 0 ? (middle, gain) : null;
+        return middle >= least && agree * 3 >= found.Count * 2 && gain >= EvenS ? (middle, gain) : null;
+    }
+
+    internal static double TimePer(IReadOnlyList<(double Value, double Cost)> laps)
+    {
+        var slopes = new List<double>();
+        for (int i = 0; i < laps.Count; i++)
+        {
+            if (laps[i].Value != 0) slopes.Add(laps[i].Cost / laps[i].Value);
+            for (int j = i + 1; j < laps.Count; j++)
+                if (laps[i].Value != laps[j].Value) slopes.Add((laps[i].Cost - laps[j].Cost) / (laps[i].Value - laps[j].Value));
+        }
+        return Median(slopes);
     }
 
     public CoachTurnResult Result(LapTrace lap, PlanTurn t) =>
@@ -256,16 +298,19 @@ internal sealed class CoachPlan
         var r = t.Reference;
         double lost = PieceTime(lap, t.From, t.To) - PieceTime(r, t.From, t.To);
         double entry = PieceTime(lap, t.From, t.Apex) - PieceTime(r, t.From, t.Apex);
-        double? mine = FirstOnset(onsets, t.PrevApex, t.Apex);
-        double? mineFull = Full(lap, t.Apex, t.NextApex);
+        double? mine = BrakeFor(lap, onsets, t);
+        double? mineOn = ThrottleFor(lap, t);
         return new CoachTurnResult(lost, entry,
             mine is { } mb && t.Brake is { } rb ? rb - mb : null,
-            Lowest(lap[TraceChannel.Speed]!, lap.StepM, t.Apex).Speed - t.MinSpeed,
-            mineFull is { } mf && t.FullThrottle is { } rf ? mf - rf : null);
+            Lowest(lap[TraceChannel.Speed]!, lap.StepM, t).Speed - t.MinSpeed,
+            mineOn is { } mf && t.Throttle is { } rf ? mf - rf : null);
     }
 
-    public static CoachTurnResult Live(PlanTurn t, double lost, double entry, double? brakeAt, double slowest, double? fullAt) =>
-        new(lost, entry, brakeAt is { } mb && t.Brake is { } rb ? rb - mb : null, slowest - t.MinSpeed, fullAt is { } mf && t.FullThrottle is { } rf ? mf - rf : null);
+    private static double? Middle(IEnumerable<double?> values) => values.OfType<double>().ToList() is { Count: > 0 } found ? Median(found) : null;
+
+    public static CoachTurnResult VsUsual(PlanTurn t, CoachTurnResult r) => t.Usual is { } u
+        ? new CoachTurnResult(r.Lost - u.Lost, r.Entry - u.Entry, r.Brake - u.Brake, r.MinSpeed - u.MinSpeed, r.Throttle - u.Throttle)
+        : r;
 
     public static CoachGroupResult? Pick(CoachGroup g, Func<PlanTurn, CoachTurnResult?> results)
     {
@@ -290,7 +335,7 @@ internal sealed class CoachPlan
         {
             if (r.Brake is { } b && Math.Abs(b) >= SameBrakeM && Math.Sign(b) == sign) return new CoachReason(CoachReasonKind.Brake, b);
         }
-        else if (r.FullThrottle is { } f && Math.Abs(f) >= SameThrottleM && Math.Sign(f) == sign) return new CoachReason(CoachReasonKind.Throttle, f);
+        else if (r.Throttle is { } f && Math.Abs(f) >= SameThrottleM && Math.Sign(f) == sign) return new CoachReason(CoachReasonKind.Throttle, f);
         return slow is { } s && Math.Sign(-s.Amount) == sign ? s : null;
     }
 
@@ -316,9 +361,35 @@ internal sealed class CoachPlan
 
     public static double PieceTime(LapTrace lap, double from, double to) => lap.TimeAt(to) - lap.TimeAt(from);
 
-    private static double? FirstOnset(IReadOnlyList<double> onsets, double after, double upTo)
+    private static double? BrakeFor(LapTrace lap, IReadOnlyList<double> onsets, PlanTurn t)
     {
-        foreach (double d in onsets) if (d > after && d <= upTo) return d;
+        var speed = lap[TraceChannel.Speed]!;
+        double? pick = null;
+        double most = double.MinValue;
+        for (int k = 0; k < onsets.Count; k++)
+        {
+            double d = onsets[k];
+            if (d <= t.PrevApex || d > t.Apex) continue;
+            double until = k + 1 < onsets.Count && onsets[k + 1] <= t.Apex ? onsets[k + 1] : t.Apex;
+            int a = Math.Clamp((int)(d / lap.StepM), 0, speed.Length - 1), b = Math.Clamp((int)(until / lap.StepM), a, speed.Length - 1);
+            double low = speed[a];
+            for (int i = a; i <= b; i++) if (speed[i] < low) low = speed[i];
+            if (speed[a] - low > most) { most = speed[a] - low; pick = d; }
+        }
+        return pick;
+    }
+
+    private static double? ThrottleFor(LapTrace lap, PlanTurn t) => ThrottleFor(lap, Lowest(lap[TraceChannel.Speed]!, lap.StepM, t).At, t.To, ThrottleOn, ThrottleHeldM);
+
+    internal static double? ThrottleFor(LapTrace lap, double apex, double to, double level, double heldM)
+    {
+        var th = lap[TraceChannel.Throttle]!;
+        int a = Math.Max(0, (int)(apex / lap.StepM)), b = Math.Min(th.Length - 1, (int)(to / lap.StepM)), need = Math.Max(1, (int)Math.Round(heldM / lap.StepM)), run = 0;
+        for (int i = a; i <= b; i++)
+        {
+            if (th[i] >= level) { if (++run >= need) return (i - need + 1) * lap.StepM; }
+            else run = 0;
+        }
         return null;
     }
 
@@ -330,13 +401,13 @@ internal sealed class CoachPlan
         return null;
     }
 
-    public static (double Speed, double At) Lowest(double[] speed, double step, double apex)
+    public static (double Speed, double At) Lowest(double[] speed, double step, PlanTurn t)
     {
-        int a = Math.Max(0, (int)((apex - ApexWindowM) / step)), b = Math.Min(speed.Length - 1, (int)((apex + ApexWindowM) / step));
+        int a = Math.Max(0, (int)(Math.Max(t.From, t.Apex - ApexWindowM) / step)), b = Math.Min(speed.Length - 1, (int)(Math.Min(t.To, t.Apex + ApexWindowM) / step));
         double low = double.MaxValue;
         int at = a;
         for (int i = a; i <= b; i++) if (speed[i] < low) { low = speed[i]; at = i; }
-        return low == double.MaxValue ? (0, apex) : (low, at * step);
+        return low == double.MaxValue ? (0, t.Apex) : (low, at * step);
     }
 
     private static double Slowest(double[] speed, double step, double from, double to)
@@ -348,7 +419,9 @@ internal sealed class CoachPlan
         return at * step;
     }
 
-    public static List<(double From, double To)> Bends(double[] x, double[] y, double step)
+    public static List<(double From, double To)> Bends(double[] x, double[] y, double step) => Bends(Curve(x, y, step), step);
+
+    private static double[] Curve(double[] x, double[] y, double step)
     {
         int n = Math.Min(x.Length, y.Length), h = Math.Max(1, (int)Math.Round(HeadingSpanM / step));
         var k = new double[n];
@@ -357,6 +430,28 @@ internal sealed class CoachPlan
             double d = Math.Atan2(y[i + h] - y[i], x[i + h] - x[i]) - Math.Atan2(y[i] - y[i - h], x[i] - x[i - h]);
             k[i] = Math.Atan2(Math.Sin(d), Math.Cos(d)) * 180 / Math.PI / (h * step);
         }
+        return k;
+    }
+
+    private static double[] Middle(IReadOnlyList<double[]> rows)
+    {
+        int n = rows.Min(r => r.Length);
+        var middle = new double[n];
+        var column = new double[rows.Count];
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = 0; j < column.Length; j++) column[j] = rows[j][i];
+            Array.Sort(column);
+            middle[i] = column[column.Length / 2];
+        }
+        return middle;
+    }
+
+    private static double Median(IEnumerable<double> values) => Median(values.ToList());
+
+    private static List<(double From, double To)> Bends(double[] k, double step)
+    {
+        int n = k.Length;
         var segs = new List<(int A, int B)>();
         int s = -1;
         for (int i = 0; i < n; i++)

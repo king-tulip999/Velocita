@@ -93,6 +93,10 @@ public sealed record TimedRaceInput
     public required double LeaderLapTimeSeconds { get; init; }
     public required double PlayerLapProgress { get; init; }
     public required double PlayerLapTimeSeconds { get; init; }
+    public bool LeaderTimingUnknown { get; init; }
+    public double? LeaderLapTimeFastestSeconds { get; init; }
+    public double? LeaderLapTimeSlowestSeconds { get; init; }
+    public double? PlayerLapTimeFastestSeconds { get; init; }
     public bool WhiteFlagObserved { get; init; }
     public bool CheckeredFlagObserved { get; init; }
     public bool LeaderFinished { get; init; }

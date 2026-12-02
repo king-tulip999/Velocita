@@ -7,12 +7,14 @@ internal sealed record LapStats(int Count, double Best, double Average, double M
 
 internal static class LapMath
 {
+    public const double OutlierShare = 1.07;
+
     public static LapStats? Stats(IReadOnlyList<LapRecord> laps, int window)
     {
         var use = laps.Skip(Math.Max(0, laps.Count - Math.Max(1, window))).Where(l => l.Clean && !l.PitLap && !l.Caution).Select(l => l.Time).ToList();
         if (use.Count == 0) return null;
         double median = Median(use);
-        use = use.Where(t => t <= median * 1.07).ToList();
+        use = use.Where(t => t <= median * OutlierShare).ToList();
         if (use.Count == 0) return null;
         double avg = use.Average();
         double sd = Math.Sqrt(use.Sum(t => (t - avg) * (t - avg)) / use.Count);

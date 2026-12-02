@@ -104,10 +104,10 @@ internal static class HudFlags
         g.FillPolygon(brush, q);
     }
 
-    public static FlagKind BannerKind(RaceFlags flags)
+    public static FlagKind BannerKind(RaceFlags flags, bool race = true)
     {
         var k = RaceControl.Top(flags);
-        if (k == FlagKind.Green && !flags.HasFlag(RaceFlags.StartGo)) return FlagKind.None;
+        if (k == FlagKind.Green && race && !flags.HasFlag(RaceFlags.StartGo)) return FlagKind.None;
         return HasPicture(k) ? k : FlagKind.None;
     }
 

@@ -178,7 +178,7 @@ internal sealed class CoachLive
                 var traces = stats.Traces;
                 if (traces is null) { _noStats = true; return; }
                 var clean = traces.Recent(car, track, config, ReadLaps, KeptLaps, null).Clean;
-                var plan = CoachPlan.Build(clean);
+                var plan = CoachPlan.Build(clean, _plan);
                 if (_key != key) return;
                 _cleanLaps = clean.Count;
                 _plan = plan;

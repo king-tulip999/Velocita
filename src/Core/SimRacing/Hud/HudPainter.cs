@@ -199,9 +199,15 @@ internal sealed class HudPainter : IDisposable
 
     public bool Spilled { get; private set; }
 
+    public bool DroppedParts { get; set; }
+
     public float MinWidth { get; private set; }
 
     public void NeedBelow(RectangleF area, float content) => Need(Bounds.Width, area.Y + content + Math.Max(0, Bounds.Bottom - area.Bottom));
+
+    public float LeastHeight { get; private set; }
+
+    public void NeedAtLeast(float height) => LeastHeight = Math.Max(LeastHeight, MathF.Ceiling(height + _inset.Y + _far.Y));
 
     public void NeedWidth(float width) => MinWidth = Math.Max(MinWidth, MathF.Ceiling(width + _inset.X + _far.X));
 
@@ -253,7 +259,9 @@ internal sealed class HudPainter : IDisposable
         _far = PointF.Empty;
         _insets.Clear();
         Needed = null;
+        LeastHeight = 0;
         Spilled = false;
+        DroppedParts = false;
         MinWidth = 0;
         Items?.Clear();
         _panels.Clear();

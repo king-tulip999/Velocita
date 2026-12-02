@@ -5,7 +5,6 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Core.Config;
 using Core.Controls;
-using Core.Hotkeys;
 using Core.Plugins;
 using Core.Plugins.BuiltIn;
 using Core.Services;
@@ -39,10 +38,8 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
     private readonly TextBlock _status = TextFit.TipWhenTrimmed(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap, MaxWidth = 300 });
     private readonly StackPanel _titleTools = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     private readonly ContentControl _layoutSlot = new() { Focusable = false, VerticalAlignment = VerticalAlignment.Center };
-    private Border _statusChip = new();
     private FrameworkElement? _offBanner;
     private CheckBox? _power;
-    private (string, string, string) _statusShown;
     private Border _segments = new();
     private int _tab;
     private bool _shown;
@@ -64,15 +61,13 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         _status.VerticalAlignment = VerticalAlignment.Center;
         _status.Margin = new Thickness(0, 0, 10, 0);
         _titleTools.Children.Add(_status);
-        _titleTools.Children.Add(_statusChip);
         if (!AppIdentity.SimHub) TitleSwitches();
 
         _segments = Ui.PageTabs(Tabs, 0, i => { _tab = i; Build(); Motion.FadeIn(_body); }, "hudtabs");
         _segments.HorizontalAlignment = HorizontalAlignment.Left;
         var bar = new TabBarRow();
         bar.Children.Add(_segments);
-        _layoutSlot.Margin = new Thickness(19, 0, 0, 0);
-        bar.Children.Add(_layoutSlot);
+        bar.Children.Add(AppIdentity.SimHub ? _layoutSlot : _titleTools);
         var tabRow = Ui.TabBar(_segments, bar);
         if (!AppIdentity.SimHub)
         {
@@ -100,7 +95,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         System.Windows.Automation.AutomationProperties.SetName(power, "iRacing Overlay");
     }
 
-    public FrameworkElement TitleTools => _titleTools;
+    public FrameworkElement TitleTools => AppIdentity.SimHub ? _titleTools : _layoutSlot;
 
     private FrameworkElement OffBanner()
     {
@@ -137,8 +132,6 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
     }
 
     private readonly StackPanel _arrange = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-    private Button? _editLayout;
-
     private void RefreshArrange()
     {
         _arrange.Children.Clear();
@@ -153,14 +146,6 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
             _arrange.Children.Add(Ui.LabeledButton("I.Check", "Done arranging", () => { Host?.EndEdit(keep: true); RefreshArrange(); }, "PrimaryButton"));
             return;
         }
-        bool all = h?.ShowingAll == true;
-        var showAll = Ui.LabeledButton("I.Play", all ? "Hide all" : "Show all", () => { Host?.SetShowAll(!(Host?.ShowingAll ?? false)); RefreshStatus(); RefreshArrange(); },
-            all ? "SelectedButton" : "GhostButton");
-        showAll.IsEnabled = h is not null;
-        showAll.ToolTip = "Puts every widget on screen and changes each one's style every minute. Not saved.";
-        showAll.Margin = Ui.AfterButton;
-        if (AppIdentity.DevBuild) _arrange.Children.Add(showAll);
-        if (_app.Demo) return;
         bool simulating = h?.Preview == true;
         var simulate = Ui.LabeledButton("I.Play", simulating ? "Stop simulating" : "Simulate data", () => { Host?.SetPreview(!(Host?.Preview ?? false)); RefreshStatus(); RefreshArrange(); },
             simulating ? "SelectedButton" : "GhostButton");
@@ -170,30 +155,12 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         ToolTipService.SetShowOnDisabled(simulate, true);
         simulate.Margin = Ui.AfterButton;
         _arrange.Children.Add(simulate);
-        _editLayout = Ui.LabeledButton("I.Pencil", "Edit layout", () => { if (Host is { } hud) HudQuickEditor.Toggle(_app, hud); });
-        _editLayout.Margin = Ui.AfterButton;
-        ToolTipService.SetShowOnDisabled(_editLayout, true);
-        SyncEditLayout();
-        _arrange.Children.Add(_editLayout);
         var arrange = Ui.LabeledButton("I.Move", "Arrange on screen", () => { Host?.BeginEdit(); RefreshArrange(); });
         arrange.IsEnabled = !_app.Demo && h is not null;
         arrange.ToolTip = _app.Demo ? "Not with demo data (no widgets are put on screen)"
             : "Drag widgets to move them, drag a corner to scale them (Alt = no snapping). The bar at the top of the screen has Undo, Snap and Done.";
         ToolTipService.SetShowOnDisabled(arrange, true);
         _arrange.Children.Add(arrange);
-    }
-
-    private void SyncEditLayout()
-    {
-        if (_editLayout is not { } b) return;
-        bool on = !_app.Demo && Host?.OnScreen == true;
-        if (b.IsEnabled != on) b.IsEnabled = on;
-        var shown = on ? Visibility.Visible : Visibility.Collapsed;
-        if (b.Visibility != shown) b.Visibility = shown;
-        string key = S.QuickEditHotkey is { Length: > 0 } k ? $" ({Hotkey.Display(k)})" : "";
-        b.ToolTip = _app.Demo ? "Not with demo data (no widgets are put on screen)"
-            : on ? $"Opens the overlay editor over the game: the widgets on screen, their settings, undo, snap{key}"
-            : $"Opens once the overlay is on screen: in a session, or with Simulate data{key}";
     }
 
     private RaceHudSettings S => _app.Config.SimRacing.Hud;
@@ -293,32 +260,11 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
 
     private void RefreshStatus()
     {
-        SyncEditLayout();
         if (_offBanner is not null) _offBanner.Visibility = S.Enabled ? Visibility.Collapsed : Visibility.Visible;
         if (_power is not null) _power.Visibility = S.Enabled ? Visibility.Visible : Visibility.Collapsed;
         if (_power is not null && _power.IsChecked != S.Enabled) _power.IsChecked = S.Enabled;
-        var t = _app.Telemetry;
         var h = Host;
-        var (text, soft, deep) = !S.Enabled && !AppIdentity.SimHub ? ("Off", "DangerSoft", "Danger")
-            : t.Simulated && _app.Demo ? ("Simulated (demo)", "PlumSoft", "PlumDeep")
-            : t.Status switch
-            {
-                SimStatus.Connected => (h?.Preview == true ? "Preview" : "iRacing connected", "SageSoft", "SageDeep"),
-                SimStatus.Waiting => ("iRacing loading", "WarnSoft", "WarnDeep"),
-                _ => ("Waiting for iRacing", "SlateSoft", "SlateDeep"),
-            };
-        if (_statusChip.Parent is Panel parent && (text, soft, deep) != _statusShown)
-        {
-            var chip = Ui.Chip(text, soft, deep);
-            chip.BorderThickness = new Thickness(0);
-            chip.Margin = new Thickness(0);
-            chip.VerticalAlignment = VerticalAlignment.Center;
-            int i = parent.Children.IndexOf(_statusChip);
-            parent.Children.RemoveAt(i);
-            parent.Children.Insert(i, chip);
-            _statusChip = chip;
-            _statusShown = (text, soft, deep);
-        }
+        _widgets?.SyncTelemetry();
         string why = h?.PickedForCar is { Length: > 0 } car ? $"Layout picked for {car} · " : "";
         string state = h?.OnScreen == true ? (why.Length == 0 ? "On screen" : "on screen") : ShowWhenText(why.Length == 0);
         _status.Text = _app.Demo || !S.Enabled || AppIdentity.SimHub ? ""
@@ -342,7 +288,6 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         _alertGroups = null;
         _widgets = null;
         _layoutPick = null;
-        _layoutSlot.Content = null;
         _body.Child = _tab switch
         {
             AlertsTabIndex => AlertsTab(),
@@ -419,7 +364,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
             ToolTipService.SetShowOnDisabled(rename, true);
             ToolTipService.SetShowOnDisabled(delete, true);
         }
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var layoutLabel = Ui.Text("Layout", "H3");
         layoutLabel.VerticalAlignment = VerticalAlignment.Center;
         layoutLabel.Margin = new Thickness(0, 0, 10, 0);
@@ -436,8 +381,14 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         FillCars();
         if (!AppIdentity.SimHub)
         {
-            root.Children.Add(_carsCard);
-            _layoutSlot.Content = row;
+            var layoutCard = new Tile { Style = Ui.Res<Style>("Card"), Margin = new Thickness(0, 0, Ui.PanelSpacing, Ui.PanelSpacing), Padding = new Thickness(13, 6, 13, 6), Child = row };
+            var panels = new Grid();
+            panels.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            panels.ColumnDefinitions.Add(new ColumnDefinition());
+            Grid.SetColumn(_carsCard, 1);
+            panels.Children.Add(layoutCard);
+            panels.Children.Add(_carsCard);
+            root.Children.Add(panels);
         }
 
         _widgets = new RaceHudWidgets(_app, this);
@@ -447,8 +398,6 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
 
     private Tile? _carsCard;
 
-    private bool _carsOpen;
-    private const int CarsFolded = 8;
 
     private void FillCars()
     {
@@ -492,30 +441,14 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         bar.Children.Add(isDefault);
 
         var stack = bar;
-        var entries = layout.Classes.Select(c => (Text: $"{c} class", Remove: (Action)(() => layout.Classes.RemoveAll(x => string.Equals(x, c, StringComparison.OrdinalIgnoreCase)))))
-            .Concat(layout.Cars.Select(c => (Text: c, Remove: (Action)(() => layout.Cars.RemoveAll(x => string.Equals(x, c, StringComparison.OrdinalIgnoreCase))))))
-            .ToList();
         var chips = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(chips, 1);
         bar.Children.Add(chips);
-        if (entries.Count == 0)
-        {
-            var none = new TextBlock { Text = isTheDefault ? "Every car not in another layout" : "No classes or cars", Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-            chips.Children.Add(none);
-        }
-        if (entries.Count > 0)
-        {
-            var tags = chips;
-            bool folded = !_carsOpen && entries.Count > CarsFolded;
-            foreach (var (text, remove) in folded ? entries.Take(CarsFolded - 1) : entries) tags.Children.Add(CarTag(text, remove));
-            if (entries.Count > CarsFolded)
-            {
-                var more = Ui.LabeledButton(_carsOpen ? "I.ChevronUp" : "I.ChevronDown",
-                    _carsOpen ? "Show fewer" : $"{entries.Count - CarsFolded + 1} more", () => { _carsOpen = !_carsOpen; FillCars(); });
-                more.Margin = new Thickness(0, 3, 6, 3);
-                tags.Children.Add(more);
-            }
-        }
+        var parts = new List<string>();
+        if (layout.Classes.Count > 0) parts.Add(RaceFormat.Count(layout.Classes.Count, "class"));
+        if (layout.Cars.Count > 0) parts.Add(RaceFormat.Count(layout.Cars.Count, "car"));
+        string used = parts.Count > 0 ? string.Join(", ", parts) : isTheDefault ? "Every car not in another layout" : "No classes or cars";
+        chips.Children.Add(new TextBlock { Text = used, Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
         addCars.Margin = new Thickness(0, 3, 0, 3);
         chips.Children.Add(addCars);
         _carsCard.Child = stack;
@@ -540,28 +473,6 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         });
         var dialog = Ui.Dialog(_window, $"Classes and cars for “{layout.Name}”", "Ticking one that's on another layout moves it here.", picker, buttons, width: CarPickWidth);
         _ = _window.ShowModal(dialog);
-    }
-
-    private FrameworkElement CarTag(string label, Action removeIt)
-    {
-        var text = TextFit.TipWhenTrimmed(new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 260 });
-        var remove = Ui.IconButton("I.X", $"Stop using this layout for {label}", () =>
-        {
-            removeIt();
-            Changed();
-            FillCars();
-        }, "QuietIconButton");
-        remove.Margin = new Thickness(2, 0, 0, 0);
-        remove.VerticalAlignment = VerticalAlignment.Center;
-        var inside = new DockPanel();
-        DockPanel.SetDock(remove, Dock.Right);
-        inside.Children.Add(remove);
-        inside.Children.Add(text);
-        var tile = Hairline.Frame(new Tile { Style = Ui.Res<Style>("Inset"), Padding = new Thickness(10, 0, 0, 0), Child = inside });
-        tile.SetResourceReference(Border.BorderBrushProperty, "Line");
-        tile.Margin = new Thickness(0, 3, 6, 3);
-        tile.VerticalAlignment = VerticalAlignment.Center;
-        return tile;
     }
 
     private Button? _layoutKeys;
@@ -1056,7 +967,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
             Ui.SettingRow("Grid spacing", app.Demo ? "The grid is shown over your screens while you adjust it (not with demo data)." : "Shown over your screens while you adjust it.", grid),
             Ui.SettingRow("Arrange on screen keybind", "Starts and ends arranging, like the Arrange on screen button at the top.",
                 KeyBox(app, "hud.edit", () => S.EditHotkey, k => S.EditHotkey = k, "Arrange on screen keybind")),
-            Ui.SettingRow("Edit layout keybind", "Opens the overlay editor over the game, like the Edit layout button at the top.",
+            Ui.SettingRow("Edit layout keybind", "Opens the overlay editor over the game.",
                 KeyBox(app, "hud.quickedit", () => S.QuickEditHotkey, k => S.QuickEditHotkey = k, "Edit layout keybind"))));
 
         return root;

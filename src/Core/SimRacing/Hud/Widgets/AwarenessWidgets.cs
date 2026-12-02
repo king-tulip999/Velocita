@@ -45,7 +45,7 @@ internal sealed class TrafficWidget : HudWidget
         var f = v.Frame;
         int me = f.PlayerCarIdx;
         _cars.Clear();
-        if ((uint)me >= TelemetryFrame.MaxCars) return 0;
+        if ((uint)me >= TelemetryFrame.MaxCars || f.AloneOnTrack) return 0;
         double window = v.Options.Number("window");
         bool same = v.Options.Bool("sameClass");
         int myClass = FieldOrder.ClassOf(f, me);

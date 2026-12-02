@@ -53,6 +53,11 @@ internal sealed class SessionInfo
     public double? TrackLengthKm { get; init; }
     public double? PitSpeedLimitKph { get; init; }
     public int? IncidentLimit { get; init; }
+    public int? IncidentWarningFirst { get; init; }
+    public int? IncidentWarningEvery { get; init; }
+
+    public int? NextIncidentLimit(int incidents) => Core.SimRacing.Race.IncidentLimits.Next(incidents, IncidentWarningFirst, IncidentWarningEvery, IncidentLimit);
+
     public string EventType { get; init; } = "";
     public string Category { get; init; } = "";
     public int? SeriesId { get; init; }
@@ -273,6 +278,8 @@ internal sealed class SessionInfo
             PitSpeedLimitKph = SessionYaml.Num(weekend, "TrackPitSpeedLimit") is > 0 and var pit ? pit : null,
             IncidentLimit = SessionYaml.Str(weekend, "WeekendOptions", "IncidentLimit") is { } lim && !lim.Equals("unlimited", StringComparison.OrdinalIgnoreCase)
                 ? SessionYaml.Int(weekend, "WeekendOptions", "IncidentLimit") : null,
+            IncidentWarningFirst = SessionYaml.Int(weekend, "WeekendOptions", "IncidentWarningInitialLimit") is > 0 and var warningFirst ? warningFirst : null,
+            IncidentWarningEvery = SessionYaml.Int(weekend, "WeekendOptions", "IncidentWarningSubsequentLimit") is > 0 and var warningEvery ? warningEvery : null,
             EventType = SessionYaml.Str(weekend, "EventType") ?? "",
             Category = SessionYaml.Str(weekend, "Category") ?? "",
             SeriesId = SessionYaml.Int(weekend, "SeriesID"),

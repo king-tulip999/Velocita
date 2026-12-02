@@ -116,6 +116,7 @@ internal static class HudTable
             rank[i] = Rank(c.Id);
         }
         var (kept, widths) = Layout(natural, flex, position, width, keep, rank);
+        if (kept.Count < count) p.DroppedParts = true;
         if (p.Overflow is { } overflow)
             for (int i = 0; i < count; i++)
                 if (!kept.Contains(i)) overflow.Add((key, columns[i].Id));
@@ -370,8 +371,8 @@ internal static class HudTable
         var pal = p.P;
         float th = Math.Min(box.Height - 4, p.LineHeight(p.Tiny) + 5);
         var tag = new RectangleF(box.Right - tw, box.Y + (box.Height - th) / 2, tw, th);
-        var fill = pro ? pal.Accent : HudPalette.Alpha(Color.White, 26);
-        p.Fill(tag, dim ? HudPalette.Alpha(fill, 150) : fill, 2);
+        var fill = pro ? HudPalette.Alpha(pal.Accent, dim ? 150 : 255) : HudPalette.Alpha(Color.White, dim ? 14 : 26);
+        p.Fill(tag, fill, 2);
         p.Text(pro ? "PRO" : "AM", p.Tiny, pro ? HudPalette.On(pal.Accent) : HudPalette.Alpha(Color.White, dim ? 150 : 255), tag, HAlign.Center, VAlign.Center, false);
         return rest;
     }
@@ -712,11 +713,11 @@ internal static class FieldColumns
                     return pitShow switch
                     {
                         "stops" => r.StopsOf(car) is > 0 and var n ? new Cell(PooledText.Number("", n, "×"), pal.Muted) : None,
-                        "since" => r.LastPitLap(car) is not null ? new Cell(PooledText.Number("", r.StintLapsOf(car), " L"), pal.Muted) : None,
+                        "since" => r.LastPitLap(car) is not null && r.StintLapsOf(car) is { } since ? new Cell(PooledText.Number("", since, " L"), pal.Muted) : None,
                         _ => r.LastPitLap(car) is { } lap ? new Cell(PooledText.Number("L", lap), pal.Muted) : None,
                     };
                 });
-            case "stint": return new Column(id, "STINT", "00 L", HAlign.Right, car => new Cell(PooledText.Number("", r.StintLapsOf(car), " L"), pal.Muted));
+            case "stint": return new Column(id, "STINT", "00 L", HAlign.Right, car => r.StintLapsOf(car) is { } stint ? new Cell(PooledText.Number("", stint, " L"), pal.Muted) : None);
             case "tire":
                 return new Column(id, "TIRE", "W", HAlign.Center, car => TireLetters.Of(f, car) is not { } letter ? None : new Cell(letter, letter switch
                 {
@@ -833,7 +834,7 @@ internal sealed class RelativeWidget : HudWidget
         finally
         {
             var outer = p.EndInset();
-            var kind = v.Frame.Status == SimStatus.Connected ? HudFlags.BannerKind(v.Frame.Flags) : FlagKind.None;
+            var kind = v.Frame.Status == SimStatus.Connected ? HudFlags.BannerKind(v.Frame.Flags, v.Frame.SessionKind == SessionKind.Race) : FlagKind.None;
             if (kind == FlagKind.None && p.IsPreview) kind = FlagKind.Yellow;
             HudFlags.DrawBanner(p, outer, kind, banner, spare);
             if (t > 0) p.Region("flag", new RectangleF(outer.X, outer.Y, outer.Width - spare, t));
@@ -995,11 +996,14 @@ internal sealed class StandingsWidget : HudWidget
     private readonly List<Column> _cols = new();
     private readonly List<StandingRow> _shown = new();
     private readonly List<List<StandingRow>> _single = new(), _blocks = new(), _grouped = new(), _freeBlocks = new();
-    private readonly List<int> _blockClasses = new(), _blockOrder = new();
+    private readonly List<int> _blockClasses = new(), _blockOrder = new(), _blockCars = new();
     private readonly List<(double Order, int Min, int Tier)> _blockKeys = new();
+    private readonly List<List<StandingRow>> _fitted = new();
+    private static readonly List<StandingRow> NoRows = new();
+    private bool[] _stays = new bool[8];
     private Comparison<int>? _byBlockKey;
 
-    private List<List<StandingRow>> Blocks(TelemetryFrame f, List<StandingRow> standings, bool fastestFirst, bool proAm)
+    internal List<List<StandingRow>> Blocks(TelemetryFrame f, List<StandingRow> standings, bool fastestFirst, bool proAm)
     {
         foreach (var used in _grouped) { used.Clear(); _freeBlocks.Add(used); }
         _grouped.Clear();
@@ -1024,8 +1028,7 @@ internal sealed class StandingsWidget : HudWidget
         _blockOrder.Clear();
         for (int i = 0; i < _grouped.Count; i++)
         {
-            var rows = _grouped[i];
-            double order = fastestFirst ? f.Session.ByCar.GetValueOrDefault(rows[0].CarIdx)?.ClassEstLapTime ?? double.MaxValue : 0;
+            double order = fastestFirst ? FieldOrder.FastestClassLapTime(f.Session, _blockClasses[i] >> 1) : 0;
             int min = int.MaxValue;
             for (int j = 0; j < _grouped.Count; j++)
                 if (_blockClasses[j] >> 1 == _blockClasses[i] >> 1)
@@ -1224,28 +1227,47 @@ internal sealed class StandingsWidget : HudWidget
             : blocks;
         int top = o.Int("top"), otherTop = o.Int("otherTop"), around = o.Int("around");
         int fit = top + around + 1;
-        bool mineFound = false;
-        int filled = 0, othersRows = 0;
-        foreach (var block in pickFrom)
+        int mineAt = -1, filled = 0;
+        for (int b = 0; b < pickFrom.Count; b++)
         {
+            var block = pickFrom[b];
             bool mine = false;
             foreach (var s in block) if (s.CarIdx == me) { mine = true; break; }
             if (block.Count > 0) filled++;
-            if (mine) mineFound = true;
-            else
-            {
-                othersRows += Math.Min(otherTop, block.Count);
-                if (group) fit += Math.Min(otherTop, block.Count);
-            }
+            if (mine) mineAt = b;
+            else if (group) fit += Math.Min(otherTop, block.Count);
         }
+        bool mineFound = mineAt >= 0;
         if (!mineFound && group && pickFrom.Count > 0) fit -= Math.Min(otherTop, pickFrom[0].Count);
         float dividers = o.Choice("divider") != "none" ? BreakRoom(p) : 0;
-        int roomRows = (int)((area.Height - headH - dividers - (group ? filled * (classHead + underHead + blockPad * 2) : 0)) / rowH);
-        if ((p.FillHeight ? roomRows - othersRows < top + 2 : roomRows - othersRows < 2) && group && mineFound && filled > 1)
+        float classRoom = classHead + underHead + blockPad * 2, rowsRoom = area.Height - headH - dividers;
+        int roomRows = (int)((rowsRoom - (group ? filled * classRoom : 0)) / rowH);
+        if (group && filled > 1)
         {
-            pickFrom = pickFrom.Select(b => b.Any(r => r.CarIdx == me) ? b : new List<StandingRow>()).ToList();
+            int floor = Math.Min(otherTop, MinPerClass);
+            float least = area.Y - whole.Y + whole.Bottom - area.Bottom + headH + dividers;
+            for (int b = 0; b < pickFrom.Count; b++)
+                if (pickFrom[b].Count > 0) least += classRoom + rowH * Math.Min(b == mineAt ? MinPerClass : floor, pickFrom[b].Count);
+            p.NeedAtLeast(least);
+        }
+        if (group && mineFound && filled > 1)
+        {
+            _blockCars.Clear();
+            foreach (var block in pickFrom) _blockCars.Add(block.Count);
+            if (_stays.Length < pickFrom.Count) _stays = new bool[pickFrom.Count];
+            otherTop = FitClasses(_blockCars, mineAt, rowsRoom, rowH, classRoom, p.FillHeight ? top + 2 : 2, otherTop, _stays);
             fit = top + around + 1;
-            roomRows = (int)((area.Height - headH - dividers - (classHead + underHead + blockPad * 2)) / rowH);
+            filled = 0;
+            _fitted.Clear();
+            for (int b = 0; b < pickFrom.Count; b++)
+            {
+                _fitted.Add(_stays[b] ? pickFrom[b] : NoRows);
+                if (!_stays[b]) continue;
+                filled++;
+                if (b != mineAt) fit += Math.Min(otherTop, pickFrom[b].Count);
+            }
+            pickFrom = _fitted;
+            roomRows = (int)((rowsRoom - filled * classRoom) / rowH);
         }
         if ((p.FillHeight || roomRows < fit) && roomRows > 0 && roomRows != fit)
         {
@@ -1388,8 +1410,8 @@ internal sealed class StandingsWidget : HudWidget
                 case "sof": if (Strips.StrengthOfFieldCached(f.Session, classId) is { } sof) part = PooledText.Concat("SOF ", RaceFormat.IRating(sof)); break;
                 case "laps":
                     int leader = block[0].CarIdx;
-                    if (f.CurrentSession?.Laps is not > 0 && f.SessionTimeRemain is { } left && v.Race.PaceOf(leader) is { } pace && pace > 0)
-                        part = RaceFormat.About(RaceFormat.Count((long)(f.CarLapCompleted[leader] + Math.Ceiling(left / pace) + 1), "lap"));
+                    if (f.CurrentSession?.Laps is not > 0 && f.SessionTimeRemain is { } left && LeaderTotalLaps(f.CarLapCompleted[leader], left, v.Race.PaceOf(leader)) is { } total)
+                        part = RaceFormat.About(RaceFormat.Count(total, "lap"));
                     break;
             }
             if (part is null) continue;
@@ -1400,6 +1422,9 @@ internal sealed class StandingsWidget : HudWidget
         return t.Done();
     }
 
+    internal static long? LeaderTotalLaps(int lapsDone, double timeLeft, double? pace) =>
+        lapsDone >= 0 && pace is > 0 ? lapsDone + (long)Math.Ceiling(timeLeft / pace.Value) + 1 : null;
+
     private static int IndexOf(HudView v, int car)
     {
         var list = v.Race.Standings;
@@ -1408,6 +1433,39 @@ internal sealed class StandingsWidget : HudWidget
     }
 
     private static float BreakRoom(HudPainter p) => 7 * p.Density;
+
+    internal const int MinPerClass = 3;
+
+    public static int FitClasses(IReadOnlyList<int> cars, int mine, float room, float rowHeight, float classRoom, int wantMine, int otherTop, bool[] stays)
+    {
+        for (int i = 0; i < cars.Count; i++) stays[i] = cars[i] > 0;
+        int want = Math.Min(cars[mine], wantMine), least = Math.Min(want, MinPerClass);
+        int floor = Math.Max(1, Math.Min(otherTop, MinPerClass));
+        for (int each = Math.Max(floor, otherTop); each >= floor; each--)
+            if (RowsLeftForMine(cars, mine, room, rowHeight, classRoom, each, stays) >= want) return each;
+        if (RowsLeftForMine(cars, mine, room, rowHeight, classRoom, floor, stays) >= least) return floor;
+        while (RowsLeftForMine(cars, mine, room, rowHeight, classRoom, floor, stays) < least)
+        {
+            int farthest = -1;
+            for (int i = 0; i < cars.Count; i++)
+                if (i != mine && stays[i] && (farthest < 0 || Math.Abs(i - mine) >= Math.Abs(farthest - mine))) farthest = i;
+            if (farthest < 0) break;
+            stays[farthest] = false;
+        }
+        return floor;
+    }
+
+    private static int RowsLeftForMine(IReadOnlyList<int> cars, int mine, float room, float rowHeight, float classRoom, int each, bool[] stays)
+    {
+        int classes = 0, others = 0;
+        for (int i = 0; i < cars.Count; i++)
+        {
+            if (!stays[i]) continue;
+            classes++;
+            if (i != mine) others += Math.Min(each, cars[i]);
+        }
+        return (int)((room - classes * classRoom) / rowHeight) - others;
+    }
 
     public static List<List<(StandingRow Row, int Index)>> Pick(List<List<StandingRow>> blocks, int fit, int top, int otherTop, int player, int around = -1)
     {
@@ -1594,8 +1652,9 @@ internal static class Strips
                 case "inc":
                     if (f.Incidents is { } inc)
                     {
-                        bool close = f.Session.IncidentLimit is { } l && inc >= l - v.Race.Alerts.Threshold("incidents.limit");
-                        items.Add(("INC", f.Session.IncidentLimit is { } lim ? PooledText.Number("", inc, "x / ", lim, "x") : PooledText.Number("", inc, "x"), close ? p.P.DangerText : null));
+                        int? nextLimit = f.Session.NextIncidentLimit(inc);
+                        bool close = nextLimit is { } l && inc >= l - v.Race.Alerts.Threshold("incidents.limit");
+                        items.Add(("INC", nextLimit is { } lim ? PooledText.Number("", inc, "x / ", lim, "x") : PooledText.Number("", inc, "x"), close ? p.P.DangerText : null));
                     }
                     else items.Add(("INC", missing, p.P.Faint));
                     break;

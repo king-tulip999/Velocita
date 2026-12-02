@@ -30,11 +30,11 @@ internal static class AlertCatalog
         new("pit.window", "Pit window open", "One more stop is now enough to finish.", AlertLevel.Info, true, DefaultCooldown: 600),
         new("pit.speed", "Pit speed limit exceeded", "Faster than the pit lane limit (plus the tolerance) on pit road.", AlertLevel.Critical, true, 0.5, Units.Kmh, 2, Sticky: true),
         new("pit.limiter", "Pit limiter off", "On pit road without the pit limiter (only cars that report it).", AlertLevel.Warning, true, DefaultCooldown: 10, Sticky: true),
-        new("traffic.faster", "Faster class approaching", "A car of a faster class is closer behind than the threshold and closing.", AlertLevel.Info, true, 2.0, Units.S, 25),
-        new("traffic.slower", "Slower class ahead", "Catching a car of a slower class (seconds until you reach it).", AlertLevel.Info, false, 3.0, Units.S, 25),
+        new("traffic.faster", "Faster class approaching", "A car of a faster class is closer behind than the threshold and closing. Stays until it's past you or drops back.", AlertLevel.Info, true, 2.0, Units.S, 25, Sticky: true),
+        new("traffic.slower", "Slower class ahead", "Catching a car of a slower class (seconds until you reach it). Stays until you're past it or it pulls away.", AlertLevel.Info, false, 3.0, Units.S, 25, Sticky: true),
         new("side.car", "Car alongside", "A call for every car alongside, from iRacing's spotter signal.", AlertLevel.Warning, false, DefaultCooldown: 0),
         new("flag.yellow", "Yellow / caution", "Local yellows and full-course cautions.", AlertLevel.Warning, true, DefaultCooldown: 15, Sticky: true),
-        new("flag.blue", "Blue flag", "A faster car wants to lap you.", AlertLevel.Info, true, DefaultCooldown: 30),
+        new("flag.blue", "Blue flag", "A faster car wants to lap you. Stays while the flag is out.", AlertLevel.Info, true, DefaultCooldown: 5, Sticky: true),
         new("flag.penalty", "Penalty / black flag", "Black flag, repair (meatball) or disqualification.", AlertLevel.Critical, true, DefaultCooldown: 5, Sticky: true),
         new("flag.white", "Last lap", "When the white flag comes out.", AlertLevel.Info, true, DefaultCooldown: 60),
         new("incidents.limit", "Incident limit close", "Incident points within the threshold of the session's limit.", AlertLevel.Warning, true, 4, "points", 120),
@@ -50,6 +50,7 @@ internal static class AlertCatalog
         new("engine.warning", "Engine warning", "Water / oil temperature or pressure, or fuel pressure warning from the car.", AlertLevel.Critical, true, DefaultCooldown: 30, Sticky: true),
         new("stint.limit", "Stint time", "Warns this many minutes before your stint (since leaving the pits) reaches Longest stint on the Fuel tab.", AlertLevel.Warning, true, 5, "min", 300),
         new("telemetry.lost", "Telemetry lost", "Data stopped arriving while driving.", AlertLevel.Warning, true, DefaultCooldown: 30, Sticky: true),
+        new("field.partial", "iRacing isn't sending every car", "Cars past iRacing's Max Cars or Connection type limit are lapping without their data reaching this PC, so they have no position, lap or pit data.", AlertLevel.Warning, true, DefaultCooldown: 600),
     };
 
     private static Dictionary<string, AlertDef>? _byId;
@@ -64,7 +65,7 @@ internal static class AlertCatalog
         ("flags", "Flags and penalties", "I.Flag", new[] { "flag.yellow", "flag.blue", "flag.white", "flag.penalty", "incidents.limit", "incident.new" }),
         ("laps", "Laps and position", "I.Trophy", new[] { "lap.pb", "lap.unclean", "pace.drop", "position.change", "track.limits" }),
         ("weather", "Weather", "I.Sun", new[] { "weather.rain", "weather.wet", "weather.trend" }),
-        ("car", "Car and telemetry", "I.Alert", new[] { "engine.warning", "telemetry.lost" }),
+        ("car", "Car and telemetry", "I.Alert", new[] { "engine.warning", "telemetry.lost", "field.partial" }),
     };
 }
 

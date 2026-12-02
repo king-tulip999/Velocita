@@ -123,6 +123,8 @@ internal sealed class TelemetryFrame
 
     public SessionEntry? CurrentSession => Session.Session(SessionNum);
 
+    public bool AloneOnTrack => CurrentSession?.Type.Contains("lone", StringComparison.OrdinalIgnoreCase) == true;
+
     public SessionKind SessionKind => CurrentSession?.Kind ?? SessionKind.Other;
 
     public bool Driving => Status == SimStatus.Connected && IsOnTrack && !IsReplayPlaying;

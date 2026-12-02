@@ -25,6 +25,18 @@ internal static class FieldOrder
 
     public static int ClassOf(TelemetryFrame f, int car) => f.Session.ByCar.TryGetValue(car, out var d) ? d.ClassId : 0;
 
+    public static double FastestClassLapTime(SessionInfo session, int classId)
+    {
+        double fastest = double.MaxValue;
+        var drivers = session.Drivers;
+        for (int i = 0; i < drivers.Count; i++)
+        {
+            var d = drivers[i];
+            if (d.Races && d.ClassId == classId && d.ClassEstLapTime is { } est && est < fastest) fastest = est;
+        }
+        return fastest;
+    }
+
     public static double? GapSeconds(TelemetryFrame f, int player, int car, EstProfile? profile = null)
     {
         double pp = f.CarLapDistPct[player], cp = f.CarLapDistPct[car];
@@ -182,6 +194,8 @@ internal static class FieldOrder
         int laps = 0;
         if (Distance(f, car) is { } dc && Distance(f, ahead) is { } da)
             laps = Math.Max(0, (int)Math.Floor(da - dc));
+        else if (f.CarLapCompleted[car] >= 0 && f.CarLapCompleted[ahead] >= 0)
+            laps = Math.Max(0, f.CarLapCompleted[ahead] - f.CarLapCompleted[car] - 1);
         if (f.HasCarF2Time && f.CarPosition[car] > 0 && f.CarPosition[ahead] > 0 && (f.CarF2Time[car] > 0 || f.CarF2Time[ahead] > 0))
             return (Math.Max(0, f.CarF2Time[car] - f.CarF2Time[ahead]), laps);
         if (Distance(f, car) is { } c && Distance(f, ahead) is { } a && LapTimeOf(f, car) is { } lap)

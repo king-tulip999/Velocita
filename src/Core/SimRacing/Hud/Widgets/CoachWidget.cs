@@ -12,7 +12,7 @@ namespace Core.SimRacing.Hud.Widgets;
 internal sealed class CoachWidget : HudWidget
 {
     public const string Strip = "strip", Call = "call", RacingLine = "line", Compare = "compare", Debrief = "debrief";
-    private const double BoardsM = 200, StraightM = 250, TrailM = 160, AheadM = 260, BehindM = 120, OnLineM = 0.5, LineRangeM = 4, BrakeRangeM = 30, SteerRangeDeg = 140;
+    private const double BoardsM = 200, PastBrakeM = 50, StraightM = 250, TrailM = 160, AheadM = 260, BehindM = 120, OnLineM = 0.5, LineRangeM = 4, BrakeRangeM = 30, SteerRangeDeg = 140;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
@@ -24,8 +24,8 @@ internal sealed class CoachWidget : HudWidget
             new HudChoice(Compare, "Compare", "Your pedals, steering, line and brake point against your best lap at this spot"),
             new HudChoice(Debrief, "Lap debrief", "Your pace and the turns where this lap lost the most")),
         TitleRow,
-        HudOption.Bool("pace", "Show pace", true, "Lap time, the gap to your best and how this lap compares with your usual"),
-        HudOption.Bool("pedals", "Show pedals", true),
+        HudOption.Bool("pace", "Show pace", true, "The lap time you're on for and the gap to your best"),
+        HudOption.Bool("pedals", "Show pedals", false, "Your brake and throttle next to your best lap's at this spot"),
         HudOption.Bool("next", "Show the turn coming up", true, "A small map of the next turn with your best's brake points"),
         HudOption.Bool("boards", "Show brake boards", true, "150, 100 and 50 counting down to where your best brakes"),
         HudOption.Bool("result", "Show the result after each turn", true),
@@ -93,14 +93,13 @@ internal sealed class CoachWidget : HudWidget
     private CoachPlan? _verdictPlan;
     private int _verdictGroup = -2;
     private double _verdictAt = double.MaxValue;
-    private string _verdict = "";
-    private double _vsUsual;
-    private int _groupsDone;
+    private string _verdict = "", _verdictTag = "";
+    private int _verdictTone;
     private readonly List<(string Label, double Lost, string Why)> _worst = new();
     private double _gained;
     private int _gainedTurns;
 
-    private readonly Dictionary<(CoachGroup Group, HudUnits Units), (string Title, string Detail, string Cost, string Amount)> _calls = new();
+    private readonly Dictionary<(CoachGroup Group, HudUnits Units), (string Title, string Detail, string Cost)> _calls = new();
     private readonly Dictionary<(string, int, Font), (string, string)> _splits = new();
     private PointF[] _points = new PointF[64];
     private double _viewAngle = double.NaN, _viewScale = 2.5;
@@ -257,39 +256,51 @@ internal sealed class CoachWidget : HudWidget
         }
         if (done == _verdictGroup) return;
         _verdictGroup = done;
-        _vsUsual = 0;
-        _groupsDone = 0;
         _worst.Clear();
         _gained = 0;
         _gainedTurns = 0;
         var picked = new List<CoachGroupResult>();
+        double toBest = 0;
         foreach (var g in plan.Groups)
         {
             if (g.Index > done) break;
-            if (CoachPlan.Pick(g, Result) is not { } r) continue;
+            if (CoachPlan.Pick(g, VsUsual) is not { } r) continue;
             picked.Add(r);
-            _vsUsual += g.Usual - r.Lost;
-            _groupsDone++;
+            toBest = r.Lost + g.Usual;
             foreach (var t in g.Turns)
-                if (Result(t) is { Lost: < -CoachPlan.EvenS } tr) { _gained += tr.Lost; _gainedTurns++; }
+                if (VsUsual(t) is { Lost: < -CoachPlan.EvenS } tr) { _gained += tr.Lost; _gainedTurns++; }
         }
         foreach (var r in picked.Where(r => r.Lost > CoachPlan.EvenS).OrderByDescending(r => r.Lost).Take(5))
             _worst.Add((r.Group.Label, r.Lost, r.Reason is { } why ? Short(why, v.Units) : ""));
-        _verdict = done < 0 ? "No turn finished yet this lap." : picked.LastOrDefault(r => r.Group.Index == done) is { } last ? Sentence(last, v.Units) : "";
+        var last = done < 0 ? null : picked.LastOrDefault(r => r.Group.Index == done);
+        _verdictTag = last is null ? "" : Tag(last, toBest) ?? "";
+        _verdictTone = _verdictTag.Length == 0 ? 0 : last!.Lost > 0 ? 1 : -1;
+        _verdict = done < 0 ? "No turn finished yet this lap." : last is null ? "" : _verdictTag.Length > 0 ? Why(last, v.Units) : Sentence(last, toBest, v.Units);
     }
 
-    private static string Sentence(CoachGroupResult r, HudUnits u)
+    internal static string? Tag(CoachGroupResult r, double toBest) => toBest < CoachPlan.EvenS || Math.Abs(r.Lost) < CoachPlan.EvenS ? null
+        : $"{r.Group.Label} · {Math.Abs(r.Lost).ToString("0.00", CultureInfo.CurrentCulture)} {Units.S} {(r.Lost > 0 ? "slower" : "quicker")}";
+
+    internal static string Why(CoachGroupResult r, HudUnits u) => r.Reason is not { } why ? r.Group.Several ? $"Most in Turn {r.Most.Number}." : ""
+        : r.Group.Several ? $"Most in Turn {r.Most.Number}: you {Long(why, u)} than usual." : $"You {Long(why, u)} than usual.";
+
+    private CoachTurnResult? VsUsual(PlanTurn t) => Result(t) is { } r ? CoachPlan.VsUsual(t, r) : null;
+
+    internal static string Sentence(CoachGroupResult r, double toBest, HudUnits u)
     {
-        if (Math.Abs(r.Lost) < CoachPlan.EvenS) return $"{r.Group.Label}: level with your best.";
-        string head = $"{r.Group.Label}: {(r.Lost > 0 ? "lost" : "gained")} {Math.Abs(r.Lost).ToString("0.00", CultureInfo.CurrentCulture)} {Units.S}.";
+        string size = Math.Abs(toBest < -CoachPlan.EvenS ? toBest : r.Lost).ToString("0.00", CultureInfo.CurrentCulture);
+        if (toBest < -CoachPlan.EvenS) return $"{r.Group.Label}: {size} {Units.S} quicker than your best.";
+        if (Math.Abs(toBest) < CoachPlan.EvenS) return $"{r.Group.Label}: level with your best.";
+        if (Math.Abs(r.Lost) < CoachPlan.EvenS) return $"{r.Group.Label}: your usual pace.";
+        string head = $"{r.Group.Label}: {size} {Units.S} {(r.Lost > 0 ? "slower" : "quicker")} than your usual.";
         if (r.Reason is not { } why) return r.Group.Several ? $"{head} Most in Turn {r.Most.Number}." : head;
-        return r.Group.Several ? $"{head} Most in Turn {r.Most.Number}: you {Long(why, u)} than your best." : $"{head} You {Long(why, u)} than your best.";
+        return r.Group.Several ? $"{head} Most in Turn {r.Most.Number}: you {Long(why, u)} than usual." : $"{head} You {Long(why, u)} than usual.";
     }
 
     private static string Long(CoachReason r, HudUnits u) => r.Kind switch
     {
         CoachReasonKind.Brake => $"braked {RaceFormat.Distance(Math.Abs(r.Amount), u)} {(r.Amount > 0 ? "earlier" : "later")}",
-        CoachReasonKind.Throttle => $"got to full throttle {RaceFormat.Distance(Math.Abs(r.Amount), u)} {(r.Amount > 0 ? "later" : "earlier")}",
+        CoachReasonKind.Throttle => $"got back on the throttle {RaceFormat.Distance(Math.Abs(r.Amount), u)} {(r.Amount > 0 ? "later" : "earlier")}",
         _ => $"were {RaceFormat.Speed(Math.Abs(r.Amount), u)} {(r.Amount < 0 ? "slower" : "faster")} at the slowest point",
     };
 
@@ -297,7 +308,7 @@ internal sealed class CoachWidget : HudWidget
         ? $"{RaceFormat.Speed(Math.Abs(r.Amount), u)} {(r.Amount < 0 ? "slower" : "faster")} at the slowest point"
         : Long(r, u);
 
-    private (string Title, string Detail, string Cost, string Amount) CallText(CoachGroup g, HudPainter p, HudUnits u)
+    private (string Title, string Detail, string Cost) CallText(CoachGroup g, HudPainter p, HudUnits u)
     {
         if (_calls.TryGetValue((g, u), out var done)) return done;
         var c = g.Call;
@@ -305,19 +316,20 @@ internal sealed class CoachWidget : HudWidget
         {
             CoachCallKind.BrakeLater => $"Your best brakes {RaceFormat.Distance(c.Size, u)} later than you usually do.",
             CoachCallKind.CarrySpeed => $"Your best is {RaceFormat.Speed(c.Size, u)} faster at the slowest point than you usually are.",
-            CoachCallKind.ThrottleSooner => $"Your best is on full throttle {RaceFormat.Distance(c.Size, u)} sooner than you usually are.",
-            CoachCallKind.NoClearCall => "Your brake point, slowest speed and throttle here match your best on average.",
+            CoachCallKind.ThrottleSooner => $"Your best is back on the throttle {RaceFormat.Distance(c.Size, u)} sooner than you usually are.",
+            CoachCallKind.NoClearCall => "You lose time here, but not the same way each lap.",
             _ => $"You're within {CoachPlan.LeastCostS.ToString("0.00", CultureInfo.CurrentCulture)} {Units.S} of your best here on average.",
         };
-        string amount = c.Kind switch
+        string title = c.Kind switch
         {
-            CoachCallKind.BrakeLater or CoachCallKind.ThrottleSooner => RaceFormat.Distance(c.Size, u),
-            CoachCallKind.CarrySpeed => "+" + RaceFormat.Speed(c.Size, u),
-            _ => "",
+            CoachCallKind.BrakeLater => $"Brake {RaceFormat.Distance(c.Size, u)} later",
+            CoachCallKind.CarrySpeed => $"Carry {RaceFormat.Speed(c.Size, u)} more",
+            CoachCallKind.ThrottleSooner => $"Throttle {RaceFormat.Distance(c.Size, u)} sooner",
+            _ => c.Title,
         };
-        string cost = c.Quiet ? "" : g.Several ? $"Costs {g.CallTurn.AverageLost.ToString("0.00", CultureInfo.CurrentCulture)} {Units.S} a lap in Turn {g.CallTurn.Number}" : $"Costs {g.CallTurn.AverageLost.ToString("0.00", CultureInfo.CurrentCulture)} {Units.S} a lap";
+        string cost = c.Quiet ? "" : g.Several ? $"Costs {g.CallTurn.UsualLost.ToString("0.00", CultureInfo.CurrentCulture)} {Units.S} a lap in Turn {g.CallTurn.Number}" : $"Costs {g.CallTurn.UsualLost.ToString("0.00", CultureInfo.CurrentCulture)} {Units.S} a lap";
         if (_calls.Count >= 64) _calls.Clear();
-        return _calls[(g, u)] = (p.LabelText(c.Title), detail, p.LabelText(cost), amount);
+        return _calls[(g, u)] = (p.LabelText(title), detail, p.LabelText(cost));
     }
 
     private (CoachGroup G, string Phase, double Start, double Goal, double D) Phase()
@@ -465,7 +477,15 @@ internal sealed class CoachWidget : HudWidget
         if (_boxes[3].Width > 0) DrawNext(p, _boxes[3].Inflated(-pad, -pad), g, you);
         if (!result) return;
         bool lit = phase == "Approach" && _verdictGroup >= 0 && _d >= _plan!.Groups[Math.Min(_verdictGroup, _plan.Groups.Count - 1)].To;
-        p.Text(_verdict, Tx, lit ? p.P.Text : p.P.Faint, new RectangleF(b.X + pad, area.Bottom, b.Width - 2 * pad, verdictH));
+        float vx = b.X + pad;
+        if (_verdictTag.Length > 0)
+        {
+            float tw = p.Measure(_verdictTag, TxB) + 16 * s, th = p.LineHeight(TxB) + 4 * s;
+            p.Fill(new RectangleF(vx, area.Bottom + (verdictH - th) / 2, tw, th), HudPalette.Alpha(_verdictTone > 0 ? p.P.Danger : p.P.Good, lit ? 150 : 70), 4 * s);
+            p.Text(_verdictTag, TxB, lit ? p.P.Heading : p.P.Muted, new RectangleF(vx, area.Bottom, tw, verdictH), HAlign.Center);
+            vx += tw + 10 * s;
+        }
+        p.Text(_verdict, Tx, lit ? p.P.Text : p.P.Faint, new RectangleF(vx, area.Bottom, Math.Max(0, b.Right - pad - vx), verdictH));
     }
 
     private static readonly int[] DropOrder = { 3, 1, 0 };
@@ -476,7 +496,7 @@ internal sealed class CoachWidget : HudWidget
         p.Panel();
         var (g, phase, start, goal, d) = Phase();
         var r = p.Bounds.Inflated(-12 * s, -10 * s);
-        float lh = p.LineHeight(Lb), want = lh + p.LineHeight(p.Font(v.Options.Choice("callSize") == "large" ? 38f : 30f, true)) + 4 * s + (v.Options.Bool("boards") ? lh + 3 * s + 12 * s + 2 * s + lh : 2 * p.LineHeight(Tx));
+        float lh = p.LineHeight(Lb), want = lh + p.LineHeight(p.Font(v.Options.Choice("callSize") == "large" ? 44f : 36f, true)) + 4 * s + (v.Options.Bool("boards") ? 6 * s + p.LineHeight(Bg) + lh : 2 * p.LineHeight(Tx));
         if (r.Height > want) r = new RectangleF(r.X, r.Y + (r.Height - want) / 2, r.Width, want);
         StripCall(p, v, r, g, phase, start, goal, d, false);
     }
@@ -492,41 +512,40 @@ internal sealed class CoachWidget : HudWidget
         y += bigH + 2 * s;
         float sh = p.LineHeight(Vb);
         if (y + sh > r.Bottom + 1) return;
-        Signed(p, new RectangleF(r.X, y, r.Width, sh), Math.Abs(gap) < 0.005 ? 0 : gap, "To your best");
-        y += sh + 2 * s;
-        if (y + sh > r.Bottom + 1) return;
-        if (_groupsDone == 0) p.Text(p.LabelText("To your usual after a turn"), Lb, p.P.Faint, new RectangleF(r.X, y, r.Width, sh));
-        else Signed(p, new RectangleF(r.X, y, r.Width, sh), Math.Abs(_vsUsual) < 0.01 ? 0 : -_vsUsual, "To your usual");
+        p.Text(Off(gap), Vb, Tone3(p, Math.Abs(gap) < 0.005 ? 0 : gap), new RectangleF(r.X, y, r.Width, sh));
     }
 
-    private void Signed(HudPainter p, RectangleF r, double delta, string label)
-    {
-        string value = RaceFormat.Gap(delta, 2);
-        float vw = Math.Max(p.Measure("+0.00", Vb), p.Measure(value, Vb)) + 6 * p.Density;
-        p.Text(value, Vb, Tone3(p, delta), new RectangleF(r.X, r.Y, vw, r.Height));
-        p.Text(p.LabelText(label), Lb, p.P.Muted, new RectangleF(r.X + vw, r.Y, Math.Max(0, r.Width - vw), r.Height));
-    }
+    private static string Off(double gap) => gap >= 0.005 ? PooledText.Number("", gap, "0.00", CultureInfo.CurrentCulture, " " + Units.S + " off your best") : Behind(gap);
 
     private void StripPedals(HudPainter p, RectangleF r, Color you, Color best)
     {
         float s = p.Density, lh = p.LineHeight(Lb);
         var refLap = _plan!.TurnAt(_d).Reference;
-        bool key = r.Height >= 4 * lh;
-        float barH = r.Height - (key ? 2 : 1) * lh - 2 * s, barW = 20 * s, half = r.Width / 2;
+        float barH = r.Height - 2 * lh - 4 * s, barW = 16 * s, gap = 6 * s, half = r.Width / 2;
         if (barH < 8 * s) return;
-        Pedal(p, new RectangleF(r.X + half / 2 - barW / 2, r.Y, barW, barH), _brake, refLap.At(TraceChannel.Brake, _d) ?? 0, you, best);
-        Pedal(p, new RectangleF(r.X + half + half / 2 - barW / 2, r.Y, barW, barH), _throttle, refLap.At(TraceChannel.Throttle, _d) ?? 0, you, best);
-        float ly = r.Y + barH + 2 * s;
-        p.Text(p.LabelText("Brake"), Lb, p.P.Muted, new RectangleF(r.X, ly, half, lh), HAlign.Center);
-        p.Text(p.LabelText("Throttle"), Lb, p.P.Muted, new RectangleF(r.X + half, ly, half, lh), HAlign.Center);
-        if (key) p.Text(p.LabelText("Line = your best"), Lb, p.P.Faint, new RectangleF(r.X, ly + lh, r.Width, lh), HAlign.Center);
+        string youText = p.LabelText("You"), bestText = p.LabelText("Best");
+        for (int i = 0; i < 2; i++)
+        {
+            float cx = r.X + half * i + half / 2, top = r.Y + lh + 2 * s;
+            p.Text(p.LabelText(i == 0 ? "Brake" : "Throttle"), Lb, p.P.Muted, new RectangleF(r.X + half * i, r.Y, half, lh), HAlign.Center);
+            var mine = new RectangleF(cx - gap / 2 - barW, top, barW, barH);
+            var theirs = new RectangleF(cx + gap / 2, top, barW, barH);
+            p.Fill(mine, p.P.SurfaceAlt, 3 * s);
+            p.Fill(theirs, p.P.SurfaceAlt, 3 * s);
+            float mh = (float)(barH * Math.Clamp(i == 0 ? _brake : _throttle, 0, 1));
+            float bh = (float)(barH * Math.Clamp(refLap.At(i == 0 ? TraceChannel.Brake : TraceChannel.Throttle, _d) ?? 0, 0, 1));
+            if (mh > 0.5f) p.Fill(new RectangleF(mine.X, mine.Bottom - mh, barW, mh), you, 3 * s);
+            if (bh > 0.5f) p.Fill(new RectangleF(theirs.X + 4 * s, theirs.Bottom - bh, barW - 8 * s, bh), best, 2 * s);
+            p.Text(youText, Lb, p.P.Muted, new RectangleF(mine.X - 12 * s, top + barH + 2 * s, barW + 12 * s, lh), HAlign.Right);
+            p.Text(bestText, Lb, p.P.Muted, new RectangleF(theirs.X, top + barH + 2 * s, barW + 16 * s, lh));
+        }
     }
 
     private void StripCall(HudPainter p, HudView v, RectangleF r, CoachGroup live, string phase, double start, double goal, double d, bool detailed)
     {
         float s = p.Density, lh = p.LineHeight(Lb), y = r.Y;
         var g = Held(live, phase, d);
-        var (title, detail, cost, amount) = CallText(g, p, v.Units);
+        var (title, detail, cost) = CallText(g, p, v.Units);
         string? paused = Paused(v);
         string head = TurnHead(p, v, live, phase);
         bool approach = phase == "Approach";
@@ -535,78 +554,86 @@ internal sealed class CoachWidget : HudWidget
         p.Text(head, Lb, approach ? p.P.Muted : p.P.AccentText, new RectangleF(r.X, y, r.Width - costW, lh));
         if (costW > 0) p.Text(cost, Lb, p.P.Faint, new RectangleF(r.Right - costW, y, costW, lh), HAlign.Right);
         y += lh;
-        bool boards = paused is null && v.Options.Bool("boards");
-        float barH = 12 * s, boardsH = lh + 3 * s + barH + 2 * s + lh;
-        var large = p.Font(v.Options.Choice("callSize") == "large" ? 38f : 30f, true);
-        var normal = p.Font(30f, true);
-        var callFont = large;
-        float room = r.Bottom - y - (boards ? boardsH : 0);
-        if (p.LineHeight(callFont) > room) callFont = normal;
-        if (p.LineHeight(callFont) > room) callFont = Bg;
-        if (boards && p.LineHeight(callFont) > room)
+        bool boards = paused is null && v.Options.Bool("boards"), count = boards, quiet = paused is not null || g.Call.Quiet;
+        float barH = BoardBarH * s, fullH = p.LineHeight(Bg) + lh, leanH = barH + 2 * s + lh;
+        string bigText = paused is null ? title : p.LabelText(paused);
+        Font normal = p.Font(30f, true), large = quiet ? normal : p.Font(v.Options.Choice("callSize") == "large" ? 44f : 36f, true);
+        Font Fit(float room) => p.LineHeight(large) <= room && p.Measure(bigText, large) <= r.Width ? large
+            : p.LineHeight(normal) <= room && p.Measure(bigText, normal) <= r.Width ? normal : Bg;
+        var callFont = Fit(r.Bottom - y - (boards ? fullH : 0));
+        if (boards && p.LineHeight(callFont) > r.Bottom - y - fullH)
         {
-            boardsH -= lh + 3 * s;
-            room += lh + 3 * s;
+            count = false;
+            callFont = Fit(r.Bottom - y - leanH);
         }
-        if (boards && p.LineHeight(callFont) > room)
+        if (boards && p.LineHeight(callFont) > r.Bottom - y - leanH)
+        {
+            barH = ThinBarH * s;
+            leanH = barH + 2 * s + lh;
+            callFont = Fit(r.Bottom - y - leanH);
+        }
+        if (boards && p.LineHeight(callFont) > r.Bottom - y - leanH)
         {
             boards = false;
-            room = r.Bottom - y;
-            callFont = p.LineHeight(large) <= room ? large : p.LineHeight(normal) <= room ? normal : Bg;
+            callFont = Fit(r.Bottom - y);
         }
-        bool markLabels = boards && boardsH > lh + barH + 3 * s;
-        float ch = p.LineHeight(callFont);
-        string bigText = paused is null ? title : p.LabelText(paused);
-        var titleColor = paused is not null || g.Call.Quiet ? p.P.Muted : p.P.Heading;
-        float aw = paused is null && amount.Length > 0 ? p.Measure(amount, Vb) + 4 : 0, tw = p.Measure(bigText, callFont);
-        if (aw > 0 && tw + 14 * s + aw > r.Width) aw = 0;
-        p.Text(bigText, callFont, titleColor, new RectangleF(r.X, y, r.Width - aw, ch));
-        if (aw > 0) p.Text(amount, Vb, p.P.AccentText, new RectangleF(r.X + tw + 14 * s, y, aw, ch));
+        if (paused is null && p.Measure(bigText, callFont) > r.Width) bigText = p.LabelText(g.Call.Title);
+        float boardsH = !boards ? 0 : count ? fullH : leanH, ch = p.LineHeight(callFont);
+        p.Text(bigText, callFont, quiet ? p.P.Muted : p.P.Heading, new RectangleF(r.X, y, r.Width, ch));
         y += ch;
         float bh = p.LineHeight(Tx);
-        if (detailed || paused is not null)
+        if (paused is not null || detailed)
         {
             string text = paused is null ? detail : PausedDetail(paused);
-            float textRoom = r.Bottom - y - (boards ? boardsH : 0);
-            if (textRoom >= bh)
+            float textRoom = r.Bottom - y - boardsH;
+            if (textRoom >= (quiet ? bh : 2 * bh))
             {
                 var (l1, l2) = Lines(p, text, Tx, r.Width);
                 p.Text(l1, Tx, p.P.Text, new RectangleF(r.X, y, r.Width, bh));
                 if (l2.Length > 0 && textRoom >= 2 * bh) p.Text(l2, Tx, p.P.Text, new RectangleF(r.X, y + bh, r.Width, bh));
             }
         }
-        if (boards) Boards(p, new RectangleF(r.X, r.Bottom - boardsH, r.Width, boardsH), live, phase, start, goal, d, markLabels);
+        if (boards) Boards(p, v, new RectangleF(r.X, r.Bottom - boardsH, r.Width, boardsH), live, phase, start, goal, d, count, barH);
     }
 
-    private void Boards(HudPainter p, RectangleF r, CoachGroup g, string phase, double start, double goal, double d, bool markLabels)
+    private const float BoardBarH = 22, ThinBarH = 12;
+
+    private void Boards(HudPainter p, HudView v, RectangleF r, CoachGroup g, string phase, double start, double goal, double d, bool count, float barH)
     {
-        float s = p.Density, lh = p.LineHeight(Lb), barH = 12 * s;
-        var bar = new RectangleF(r.X, r.Bottom - lh - 2 * s - barH, r.Width, barH);
-        p.Fill(bar, p.P.SurfaceAlt, 3 * s);
-        double frac = Math.Clamp((d - start) / Math.Max(1, goal - start), 0, 1);
-        p.Fill(new RectangleF(bar.X, bar.Y, (float)(bar.Width * frac), bar.Height), HudPalette.Alpha(p.P.Heading, 215), 3 * s);
-        p.Fill(new RectangleF(bar.Right - 4 * s, bar.Y - 2 * s, 4 * s, bar.Height + 4 * s), p.P.Danger);
-        float by = bar.Bottom + 2 * s, ty = bar.Y - lh - 3 * s;
-        if (phase == "Approach")
+        float s = p.Density, lh = p.LineHeight(Lb);
+        double? brake = phase == "Approach" ? goal : phase == "In" && g.First.Brake is { } passed && d < passed + PastBrakeM ? passed : null;
+        float left = r.X;
+        if (count && brake is { } to)
         {
-            for (int i = 1; i <= 3; i++) p.Fill(new RectangleF(bar.X + bar.Width * i / 4f - s, bar.Y, 2 * s, bar.Height), p.P.Surface);
-            string bestText = p.LabelText("Your best brakes"), usualText = p.LabelText("You usually");
-            float bw = p.Measure(bestText, Lb) + 2;
-            if (markLabels) p.Text(bestText, Lb, p.P.DangerText, new RectangleF(bar.Right - bw, ty, bw, lh), HAlign.Right);
-            if (g.First.UsualBrake is { } usual)
-            {
-                float ux = bar.X + bar.Width * (float)Math.Clamp((usual - start) / (goal - start), 0, 1);
-                p.Fill(new RectangleF(ux - 1.5f * s, bar.Y - 3 * s, 3 * s, bar.Height + 6 * s), p.P.Warn);
-                float uw = p.Measure(usualText, Lb) + 2, lx = Math.Clamp(ux - uw / 2, bar.X, bar.Right - uw);
-                float limit = bar.Right - bw - 10 * s;
-                if (markLabels && lx + uw > limit) lx = Math.Min(ux - 6 * s, limit) - uw;
-                if (markLabels && lx >= bar.X) p.Text(usualText, Lb, p.P.WarnText, new RectangleF(lx, ty, uw, lh), HAlign.Center);
-            }
+            bool past = d >= to;
+            string number = past ? p.LabelText("Brake") : RaceFormat.Distance(Math.Ceiling((to - d) / 10) * 10, v.Units);
+            float nw = Math.Max(p.Measure(number, Bg), p.Measure(RaceFormat.Distance(200, v.Units), Bg)) + 12 * s, nh = p.LineHeight(Bg);
+            p.Text(number, Bg, past ? p.P.DangerText : p.P.Heading, new RectangleF(r.X, r.Y, nw, nh));
+            if (!past) p.Text(p.LabelText("To brake"), Lb, p.P.Muted, new RectangleF(r.X, r.Y + nh, nw, lh));
+            left += nw;
+        }
+        var bar = new RectangleF(left, count ? r.Y + (p.LineHeight(Bg) - barH) / 2 : r.Y, r.Right - left, barH);
+        p.Fill(bar, p.P.SurfaceAlt, 4 * s);
+        float by = bar.Bottom + 2 * s;
+        if (brake is { } bp)
+        {
+            double from = bp - BoardsM, span = BoardsM + PastBrakeM;
+            float X(double m) => bar.X + bar.Width * (float)Math.Clamp((m - from) / span, 0, 1);
+            float bx = X(bp);
+            p.Fill(new RectangleF(bx, bar.Y, bar.Right - bx, bar.Height), HudPalette.Alpha(p.P.Danger, 110), 4 * s);
+            p.Fill(new RectangleF(bar.X, bar.Y, X(d) - bar.X, bar.Height), HudPalette.Alpha(p.P.Heading, 215), 4 * s);
+            for (int i = 1; i <= 3; i++) p.Fill(new RectangleF(X(bp - 50 * i) - s, bar.Y, 2 * s, bar.Height), p.P.Surface);
+            p.Fill(new RectangleF(bx - 2.5f * s, bar.Y - 3 * s, 5 * s, bar.Height + 6 * s), p.P.Danger);
+            string word = p.LabelText("Brake");
+            if (d < bp && barH > ThinBarH * s && p.Measure(word, Lb) + 10 * s <= bar.Right - bx) p.Text(word, Lb, p.P.Heading, new RectangleF(bx + 6 * s, bar.Y, bar.Right - bx - 6 * s, bar.Height));
             for (int i = 1; i <= 3; i++)
-                p.Text(BoardsText[i - 1], Lb, p.P.Muted, new RectangleF(bar.X + bar.Width * i / 4f - 20 * s, by, 40 * s, lh), HAlign.Center);
+                p.Text(BoardsText[3 - i], Lb, p.P.Muted, new RectangleF(X(bp - 50 * i) - 20 * s, by, 40 * s, lh), HAlign.Center);
         }
         else
         {
+            double frac = Math.Clamp((d - start) / Math.Max(1, goal - start), 0, 1);
+            p.Fill(new RectangleF(bar.X, bar.Y, (float)(bar.Width * frac), bar.Height), HudPalette.Alpha(p.P.Heading, 215), 4 * s);
+            p.Fill(new RectangleF(bar.Right - 5 * s, bar.Y - 3 * s, 5 * s, bar.Height + 6 * s), p.P.Danger);
             p.Text(p.LabelText(phase == "In" ? g.First.Brake is null ? "Turn in" : "Braking" : "Slowest point"), Lb, p.P.Muted, new RectangleF(bar.X, by, bar.Width / 2, lh));
             string end = phase == "In" ? g.Several ? "Slowest point of the last turn" : "Slowest point" : g.Last.FullThrottle is null ? "End of the turn" : "Your best on full throttle";
             p.Text(p.LabelText(end), Lb, p.P.DangerText, new RectangleF(bar.X + bar.Width / 2, by, bar.Width / 2, lh), HAlign.Right);
@@ -616,15 +643,6 @@ internal sealed class CoachWidget : HudWidget
     private static readonly string[] LegendWords = { "braking", "part throttle", "full throttle" };
 
     private static readonly string[] BoardsText = { "150", "100", "50" };
-
-    private static void Pedal(HudPainter p, RectangleF r, double you, double best, Color youColor, Color bestColor)
-    {
-        p.Fill(r, p.P.SurfaceAlt, 3 * p.Density);
-        float h = (float)(r.Height * Math.Clamp(you, 0, 1));
-        if (h > 0.5f) p.Fill(new RectangleF(r.X, r.Bottom - h, r.Width, h), youColor, 3 * p.Density);
-        float by = r.Bottom - (float)(r.Height * Math.Clamp(best, 0, 1));
-        p.Fill(new RectangleF(r.X - 2 * p.Density, by - 1.5f * p.Density, r.Width + 4 * p.Density, 3 * p.Density), bestColor);
-    }
 
     private void DrawNext(HudPainter p, RectangleF r, CoachGroup g, Color you)
     {
@@ -801,7 +819,7 @@ internal sealed class CoachWidget : HudWidget
             var (rx, ry) = plan.Line(t.Reference);
             if (t.Brake is { } b && b > from && b < to) { var q = P(LapReplay.At(rx, plan.Step, b), LapReplay.At(ry, plan.Step, b)); p.Dot(q.X, q.Y, 4 * s, PhaseColor(p, v, 0)); }
             if (!o.Bool("chips")) continue;
-            var low = CoachPlan.Lowest(t.Reference[TraceChannel.Speed]!, t.Reference.StepM, t.Apex);
+            var low = CoachPlan.Lowest(t.Reference[TraceChannel.Speed]!, t.Reference.StepM, t);
             var at = P(LapReplay.At(rx, plan.Step, low.At), LapReplay.At(ry, plan.Step, low.At));
             string chip = TurnChip(t, v.Units);
             float tw = p.Measure(chip, TxB) + 16 * s, chH = 26 * s;
@@ -944,7 +962,7 @@ internal sealed class CoachWidget : HudWidget
         p.Text(p.LabelText(last is null ? "Slowest in the last turn" : PooledText.Number("Slowest in Turn ", last.Number)), Lb, p.P.Muted, new RectangleF(x, y, w, lh));
         y += lh + 2 * s;
         if (last is null || _lap is null) { Values(p, x, y, w, ThisLap, "No turn yet", p.P.Muted, null); return; }
-        double slowest = CoachPlan.Lowest(_lap[TraceChannel.Speed]!, _lap.StepM, last.Apex).Speed, gap = slowest - last.MinSpeed;
+        double slowest = CoachPlan.Lowest(_lap[TraceChannel.Speed]!, _lap.StepM, last).Speed, gap = slowest - last.MinSpeed;
         Values(p, x, y, w, ThisLap, RaceFormat.Speed(slowest, v.SpeedUnits), Math.Abs(gap) < CoachPlan.SameSpeedMs ? p.P.Heading : gap < 0 ? p.P.DangerText : p.P.GoodText,
             RaceFormat.Speed(last.MinSpeed, v.SpeedUnits));
     }
@@ -1065,7 +1083,7 @@ internal sealed class CoachWidget : HudWidget
         {
             var piece = _mapPieces[t.Index];
             if (piece.Length < 2) continue;
-            var res = Result(t);
+            var res = VsUsual(t);
             var col = res is null ? _d >= t.From ? p.P.Heading : p.P.LineStrong : res.Lost > CoachPlan.EvenS ? lostColor : res.Lost < -CoachPlan.EvenS ? gainedColor : p.P.Muted;
             p.G.DrawLines(p.Pen(col, 4.5f * s), piece);
         }
