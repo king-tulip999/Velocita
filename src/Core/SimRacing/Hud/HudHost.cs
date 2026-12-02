@@ -584,6 +584,7 @@ internal sealed class HudHost : IDisposable
         SyncNight(HudNight.IsNight(Settings, frame));
         _tickPalette = CurrentPalette();
         ResolveLayout(force: false);
+        SyncAppInFront();
         bool normal = (Settings.Enabled || HeadsetOnly) && !_hidden && ShowWhen(frame);
         bool vrAll = _editor is { ShowAll: true };
         bool all = _showAll is not null;
@@ -710,7 +711,7 @@ internal sealed class HudHost : IDisposable
                 w.Dragging += OnDragging;
                 w.Stretching += OnStretching;
                 w.Dropped += OnDropped;
-                w.Picked += win => WidgetPicked?.Invoke((string)win.Tag!);
+                w.Picked += win => { WidgetsInFront(); WidgetPicked?.Invoke((string)win.Tag!); };
                 w.Clicked += OnClicked;
                 s.Window = w;
                 s.Painter = new HudPainter();
@@ -751,9 +752,9 @@ internal sealed class HudHost : IDisposable
                 painter.FinishPanels();
                 if (_editing) EditFrame(painter, s, _picked == s.Config.Id, band, s.BandTop);
                 painter.End(window.SurfaceDc, size);
-                if (!window.Visible) window.Show();
+                if (!window.Visible) { window.Show(); Stack(window); }
                 window.Present(new Point((int)Math.Round(rect.X), (int)Math.Round(rect.Y)), (byte)Math.Round(s.Config.Opacity * 2.55));
-                if (Stopwatch.GetElapsedTime(s.LastTop).TotalSeconds >= 3) { s.LastTop = Stopwatch.GetTimestamp(); window.KeepOnTop(); }
+                if (Stopwatch.GetElapsedTime(s.LastTop).TotalSeconds >= 3) { s.LastTop = Stopwatch.GetTimestamp(); Stack(window); }
             }
             catch (Exception ex)
             {
@@ -1270,6 +1271,69 @@ internal sealed class HudHost : IDisposable
     private Slot? _dragging;
     private string? _picked;
 
+    private System.Windows.Window? _appWindow;
+    private IntPtr _appInFront;
+
+    private void WatchApp()
+    {
+        if (System.Windows.Application.Current?.MainWindow is not { } window) return;
+        _appWindow = window;
+        window.PreviewMouseDown += OnAppPressed;
+    }
+
+    private void UnwatchApp()
+    {
+        if (_appWindow is not null) _appWindow.PreviewMouseDown -= OnAppPressed;
+        _appWindow = null;
+        WidgetsInFront();
+    }
+
+    private void OnAppPressed(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (!_editing || _appInFront != IntPtr.Zero || _appWindow is not { WindowState: System.Windows.WindowState.Normal } window) return;
+        _appInFront = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        Restack();
+    }
+
+    private void WidgetsInFront()
+    {
+        if (_appInFront == IntPtr.Zero) return;
+        _appInFront = IntPtr.Zero;
+        Restack();
+    }
+
+    private void SyncAppInFront()
+    {
+        if (_appInFront == IntPtr.Zero) return;
+        IntPtr front = GetForegroundWindow();
+        bool ours = front == _appInFront || front != IntPtr.Zero && GetAncestor(front, 3) == _appInFront;
+        if (!ours || IsIconic(_appInFront) || !GetCursorPos(out var at) || !(Inside(_appInFront, at) || Inside(front, at)))
+            WidgetsInFront();
+    }
+
+    private static bool Inside(IntPtr window, POINT at) =>
+        GetWindowRect(window, out var r) && at.X >= r.Left && at.X < r.Right && at.Y >= r.Top && at.Y < r.Bottom;
+
+    private void Stack(Overlay.OverlayWindow window)
+    {
+        if (_appInFront != IntPtr.Zero) window.PlaceBehind(_appInFront);
+        else window.KeepOnTop();
+    }
+
+    private void Restack()
+    {
+        foreach (var w in _gridWindows) if (w.Visible) Stack(w);
+        foreach (var s in _slots.Values) if (s.Window?.Visible == true) Stack(s.Window);
+        if (_guideWindow?.Visible == true) Stack(_guideWindow);
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT at);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out RECT rect);
+
     public void BeginEdit(bool toolbar = true)
     {
         if (_editing || _app.Demo) return;
@@ -1288,11 +1352,13 @@ internal sealed class HudHost : IDisposable
         foreach (var s in _slots.Values) s.Dirty = true;
         Refresh();
         SyncGrid();
+        WatchApp();
     }
 
     public void EndEdit(bool keep)
     {
         if (!_editing) return;
+        UnwatchApp();
         if (!keep)
             foreach (var start in _editStart.Values) Restore(start);
         _editing = false;
@@ -1509,7 +1575,7 @@ internal sealed class HudHost : IDisposable
             DrawGuides(g, monitor, _guides, Palette);
             if (!_guideWindow.Visible) _guideWindow.Show();
             _guideWindow.Present(new Point((int)monitor.Bounds.X, (int)monitor.Bounds.Y));
-            _guideWindow.KeepOnTop();
+            Stack(_guideWindow);
         }
         catch (Exception ex) { LogOnce("guides", ex); }
     }
@@ -1632,7 +1698,7 @@ internal sealed class HudHost : IDisposable
     {
         if (_app.Demo || !_active) return;
         DrawGridWindows(label: !GridHeld);
-        foreach (var s in _slots.Values) if (s.Window?.Visible == true) s.Window.KeepOnTop();
+        foreach (var s in _slots.Values) if (s.Window?.Visible == true) Stack(s.Window);
         _toolbarDirty = true;
         if (GridHeld) { _gridTimer?.Stop(); return; }
         if (_gridTimer is null)
@@ -1663,7 +1729,7 @@ internal sealed class HudHost : IDisposable
                 DrawGrid(g, size, Settings.GridSize * m.Scale, Settings.GridSize, palette, accent, label);
                 if (!w.Visible) w.Show();
                 w.Present(new Point((int)m.Bounds.X, (int)m.Bounds.Y));
-                w.KeepOnTop();
+                Stack(w);
             }
             catch (Exception ex) { LogOnce("grid", ex); }
         }
@@ -1867,6 +1933,9 @@ internal sealed class HudHost : IDisposable
         _active = false;
         _editing = false;
         _preview = false;
+        if (_appWindow is not null) _appWindow.PreviewMouseDown -= OnAppPressed;
+        _appWindow = null;
+        _appInFront = IntPtr.Zero;
         _timer.Stop();
         _timer.Dispose();
         HideGrid();

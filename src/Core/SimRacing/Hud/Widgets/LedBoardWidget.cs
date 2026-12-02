@@ -54,6 +54,15 @@ internal sealed class LedBoardWidget : HudWidget
         return list;
     }
 
+    public override bool HasContent(HudView v)
+    {
+        string show = v.Options.Choice("show");
+        return Lights(show, v.Frame.Flags, show == "flag" ? "" : Text(v, show));
+    }
+
+    internal static bool Lights(string show, RaceFlags flags, string text) =>
+        show == "flag" ? LedFlags.Of(LedBoard.FlagOf(HudFlags.BannerKind(flags))) is not null : text.Length > 0;
+
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v)) return;

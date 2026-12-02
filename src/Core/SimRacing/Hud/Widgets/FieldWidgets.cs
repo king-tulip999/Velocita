@@ -270,9 +270,12 @@ internal static class HudTable
             var cell = pc.Value(car);
             Color? bg = cell.Pill ?? (emphasis == 1 && style.PositionBlock ? pal.Player : null);
             if (bg is { } b) p.Fill(block, dim ? HudPalette.Alpha(b, 150) : b);
-            else if (classBlock && emphasis != 1 && !pal.Night) p.Fill(block, HudPalette.Alpha(classColor, dim ? 22 : 40));
+            bool onClass = bg is null && classBlock && emphasis != 1 && !pal.Night;
+            if (onClass) ClassFill(p, block, classColor, dim);
             p.SeeCell(pc.Id, p.Measure(cell.Text, bold));
-            p.Text(cell.Text, bold, bg is { } on ? HudPalette.On(on) : Shade(pal.Heading), block, HAlign.Center, VAlign.Center, false);
+            var ink = bg is { } on ? HudPalette.On(on) : Shade(pal.Heading);
+            if (onClass && over is { } lit) ink = HudPalette.Mix(ink, Color.White, 0.55);
+            p.Text(cell.Text, bold, ink, block, HAlign.Center, VAlign.Center, false);
             if (tagRoom > 0) ProTag(p, pc, car, new RectangleF(block.Right + 6, row.Y, tagRoom - 6, row.Height), dim);
             x = block.Right + tagRoom;
             start = 1;

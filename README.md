@@ -145,7 +145,7 @@ Only what you set up. Velocita backs up iRacing files before changing them.
 <summary><b>How do updates work?</b></summary>
 <br>
 
-Velocita checks for updates in Settings → Application → About and updates. **Install and restart** downloads, verifies and swaps the exe. Your settings are kept.
+Velocita checks for updates in Settings → Updates. **Install and restart** downloads, verifies and swaps the exe. Your settings are kept.
 </details>
 
 <details>

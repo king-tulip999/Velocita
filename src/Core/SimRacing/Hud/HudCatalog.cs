@@ -64,6 +64,7 @@ internal static class HudCatalog
               Limits = "The shift point, limiter flash and RPM scale come from iRacing's figures for your car." },
         new("ledboard", "LED board", "A square of lit dots like a trackside board: your gear, lap, position or laps left in big digits, and the flag that's out filling the board.", 150, 150, () => new LedBoardWidget())
             { FixedSize = true, MinW = 60, MinH = 60, DefaultHz = 30, Background = 0, Options = LedBoardWidget.Options, Editor = Editors.LedBoardEditor.Def,
+              HideWhenEmpty = false, Needed = "Hidden while the board has nothing to light up, like Flag with no flag out.",
               Limits = "Shows up to three digits." },
         new("block", "Data block", "Any single value (live, session or calculated) as a number, bar or graph.", 170, 80, () => new BlockWidget())
             { FixedSize = true, MinW = 150, MinH = 72, DefaultHz = 10, Options = BlockWidget.Options, Editor = Editors.BlockEditor.Def },
