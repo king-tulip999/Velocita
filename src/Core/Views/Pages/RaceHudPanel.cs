@@ -6,6 +6,7 @@ using Core.Config;
 using Core.Controls;
 using Core.SimRacing.Hud;
 using Core.SimRacing.Hud.Editors;
+using Core.SimRacing.Race;
 using Core.Theme;
 using Core.Views.HudSettings;
 
@@ -13,7 +14,7 @@ namespace Core.Views.Pages;
 
 internal sealed partial class RaceHudWidgets
 {
-    private const double WellPad = 16, WellMinHeight = 160, PreviewShare = 0.85, SettingsMin = 380, TileGap = 4, TileHeight = 28, StackBelowWidth = 820;
+    private const double WellPad = 8, WellMinHeight = 160, PreviewShare = 0.85, SettingsMin = 380, StackBelowWidth = 820;
 
     internal readonly record struct PanelTarget(string? SettingId, string? Key, string? Id, string? Tab = null);
 
@@ -80,11 +81,13 @@ internal sealed partial class RaceHudWidgets
         _preview = new Image { Stretch = Stretch.None, RenderTransform = _previewNudge };
         RenderOptions.SetBitmapScalingMode(_preview, BitmapScalingMode.NearestNeighbor);
         _previewMarks = new Canvas { IsHitTestVisible = false };
+        _previewEdge = Hairline.Frame(new Border { Margin = new Thickness(-1), IsHitTestVisible = false, SnapsToDevicePixels = true });
+        _previewEdge.SetResourceReference(Border.BorderBrushProperty, "LineStrong");
         _previewHighlight = new Canvas { IsHitTestVisible = false };
         var previewHost = new Grid
         {
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(WellPad),
-            Background = Brushes.Transparent, Children = { _preview, _previewHighlight, _previewMarks },
+            Background = Brushes.Transparent, Children = { _preview, _previewEdge, _previewHighlight, _previewMarks },
         };
         _previewHost = previewHost;
         HookPreviewDrag(previewHost, w);
@@ -102,7 +105,7 @@ internal sealed partial class RaceHudWidgets
         };
         _well.Loaded += (_, _) => HookPageScroll();
         _well.Unloaded += (_, _) => UnhookPageScroll();
-        _well.SetResourceReference(Panel.BackgroundProperty, "Bg");
+        _well.Background = Brushes.Transparent;
 
         var title = new TextBlock { Text = "Preview", Style = Ui.Res<Style>("H3"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         _previewNote = new TextBlock { Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
@@ -146,8 +149,7 @@ internal sealed partial class RaceHudWidgets
         _previewPause = pause;
         var tools = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), Children = { _previewSource, zoom, pause } };
         var heading = new StackPanel { Children = { head, _previewNote, tools } };
-        var headBar = Hairline.Frame(new Border { Padding = new Thickness(14, 10, 10, 10), Child = heading }, Sides.Bottom);
-        headBar.SetResourceReference(Border.BorderBrushProperty, "Line");
+        var headBar = new Border { Padding = new Thickness(14, 10, 10, 2), Child = heading };
 
         var body = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(headBar, Dock.Top);
@@ -214,7 +216,7 @@ internal sealed partial class RaceHudWidgets
         var editor = def.EditorDef;
         var common = CommonGroups(w, def);
         List<EditorGroup> WidgetGroups(string page) => editor.Groups.Where(g => editor.PageOf(g) == page)
-            .Select(g => new EditorGroup(g.Title ?? page, () => g.Settings.Select(s => IsList(def, s) ? ListRow(def, w, s) : Row(s)).ToList(), g.Settings.Select(s => s.Id).ToList()))
+            .Select(g => new EditorGroup(g.Title ?? page, () => g.Settings.Select(s => IsList(def, s) ? ListRow(def, w, s, g.Settings.Count(x => IsList(def, x)) > 1) : Row(s)).ToList(), g.Settings.Select(s => s.Id).ToList()))
             .ToList();
         var commonTabs = common.Select(c => c.Tab).Distinct().ToList();
         var options = new HudOptions(def, w);
@@ -224,8 +226,18 @@ internal sealed partial class RaceHudWidgets
             tabs.Add(new EditorTab(page, WidgetGroups(page)));
         foreach (var tab in commonTabs)
             tabs.Add(new EditorTab(tab, common.Where(c => c.Tab == tab).Select(c => new EditorGroup(c.Title, c.Rows, Array.Empty<string>())).Concat(WidgetGroups(tab)).ToList()));
-        return tabs;
+        return tabs.OrderBy(t => TabRank(t.Title)).ToList();
     }
+
+    private static int TabRank(string title) => title switch
+    {
+        "Display" => 0,
+        "Visibility" => 1,
+        "Header and footer" => 3,
+        "Sections" => 4,
+        "Placement" => 5,
+        _ => 2,
+    };
 
     private string? TabOf(string settingId) =>
         _tabs.FirstOrDefault(t => t.Groups.Any(g => g.Settings.Contains(settingId, StringComparer.OrdinalIgnoreCase)))?.Title;
@@ -300,14 +312,18 @@ internal sealed partial class RaceHudWidgets
         return row;
     }
 
-    private FrameworkElement ListRow(HudWidgetDef def, HudWidgetConfig w, HudSetting setting)
+    private FrameworkElement ListRow(HudWidgetDef def, HudWidgetConfig w, HudSetting setting, bool titled)
     {
-        var row = Linked(setting, PickerGrid(def, w, setting));
+        var row = Linked(setting, PickerGrid(def, w, setting, titled), () => _laneKey.TryGetValue(setting.Id, out var key) ? (key, "") : null);
         _rows.Add((setting, row));
         return row;
     }
 
-    private FrameworkElement PickerGrid(HudWidgetDef def, HudWidgetConfig w, HudSetting setting)
+    private readonly Dictionary<string, int> _lanePick = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Dictionary<string, string> _laneKey = new(StringComparer.OrdinalIgnoreCase);
+
+    private FrameworkElement PickerGrid(HudWidgetDef def, HudWidgetConfig w, HudSetting setting, bool titled)
     {
         var picker = setting switch
         {
@@ -320,13 +336,12 @@ internal sealed partial class RaceHudWidgets
         var options = _context!.Options;
         Func<string, bool> offered = id => picker?.Offers?.Invoke(options, id) ?? true;
         var choices = option.Choices.Where(c => offered(c.Id)).ToList();
-        var sourceCategories = setting is LanesSetting lc ? lc.Categories : picker!.Categories;
-        var known = choices.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
-        var order = sourceCategories.SelectMany(c => c.Ids).Where(known.Contains).Distinct().ToList();
-        order.AddRange(choices.Select(c => c.Id).Where(id => !order.Contains(id)));
+        var categories = setting is LanesSetting lc ? lc.Categories : picker!.Categories;
         var model = new ItemPickerModel(choices, lanes.Select(l => ItemPickerModel.Split(options.Value(l.Key))));
         var hidden = (_painter.Overflow ?? new()).ToHashSet();
-        var before = lanes.Select(l => options.Value(l.Key)).ToList();
+        int lane = Math.Clamp(_lanePick.TryGetValue(setting.Id, out int picked) ? picked : Math.Max(0, model.Lanes.FindIndex(l => l.Count > 0)), 0, lanes.Count - 1);
+        (string Key, string Id)? laneMark = lanes.Count > 1 ? (lanes[lane].Key, "") : null;
+        if (laneMark is { } mark) _laneKey[setting.Id] = mark.Key; else _laneKey.Remove(setting.Id);
 
         void Apply()
         {
@@ -336,157 +351,134 @@ internal sealed partial class RaceHudWidgets
                 change[lanes[i].Key] = picker?.Offers is null ? values[i] : ItemPickerModel.KeepUnoffered(values[i], options.Value(lanes[i].Key), offered);
             _context!.Set(change);
         }
-        void Cancel()
-        {
-            var change = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < lanes.Count; i++) change[lanes[i].Key] = before[i];
-            _context!.Set(change);
-            RebuildTab();
-        }
 
-        var root = new StackPanel { Margin = new Thickness(0, 4, 0, 2) };
-        for (int i = 0; i < lanes.Count; i++)
+        var groups = new List<(string? Title, List<FrameworkElement> Ticks)>();
+        foreach (var (title, items) in model.Grouped(categories, ""))
         {
-            int lane = i;
-            if (lanes.Count > 1)
-                root.Children.Add(new TextBlock { Text = (lanes[lane].Lane ?? "") + " bar", Style = Ui.Res<Style>("Eyebrow"), Margin = new Thickness(0, lane == 0 ? 2 : 12, 0, 6) });
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TileGap) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            var tiles = new List<(Border Tile, string Id)>();
-            var ids = model.Lanes[lane].ToList();
-            ids.AddRange(order.Where(id => !model.IsAdded(id)));
-            foreach (var id in ids)
+            var ticks = new List<FrameworkElement>();
+            foreach (var choice in items)
             {
-                var choice = model.Choice(id);
-                bool on = model.Lanes[lane].Contains(id);
-                var tile = PickTile(choice, on, hidden.Contains((lanes[lane].Key, id)), now =>
+                string id = choice.Id;
+                int at = model.Lanes.FindIndex(l => l.Contains(id));
+                var tick = PickTick(choice, at == lane, at >= 0 && at != lane ? lanes[at].Lane : null, hidden.Contains((lanes[lane].Key, id)), now =>
                 {
-                    if (now) model.Add(id, lane); else model.Remove(lane, id);
+                    for (int i = 0; i < model.Lanes.Count; i++) model.Remove(i, id);
+                    if (now) model.Add(id, lane);
                     Apply();
                     RebuildTab();
                 });
-                if (on) HookTileDrag(tile, id, lane, grid, tiles, model, Apply, Cancel);
-                tiles.Add((tile, id));
-                grid.Children.Add(tile);
+                string key = lanes[lane].Key;
+                tick.MouseEnter += (_, _) => Highlight(setting.Id, (key, id));
+                tick.MouseLeave += (_, _) => { if (_hoverSetting == setting.Id) Highlight(setting.Id, laneMark); };
+                ticks.Add(tick);
             }
-            PlaceTiles(grid, tiles.Select(t => t.Tile).ToList());
-            root.Children.Add(grid);
+            groups.Add((title, ticks));
         }
+
+        var grid = new Grid { Margin = new Thickness(0, lanes.Count > 1 ? 10 : 4, 0, 2) };
+        void Lay()
+        {
+            int columns = grid.ActualWidth is > 0 and < 520 ? 2 : 3;
+            if (grid.ColumnDefinitions.Count == columns * 2 - 1 && grid.Children.Count > 0) return;
+            grid.Children.Clear();
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            for (int c = 0; c < columns; c++)
+            {
+                if (c > 0) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.PanelSpacing) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+            }
+            var blocks = groups.Count == 1 && groups[0].Title is null
+                ? groups[0].Ticks.Chunk((groups[0].Ticks.Count + columns - 1) / columns).Select(c => ((string?)null, c.ToList())).ToList()
+                : groups;
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                var stack = new StackPanel { Margin = new Thickness(0, i < columns ? 0 : 10, 0, 0) };
+                if (blocks[i].Item1 is { } title) stack.Children.Add(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), Margin = new Thickness(0, 0, 0, 4) });
+                foreach (var tick in blocks[i].Item2)
+                {
+                    if (tick.Parent is Panel old) old.Children.Remove(tick);
+                    stack.Children.Add(tick);
+                }
+                if (i % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(stack, i / columns);
+                Grid.SetColumn(stack, i % columns * 2);
+                grid.Children.Add(stack);
+            }
+        }
+        Lay();
+        grid.SizeChanged += (_, e) => { if (e.WidthChanged) Lay(); };
+
+        var root = new StackPanel { Margin = new Thickness(0, 4, 0, 2) };
+        if (titled && categories.Count == 0) root.Children.Add(Ui.SubHeader(picker?.Label ?? option.Label, first: true));
+        if (lanes.Count > 1)
+        {
+            var pair = new Grid();
+            pair.ColumnDefinitions.Add(new ColumnDefinition());
+            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.PanelSpacing) });
+            pair.ColumnDefinitions.Add(new ColumnDefinition());
+            var first = LaneButton(setting.Id, lanes[0].Key, lanes[0].Lane, model.Lanes[0].Count, lane == 0, 0, top: true, laneMark);
+            var second = LaneButton(setting.Id, lanes[1].Key, lanes[1].Lane, model.Lanes[1].Count, lane == 1, 1, top: false, laneMark);
+            Grid.SetColumn(second, 2);
+            pair.Children.Add(first);
+            pair.Children.Add(second);
+            root.Children.Add(pair);
+        }
+        root.Children.Add(grid);
         return root;
     }
 
-    private static void PlaceTiles(Grid grid, IReadOnlyList<Border> tiles)
+    private Border LaneButton(string settingId, string key, string? name, int count, bool on, int index, bool top, (string Key, string Id)? current)
     {
-        int rows = (tiles.Count + 1) / 2;
-        while (grid.RowDefinitions.Count < rows) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        while (grid.RowDefinitions.Count > rows) grid.RowDefinitions.RemoveAt(grid.RowDefinitions.Count - 1);
-        for (int i = 0; i < tiles.Count; i++)
+        var glyph = new Border { Width = 22, Height = 15, BorderThickness = new Thickness(1.5, top ? 4 : 1.5, 1.5, top ? 1.5 : 4), CornerRadius = ThemeManager.Round(3), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+        glyph.SetResourceReference(Border.BorderBrushProperty, on ? "Accent" : "TextFaint");
+        var label = new TextBlock { Text = (name ?? "") + " bar", Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var tally = new TextBlock { Text = RaceFormat.Count(count, "item"), Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center };
+        var dock = new DockPanel();
+        DockPanel.SetDock(glyph, Dock.Left);
+        DockPanel.SetDock(tally, Dock.Right);
+        dock.Children.Add(glyph);
+        dock.Children.Add(tally);
+        dock.Children.Add(label);
+        var button = Hairline.Frame(new Border { Height = 36, Padding = new Thickness(12, 0, 12, 0), CornerRadius = ThemeManager.Round(8), Child = dock, Cursor = on ? null : Cursors.Hand, Focusable = !on, FocusVisualStyle = Ui.Res<Style>("FocusRing") });
+        button.SetResourceReference(Border.BackgroundProperty, on ? "AccentSoft" : "TileRaised");
+        button.SetResourceReference(Border.BorderBrushProperty, on ? "Accent" : "Line");
+        System.Windows.Automation.AutomationProperties.SetName(button, label.Text);
+        button.MouseEnter += (_, _) => Highlight(settingId, (key, ""));
+        button.MouseLeave += (_, _) => { if (_hoverSetting == settingId) Highlight(settingId, current); };
+        if (!on)
         {
-            Grid.SetRow(tiles[i], i / 2);
-            Grid.SetColumn(tiles[i], i % 2 * 2);
+            void Pick() { _lanePick[settingId] = index; RebuildTab(); }
+            button.MouseEnter += (_, _) => button.SetResourceReference(Border.BorderBrushProperty, "LineStrong");
+            button.MouseLeave += (_, _) => button.SetResourceReference(Border.BorderBrushProperty, "Line");
+            button.MouseLeftButtonUp += (_, e) => { e.Handled = true; Pick(); };
+            button.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Pick(); } };
         }
+        return button;
     }
 
-    private static Border PickTile(HudChoice choice, bool on, bool doesntFit, Action<bool> toggle)
+    private static FrameworkElement PickTick(HudChoice choice, bool on, string? otherLane, bool doesntFit, Action<bool> toggle)
     {
-        var grip = new Icon { Data = Ui.Res<Geometry>("I.Move"), Width = 11, Height = 11, Margin = new Thickness(8, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = on ? Visibility.Visible : Visibility.Hidden };
-        grip.SetResourceReference(Control.ForegroundProperty, "TextFaint");
         var name = new TextBlock { Text = choice.Label, Style = Ui.Res<Style>("Body"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         if (!on) name.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
         var tick = ToggleCards.Row(Ui.Switch(on, toggle), name, null);
         tick.VerticalAlignment = VerticalAlignment.Center;
+        tick.Margin = new Thickness(0, 2, 0, 2);
         System.Windows.Automation.AutomationProperties.SetName(tick, choice.Label);
-        var dock = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(grip, Dock.Left);
-        dock.Children.Add(grip);
-        if (doesntFit)
+        if (otherLane is not null)
         {
-            var tag = new TextBlock { Text = "Doesn't fit", Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 8, 0), ToolTip = "No room for it in the widget, so it isn't drawn" };
-            DockPanel.SetDock(tag, Dock.Right);
-            dock.Children.Add(tag);
+            tick.Opacity = 0.45;
+            tick.ToolTip = "On the " + otherLane.ToLowerInvariant() + " bar. Tick to move it here";
         }
+        else if (doesntFit) tick.ToolTip = "No room for it in the widget, so it isn't drawn";
+        else if (choice.Help is { } help) tick.ToolTip = help;
+        if (!doesntFit || !on) return tick;
+        var tag = new TextBlock { Text = "Doesn't fit", Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+        var dock = new DockPanel();
+        DockPanel.SetDock(tag, Dock.Right);
+        dock.Children.Add(tag);
         dock.Children.Add(tick);
-        var tile = Hairline.Frame(new Border
-        {
-            MinHeight = TileHeight, Padding = new Thickness(0, 3, 0, 3), Margin = new Thickness(0, 0, 0, TileGap), CornerRadius = ThemeManager.Round(8), Child = dock, Tag = choice.Id,
-            Cursor = on ? Cursors.SizeAll : null, ToolTip = choice.Help ?? (on ? "Drag to reorder" : null),
-        });
-        TileLook(tile, false);
-        return tile;
-    }
-
-    private static void TileLook(Border tile, bool lifted)
-    {
-        tile.SetResourceReference(Border.BackgroundProperty, lifted ? "AccentSoft" : "TileRaised");
-        tile.SetResourceReference(Border.BorderBrushProperty, lifted ? "Accent" : "Line");
-        Panel.SetZIndex(tile, lifted ? 1 : 0);
-    }
-
-    private static void HookTileDrag(Border tile, string id, int lane, Grid grid, List<(Border Tile, string Id)> tiles, ItemPickerModel model, Action apply, Action cancel)
-    {
-        Point? down = null;
-        bool dragging = false, moved = false;
-        tile.PreviewMouseLeftButtonDown += (_, e) =>
-        {
-            if (e.OriginalSource is DependencyObject source && FindAncestor<CheckBox>(source) is not null) return;
-            down = e.GetPosition(tile);
-        };
-        tile.MouseMove += (_, e) =>
-        {
-            if (down is not { } from || e.LeftButton != MouseButtonState.Pressed) return;
-            if (!dragging)
-            {
-                if ((e.GetPosition(tile) - from).Length < 4) return;
-                dragging = true;
-                moved = false;
-                tile.CaptureMouse();
-                TileLook(tile, true);
-            }
-            var at = e.GetPosition(grid);
-            foreach (var (other, otherId) in tiles)
-            {
-                if (ReferenceEquals(other, tile) || !model.Lanes[lane].Contains(otherId)) continue;
-                var p = other.TranslatePoint(new Point(0, 0), grid);
-                if (at.X < p.X || at.X > p.X + other.ActualWidth || at.Y < p.Y || at.Y > p.Y + other.ActualHeight) continue;
-                var list = model.Lanes[lane];
-                int now = list.IndexOf(id), target = list.IndexOf(otherId);
-                if (model.Move(lane, id, lane, target + (now < target ? 1 : 0)))
-                {
-                    var sorted = list.Select(x => tiles.First(t => t.Id == x)).Concat(tiles.Where(t => !list.Contains(t.Id))).ToList();
-                    tiles.Clear();
-                    tiles.AddRange(sorted);
-                    PlaceTiles(grid, tiles.Select(t => t.Tile).ToList());
-                    moved = true;
-                    apply();
-                }
-                break;
-            }
-        };
-        tile.MouseLeftButtonUp += (_, _) =>
-        {
-            down = null;
-            if (!dragging) return;
-            dragging = false;
-            tile.ReleaseMouseCapture();
-            TileLook(tile, false);
-        };
-        tile.LostMouseCapture += (_, _) =>
-        {
-            if (!dragging) return;
-            dragging = false;
-            down = null;
-            TileLook(tile, false);
-            if (moved) cancel();
-        };
-    }
-
-    private static T? FindAncestor<T>(DependencyObject node) where T : DependencyObject
-    {
-        for (DependencyObject? at = node; at is not null; at = at is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(at) : LogicalTreeHelper.GetParent(at))
-            if (at is T found) return found;
-        return null;
+        return dock;
     }
 
     private (string Setting, string Key, string? Id)? PartAt(HudEditorDef editor, Point at)

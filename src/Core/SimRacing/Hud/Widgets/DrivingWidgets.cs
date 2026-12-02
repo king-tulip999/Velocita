@@ -12,15 +12,16 @@ internal sealed class TimingWidget : HudWidget
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
         HudOption.Choice("look", "Style", "trace",
-            new HudChoice("trace", "Delta trace", "The delta over the lap with your last lap's line and each sector's delta"),
+            new HudChoice("trace", "Delta trace", "The delta in words, the predicted lap, the delta over the lap and your lap so far"),
             new HudChoice("strip", "Delta strip", "A short, wide delta graph"),
             new HudChoice("full", "Times and sectors", "Delta, times and sectors"),
             new HudChoice("compact", "Compact", "The delta, a bar and what it's measured to"),
             new HudChoice("column", "Sector column", "One row per sector"),
             new HudChoice("board", "Sector board", "Sectors side by side"),
-            new HudChoice("ribbon", "Lap ribbon", "The lap as a bar with the delta at your car and lap times under it"),
-            new HudChoice("thin", "Thin ribbon", "The lap as a thin bar with the delta at your car"),
+            new HudChoice("ribbon", "Lap ribbon", "The lap as a bar split into sectors, lap times under it"),
+            new HudChoice("thin", "Thin ribbon", "The delta in words over a thin bar of the lap so far"),
             new HudChoice("pill", "Delta pill", "The delta on its own, tinted green or red")),
+        TitleRow,
         HudOption.Choice("pill", "Beside the delta", "trend", new HudChoice("trend", "Recent trend"), new HudChoice("predicted", "Predicted lap"), new HudChoice("none", "Nothing")),
         HudOption.Choice("reference", "Delta to", "optimal", new HudChoice("best", "My best lap"), new HudChoice("session", "Session best"), new HudChoice("optimal", "My optimal lap", "Best sectors combined"),
             new HudChoice("lastlap", "My last lap"), new HudChoice("sessionOptimal", "Session optimal lap", "The best sectors of the session combined")),
@@ -43,9 +44,12 @@ internal sealed class TimingWidget : HudWidget
         public SectorState State;
         public double? Time, Delta, Reference;
         public Color Fill;
+        public bool Best;
         public float Start, End;
     }
 
+    private static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
+    private const string Slower = "slower", Faster = "faster";
     private readonly GraphicsPath _line = new(), _area = new();
     private SectorView[] _sectors = new SectorView[16];
     private int _sectorCount;
@@ -64,10 +68,6 @@ internal sealed class TimingWidget : HudWidget
     {
         if (DrawWaiting(p, v, "Lap timing")) return;
         var f = v.Frame;
-        p.Panel();
-        var b = p.Bounds;
-        float pad = 8 * p.Density;
-        var area = new RectangleF(pad, pad * 0.7f, b.Width - pad * 2, b.Height - pad * 1.4f);
         string reference = v.Options.Choice("reference");
         var (delta, ok, refLap) = reference switch
         {
@@ -78,136 +78,138 @@ internal sealed class TimingWidget : HudWidget
             _ => (f.DeltaBest, f.DeltaBestOk, f.LapBest),
         };
         double? d = ok ? delta : null;
-        var color = DeltaColor(p, d);
-        string refLabel = reference switch { "session" => "Δ SESSION BEST", "optimal" => "Δ OPTIMAL", "lastlap" => "Δ LAST LAP", "sessionOptimal" => "Δ SESSION OPTIMAL", _ => "Δ MY BEST" };
         switch (v.Options.Choice("look"))
         {
-            case "compact":
-                Compact(p, v, d, color, refLabel[2..]);
-                return;
-            case "trace":
-                Trace(p, v, area, d, color, refLabel, refLap, reference, true);
-                return;
-            case "strip":
-                Trace(p, v, area, d, color, refLabel, refLap, reference, false);
-                return;
-            case "column":
-                Column(p, v, area, d, color, refLap, reference);
-                return;
-            case "board":
-                Board(p, v, area, d, color, refLap, reference);
-                return;
-            case "ribbon":
-                Ribbon(p, v, area, d, color, refLap, reference, false);
-                return;
-            case "thin":
-                Ribbon(p, v, area, d, color, refLap, reference, true);
-                return;
-            case "pill":
-                Pill(p, v, d, color, refLabel, refLap, reference);
-                return;
-        }
-        var fields = v.Options.Columns("fields");
-        bool bar = v.Options.Bool("bar");
-        bool sectors = v.Options.Bool("sectors") && v.Race.Laps.SectorCount > 1;
-        float barH = bar ? 7 * p.Density + 6 : 0, sectorH = sectors ? p.LineHeight(p.Small) + 10 : 0;
-        bool wide = area.Width >= 300 * p.Density && fields.Count > 0;
-        float topH = Math.Max(p.LineHeight(p.Big) + p.LineHeight(p.Label) + 10, area.Height - barH - sectorH - (wide ? 0 : p.BoxedStatHeight() + 4));
-        float topSize = Math.Min(topH, area.Height);
-        float timesH = wide ? -1 : Math.Min(area.Height - topSize, p.BoxedStatHeight());
-        if (timesH <= 0) timesH = -1;
-        float below = area.Height - topSize - Math.Max(0, timesH);
-        float barSize = bar && below >= 7 * p.Density + 4 ? barH : -1;
-        bool showSectors = sectors && below - Math.Max(0, barSize) > p.LineHeight(p.Small) + 6;
-        Span<RectangleF> rows = stackalloc RectangleF[4];
-        p.Arrange(v, "fullStack", area, false, 0, FullStackParts, stackalloc float[] { topSize, timesH, barSize, showSectors ? 0 : -1 }, rows);
-        var top = rows[0];
-        RectangleF deltaBlock, times;
-        if (wide)
-        {
-            Span<RectangleF> topBoxes = stackalloc RectangleF[2];
-            p.Arrange(v, "full", top, true, 0, FullParts, stackalloc float[] { top.Width * 0.42f, 0 }, topBoxes);
-            deltaBlock = topBoxes[0];
-            times = topBoxes[1];
-        }
-        else
-        {
-            deltaBlock = top.Top(Math.Min(top.Height, p.LineHeight(p.Huge) + p.LineHeight(p.Label) + 10), out _);
-            times = rows[1];
-        }
-        p.Region("delta", deltaBlock);
-        var tint = d is null ? p.Raised(0.05) : HudPalette.Mix(p.Raised(0.05), d < 0 ? p.P.Good : p.P.Danger, 0.22);
-        if (d is null) p.Fill(deltaBlock, p.Solid(tint, 130));
-        else
-        {
-            var state = d < 0 ? p.P.Good : p.P.Danger;
-            p.Soft(deltaBlock, state, 75, false);
-            p.Outline(deltaBlock, HudPalette.Alpha(state, 115));
-        }
-        var inner = deltaBlock.Inflated(-8 * p.Density, -4 * p.Density);
-        var label = inner.Top(p.LineHeight(p.Label) + 1, out var number);
-        p.Text(p.LabelText(refLabel), p.Label, p.LabelColor, label, HAlign.Left, VAlign.Top);
-        var deltaFont = number.Height >= p.LineHeight(p.Huge) * 0.9f ? p.Huge : p.Big;
-        p.Text(d is null ? RaceFormat.Missing : RaceFormat.Delta(d), deltaFont, color, number, HAlign.Left, VAlign.Center, false);
-        float gap = 4 * p.Density, cellH = p.BoxedStatHeight();
-        times = RectangleF.FromLTRB(times.Left + (wide ? 8 * p.Density : 0), times.Top, times.Right + gap, times.Bottom);
-        int cols = wide ? 2 : Math.Max(1, (int)(times.Width / (74 * p.Density)));
-        int rowsN = wide ? Math.Max(1, (int)((times.Height + gap) / (cellH + gap))) : 1;
-        int fit = times.Height < cellH - 1 ? 0 : Math.Min(fields.Count, cols * rowsN);
-        int rowsUsed = Math.Max(1, (fit + cols - 1) / cols);
-        float cw = times.Width / Math.Max(1, Math.Min(cols, fit)), ch = wide ? (times.Height + gap) / rowsUsed : times.Height + gap;
-        for (int i = 0; i < fit; i++)
-        {
-            var box = new RectangleF(times.X + i % cols * cw, times.Y + i / cols * ch, cw - gap, ch - gap);
-            var (name, value, valueColor) = fields[i] switch
-            {
-                "current" => ("LAP", RaceFormat.LapTime(f.LapCurrent, 1), (Color?)null),
-                "last" => ("LAST", RaceFormat.LapTime(f.LapLast), LastColor(p, v)),
-                "best" => ("BEST", RaceFormat.LapTime(f.LapBest), null),
-                "predicted" => ("PREDICTED", RaceFormat.LapTime(Predicted(d, refLap)), (Color?)null),
-                "sessionBest" => ("SESSION", RaceFormat.LapTime(FieldColumns.Fastest(f, null)?.Time), p.P.Fastest),
-                "classBest" => (p.LabelText(f.Session.Player?.ClassLabel is { Length: > 0 } pl ? pl : "CLASS"), RaceFormat.LapTime(FieldColumns.Fastest(f, f.Session.Player?.ClassId)?.Time), p.P.Fastest),
-                "theoretical" => ("OPTIMAL", RaceFormat.LapTime(LapMath.Theoretical(LapMath.BestSectors(v.Race.Laps.Laps, v.Race.Laps.SectorCount))), (Color?)null),
-                "consistency" => ("CONSISTENCY", RaceFormat.Spread(LapMath.Stats(v.Race.Laps.Laps, 5) is { Count: >= 3 } cs ? cs.Spread : null), (Color?)null),
-                _ => ("", "", null),
-            };
-            if (name.Length > 0) p.BoxedStat(box, name, value, valueColor);
-            p.Item("fields", fields[i], box);
-        }
-        for (int i = fit; i < fields.Count; i++) p.Overflow?.Add(("fields", fields[i]));
-        if (barSize > 0)
-        {
-            var barBox = rows[2];
-            p.Region("bar", barBox);
-            var track = new RectangleF(barBox.X, barBox.Y + 4, barBox.Width, 7 * p.Density);
-            p.Fill(track, p.Solid(p.Raised(0.10), 130), 3);
-            float mid = track.X + track.Width / 2;
-            if (d is { } dv)
-            {
-                float len = (float)(Math.Clamp(dv / v.Options.Number("range"), -1, 1) * track.Width / 2);
-                var fill = len < 0 ? new RectangleF(mid + len, track.Y, -len, track.Height) : new RectangleF(mid, track.Y, len, track.Height);
-                p.Fill(fill, d < 0 ? p.P.Good : p.P.Danger, 3);
-            }
-            p.Line(mid, track.Y - 2, mid, track.Bottom + 2, p.P.Heading, 1.5f);
-        }
-        if (showSectors)
-        {
-            p.Region("sectors", rows[3]);
-            Sectors(p, v, rows[3]);
+            case "compact": Compact(p, v, d, reference); return;
+            case "strip": Strip(p, v, d, reference); return;
+            case "column": Column(p, v, d, reference); return;
+            case "board": Board(p, v, d, reference); return;
+            case "ribbon": Ribbon(p, v, d, refLap, reference); return;
+            case "thin": Thin(p, v, d, refLap, reference); return;
+            case "pill": Pill(p, v, d, refLap, reference); return;
+            case "full": Full(p, v, d, refLap, reference); return;
+            default: Trace(p, v, d, refLap, reference); return;
         }
     }
 
     private static double? Predicted(double? d, double? refLap) => d is { } dd && refLap is { } rl ? rl + dd : null;
 
-    private static Color DeltaColor(HudPainter p, double? d) => d is not { } v || Math.Abs(v) < 0.0005 ? p.P.Muted : v < 0 ? p.P.GoodText : p.P.DangerText;
+    private static Color Tone(HudPainter p, double? d) => d is not { } v ? p.P.Muted : Math.Abs(v) < 0.005 ? p.P.Heading : v < 0 ? p.P.GoodText : p.P.DangerText;
 
-    private static string SectorReferenceLabel(string reference) => reference switch
+    private static Color StateColor(HudPainter p, double? d) => d is < 0 ? p.P.Good : p.P.Danger;
+
+    private static Color BestText(HudPainter p) => HudPalette.Mix(p.P.Fastest, p.P.Heading, 0.3);
+
+    private static string Word(double? d) => d is < 0 ? Faster : Slower;
+
+    private static string Than(string reference) => reference switch
     {
-        "best" => "Δ my best",
-        "lastlap" => "Δ last lap",
-        "optimal" => "Δ optimal",
-        _ => "Δ best sectors",
+        "session" => "than the session best",
+        "optimal" => "than your optimal lap",
+        "lastlap" => "than your last lap",
+        "sessionOptimal" => "than the session optimal",
+        _ => "than your best",
     };
+
+    private static string To(string reference) => reference switch
+    {
+        "session" => "to the session best",
+        "optimal" => "to your optimal lap",
+        "lastlap" => "to your last lap",
+        "sessionOptimal" => "to the session optimal",
+        _ => "to your best lap",
+    };
+
+    private static string DeltaTo(string reference) => reference switch
+    {
+        "session" => "Delta to session best",
+        "optimal" => "Delta to optimal",
+        "lastlap" => "Delta to last lap",
+        "sessionOptimal" => "Delta to session optimal",
+        _ => "Delta to your best",
+    };
+
+    private static string ThanShort(string reference) => reference switch
+    {
+        "session" => "than session best",
+        "optimal" => "than optimal",
+        "lastlap" => "than last lap",
+        "sessionOptimal" => "than session optimal",
+        _ => "than your best",
+    };
+
+    private static string RefName(string reference) => reference switch
+    {
+        "session" => "Session best",
+        "optimal" => "Your optimal",
+        "lastlap" => "Your last lap",
+        "sessionOptimal" => "Session optimal",
+        _ => "Your best",
+    };
+
+    private static string SectorsVs(string reference) => reference switch
+    {
+        "best" => "vs your best lap",
+        "lastlap" => "vs your last lap",
+        _ => "vs your best sectors",
+    };
+
+    private static string SignedWord(double? d, int decimals) =>
+        d is { } v ? PooledText.Concat(RaceFormat.Gap(v, decimals), v < 0 ? " faster" : " slower") : RaceFormat.Missing;
+
+    private static string Seconds(double? d) =>
+        d is { } v ? PooledText.Number("", Math.Abs(v), "0.00", Inv, v < 0 ? " s faster" : " s slower") : RaceFormat.Missing;
+
+    private Font HeroWord(HudPainter p) => p.Font(13f, true);
+
+    private float WordsWidth(HudPainter p, string than) => Math.Max(p.Measure(p.LabelText(Slower), HeroWord(p)), p.Measure(than, p.Small));
+
+    private float WordsHeight(HudPainter p) => p.LineHeight(HeroWord(p)) + p.LineHeight(p.Small) - 2 * p.Density;
+
+    private float Hero(HudPainter p, RectangleF box, double? d, Font font, string than, HAlign align = HAlign.Left)
+    {
+        float k = p.Density;
+        string text = d is null ? RaceFormat.Missing : RaceFormat.Delta(d);
+        float nw = p.Measure(text, font);
+        bool words = d is not null && than.Length > 0;
+        float ww = words ? WordsWidth(p, than) + 8 * k : 0;
+        if (words && nw + ww > box.Width) words = false;
+        float total = nw + (words ? ww : 0);
+        float x = align == HAlign.Center ? box.X + (box.Width - total) / 2 : box.X;
+        p.Text(text, font, Tone(p, d), new RectangleF(x, box.Y, nw + 2, box.Height), HAlign.Left, VAlign.Center, false);
+        if (!words) return nw;
+        float wh = WordsHeight(p), wy = box.Y + (box.Height - wh) / 2 + p.LineHeight(font) * 0.12f;
+        float wx = x + nw + 8 * k;
+        var wf = HeroWord(p);
+        p.Text(p.LabelText(Word(d)), wf, Tone(p, d), new RectangleF(wx, wy, ww, p.LineHeight(wf)), HAlign.Left, VAlign.Top, false);
+        p.Text(than, p.Small, p.P.Text, new RectangleF(wx, wy + p.LineHeight(wf) - 2 * k, ww, p.LineHeight(p.Small)), HAlign.Left, VAlign.Top, false);
+        return total;
+    }
+
+    private static void LabelValue(HudPainter p, RectangleF box, string label, string value, Font font, Color color, HAlign align = HAlign.Left)
+    {
+        float lh = p.LineHeight(p.Label) + 1;
+        float block = lh + p.LineHeight(font);
+        float y = box.Y + Math.Max(0, (box.Height - block) / 2);
+        p.Text(p.LabelText(label), p.Label, p.LabelColor, new RectangleF(box.X, y, box.Width, lh), align, VAlign.Top);
+        p.Number(value, font, color, new RectangleF(box.X, y + lh, box.Width, p.LineHeight(font)), align, VAlign.Center);
+    }
+
+    private static float StatTileHeight(HudPainter p, Font font) => p.LineHeight(p.Label) + 1 + p.LineHeight(font) + 10 * p.Density;
+
+    private static void StatTile(HudPainter p, RectangleF box, string label, string value, Font font, Color color)
+    {
+        p.Tile(box);
+        var inner = box.Inflated(-8 * p.Density, -5 * p.Density);
+        LabelValue(p, inner, label, value, p.Measure(value, font) <= inner.Width ? font : p.Bold, color);
+    }
+
+    private static RectangleF Framed(HudPainter p, string title, string right, Color? rightColor, float bodyH, float width)
+    {
+        float top = p.TitleRowShown ? p.PillHeight + 1 : 0;
+        p.Need(width, top + bodyH + 12 * p.Density);
+        return p.Header(title, right, rightColor, bodyH);
+    }
 
     private void FillSectors(HudPainter p, HudView v, string reference, double? d, DeltaTrace trace)
     {
@@ -238,21 +240,22 @@ internal sealed class TimingWidget : HudWidget
             s.Start = (float)starts[i];
             s.End = i + 1 < n ? (float)starts[i + 1] : 1f;
             s.Reference = i < _reference.Length ? _reference[i] : null;
+            s.Best = false;
             if (i < current.Count && current[i] is { } time)
             {
                 s.State = SectorState.Done;
                 s.Time = time;
                 s.Delta = s.Reference is { } r ? time - r : null;
-                bool personalBest = _best[i] is null || time <= _best[i]!.Value + 0.0005;
+                s.Best = _best[i] is null || time <= _best[i]!.Value + 0.0005;
                 bool faster = _previous is not null && i < _previous.Count && _previous[i] is { } before && time < before;
-                s.Fill = personalBest ? p.P.Fastest : faster ? p.P.Good : p.P.Warn;
+                s.Fill = s.Best ? p.P.Fastest : s.Delta is { } sd ? sd < 0.1 ? p.P.Good : p.P.Danger : faster ? p.P.Good : p.P.Danger;
             }
             else if (i == tracker.CurrentSector)
             {
                 s.State = SectorState.Running;
                 s.Time = f.LapCurrent is { } lapTime && lapTime >= tracker.SectorStartTime ? lapTime - tracker.SectorStartTime : null;
                 s.Delta = d is { } now ? i == 0 ? now : trace.At(s.Start) is { } atStart ? now - atStart : null : null;
-                s.Fill = p.P.Accent;
+                s.Fill = s.Delta is { } rd ? rd < 0 ? p.P.Good : p.P.Danger : p.P.Accent;
             }
             else
             {
@@ -280,188 +283,137 @@ internal sealed class TimingWidget : HudWidget
         return sectors;
     }
 
+    private Color SectorTone(HudPainter p, in SectorView s) =>
+        s.State == SectorState.Ahead ? p.P.Muted : s.Best ? BestText(p) : Tone(p, s.Delta);
+
     private static readonly string[] TraceParts = { "delta", "graph" };
     private static readonly string[] TraceFullParts = { "delta", "graph", "times" };
+    private static readonly string[] TraceHeadParts = { "delta", "predicted" };
+    private static readonly string[] TraceTimesParts = { "lap", "reference" };
     private static readonly string[] FullParts = { "delta", "times" };
-    private static readonly string[] FullStackParts = { "top", "times", "bar", "sectors" };
+    private static readonly string[] FullStackParts = { "top", "bar", "sectors" };
     private static readonly string[] PillParts = { "delta", "pill" };
-    private static readonly string[] ThinParts = { "split", "predicted" };
+    private static readonly string[] ThinParts = { "delta", "predicted" };
     private static readonly string[] RibbonParts = { "delta", "split", "times" };
     private static readonly string[] RibbonTimesParts = { "lap", "predicted", "best", "last" };
-    private static readonly string[] CompactParts = { "delta", "bar", "label" };
+    private static readonly string[] CompactParts = { "delta", "label", "bar" };
     private static readonly string[] BoardParts = { "split", "delta" };
-    private static readonly string[] ColumnParts = { "head", "split", "delta" };
+    private static readonly string[] ColumnParts = { "split", "delta" };
+
+    private void Trace(HudPainter p, HudView v, double? d, double? refLap, string reference)
+    {
+        float k = p.Density, gap = 6 * k;
+        var trace = v.Race.Deltas.For(reference);
+        FillSectors(p, v, reference, d, trace);
+        var hero = p.Huge;
+        var valueFont = p.Font(17f, true);
+        float headH = Math.Max(p.LineHeight(hero), WordsHeight(p));
+        float graphH = 46 * k, tileH = StatTileHeight(p, valueFont);
+        float predW = Math.Max(p.Measure(p.LabelText("Predicted lap"), p.Label), p.Measure("0:00.000", p.Big)) + 4 * k;
+        float heroW = p.Measure("+0.000", hero) + 8 * k + WordsWidth(p, Than(reference));
+        var body = Framed(p, "Lap delta", To(reference), null, headH + gap + graphH + gap + tileH, Math.Max(380 * k, heroW + predW + 40 * k));
+        Span<RectangleF> rows = stackalloc RectangleF[3];
+        p.Arrange(v, "traceFull", body, false, gap, TraceFullParts, stackalloc float[] { headH, graphH, tileH }, rows);
+        Span<RectangleF> head = stackalloc RectangleF[2];
+        p.Arrange(v, "traceHead", rows[0], true, 12 * k, TraceHeadParts, stackalloc float[] { 0, predW }, head);
+        p.Region("delta", head[0]);
+        Hero(p, head[0], d, hero, Than(reference));
+        var pb = head[1];
+        LabelValue(p, pb, "Predicted lap", RaceFormat.LapTime(Predicted(d, refLap)), p.Big, Tone(p, d), EdgeAlign(pb, rows[0]));
+        p.Region("graph", rows[1]);
+        Graph(p, v, rows[1], trace, d, true);
+        Span<RectangleF> tiles = stackalloc RectangleF[2];
+        p.Arrange(v, "traceTimes", rows[2], true, gap, TraceTimesParts, stackalloc float[] { 0, 0 }, tiles);
+        StatTile(p, tiles[0], "This lap so far", RaceFormat.LapTime(v.Frame.LapCurrent, 1), valueFont, p.P.Heading);
+        StatTile(p, tiles[1], RefName(reference), RaceFormat.LapTime(refLap), valueFont, reference == "lastlap" ? p.P.Heading : BestText(p));
+    }
 
     private static HAlign EdgeAlign(RectangleF cell, RectangleF row) =>
         cell.X <= row.X + 0.5f ? HAlign.Left : cell.Right >= row.Right - 0.5f ? HAlign.Right : HAlign.Center;
 
-    private void Trace(HudPainter p, HudView v, RectangleF area, double? d, Color color, string refLabel, double? refLap, string reference, bool full)
+    private void Strip(HudPainter p, HudView v, double? d, string reference)
     {
         float k = p.Density;
         var trace = v.Race.Deltas.For(reference);
         FillSectors(p, v, reference, d, trace);
-        var lead = p.Font(24f, true);
-        if (!full)
-        {
-            var sideFont = area.Height >= p.LineHeight(p.Label) + 1 + p.LineHeight(lead) ? lead : p.Big;
-            float sideW = Math.Max(p.Measure("+0.000", sideFont), p.Measure(p.LabelText(refLabel), p.Label)) + 6 * k;
-            p.Need(sideW + 90 * k + area.X * 2, p.LineHeight(p.Big) + p.LineHeight(p.Label) + 2 + area.Y * 2);
-            Span<RectangleF> boxes = stackalloc RectangleF[2];
-            p.Arrange(v, "trace", area, true, 4 * k, TraceParts, stackalloc float[] { sideW, 0 }, boxes);
-            var side = boxes[0];
-            var graphArea = boxes[1];
-            p.Region("delta", side);
-            float block = p.LineHeight(p.Label) + 1 + p.LineHeight(sideFont);
-            var stack = new RectangleF(side.X, side.Y + Math.Max(0, (side.Height - block) / 2), side.Width, block);
-            var labelBox = stack.Top(p.LineHeight(p.Label) + 1, out var numberBox);
-            p.Text(p.LabelText(refLabel), p.Label, p.LabelColor, labelBox, HAlign.Left, VAlign.Top);
-            p.Text(RaceFormat.Delta(d), sideFont, color, numberBox, HAlign.Left, VAlign.Center, false);
-            p.Region("graph", graphArea);
-            Graph(p, v, graphArea, trace, d, false);
-            return;
-        }
-        float footH = p.ValueStatHeight(p.Bold);
-        bool roomy = area.Height - p.LineHeight(lead) - footH - 4 * k >= 54 * k;
-        var deltaFont = roomy ? lead : p.Big;
-        float headH = p.LineHeight(deltaFont);
-        p.Need(220 * k, p.LineHeight(p.Big) + 40 * k + area.Y * 2);
-        bool foot = area.Height - headH >= footH + 4 * k + 46 * k;
-        Span<RectangleF> parts = stackalloc RectangleF[3];
-        p.Arrange(v, "traceFull", area, false, 0, TraceFullParts, stackalloc float[] { headH, 0, foot ? footH + 4 * k : -1 }, parts);
-        var head = parts[0];
-        var graph = parts[1];
-        var footer = foot ? RectangleF.FromLTRB(parts[2].Left, parts[2].Top + 4 * k, parts[2].Right, parts[2].Bottom) : RectangleF.Empty;
-        p.Region("delta", head);
-        p.Text(p.LabelText(refLabel), p.Label, p.LabelColor, head, HAlign.Left, VAlign.Center);
-        DeltaBadge(p, head, d, color, deltaFont);
-        graph = RectangleF.FromLTRB(graph.Left, graph.Top + 3 * k, graph.Right, graph.Bottom);
-        p.Region("graph", graph);
-        Graph(p, v, graph, trace, d, true);
-        if (!foot) return;
-        float w = footer.Width / 3;
-        p.ValueStat(new RectangleF(footer.X, footer.Y, w, footer.Height), "Predicted", RaceFormat.LapTime(Predicted(d, refLap)), null, p.Bold);
-        p.ValueStat(new RectangleF(footer.X + w, footer.Y, w, footer.Height), "Lap", RaceFormat.LapTime(v.Frame.LapCurrent, 1), null, p.Bold, HAlign.Center);
-        p.ValueStat(new RectangleF(footer.X + w * 2, footer.Y, w, footer.Height), "Reference", RaceFormat.LapTime(refLap), null, p.Bold, HAlign.Right);
-    }
-
-    private static void DeltaBadge(HudPainter p, RectangleF head, double? d, Color color, Font font)
-    {
-        float k = p.Density;
-        float bw = Math.Min(head.Width, p.Measure("+0.000", font) + 12 * k);
-        var badge = new RectangleF(head.Right - bw, head.Y, bw, head.Height);
-        if (d is { } now && Math.Abs(now) >= 0.0005) p.Fill(badge, HudPalette.Alpha(now < 0 ? p.P.GoodSoft : p.P.DangerSoft, Math.Max(170, p.PanelAlpha)), p.CornerRadius(4));
-        p.Text(RaceFormat.Delta(d), font, color, badge.Inflated(-6 * k, 0), HAlign.Right, VAlign.Center, false);
+        p.Panel();
+        var area = p.Bounds.Inflated(-10 * k, -6 * k);
+        var font = p.Font(28f, true);
+        var wf = HeroWord(p);
+        string label = To(reference);
+        float lh = p.LineHeight(p.Label) + 2 * k;
+        float numberW = p.Measure("+0.000", font), wordW = p.Measure(p.LabelText(Slower), wf);
+        float sideW = Math.Max(p.Measure(p.LabelText(label), p.Label), numberW + 8 * k + wordW) + 6 * k;
+        p.Need(Math.Max(560 * k, sideW + 120 * k + 20 * k), lh + p.LineHeight(font) + 12 * k);
+        Span<RectangleF> boxes = stackalloc RectangleF[2];
+        p.Arrange(v, "trace", area, true, 12 * k, TraceParts, stackalloc float[] { sideW, 0 }, boxes);
+        var side = boxes[0];
+        p.Region("delta", side);
+        float block = lh + p.LineHeight(font);
+        float y = side.Y + Math.Max(0, (side.Height - block) / 2);
+        p.Text(p.LabelText(label), p.Label, p.LabelColor, new RectangleF(side.X, y, side.Width, lh), HAlign.Left, VAlign.Top);
+        var numberBox = new RectangleF(side.X, y + lh, side.Width, p.LineHeight(font));
+        string text = RaceFormat.Delta(d);
+        float nw = p.Measure(text, font);
+        p.Text(text, font, Tone(p, d), numberBox, HAlign.Left, VAlign.Center, false);
+        if (d is not null && nw + 8 * k + wordW <= side.Width)
+            p.Text(p.LabelText(Word(d)), wf, Tone(p, d), new RectangleF(side.X + nw + 8 * k, numberBox.Y + p.LineHeight(font) * 0.12f, wordW + 2, numberBox.Height), HAlign.Left, VAlign.Center, false);
+        p.Region("graph", boxes[1]);
+        Graph(p, v, boxes[1], trace, d, true);
     }
 
     private void Graph(HudPainter p, HudView v, RectangleF box, DeltaTrace trace, double? d, bool labels)
     {
         float k = p.Density;
-        p.Fill(box, p.Solid(p.Sunken(0.10), 150), p.CornerRadius(4));
-        var labelFont = p.Font(10f, true);
-        labels = labels && box.Height >= p.LineHeight(labelFont) + 30 * k;
-        float labelH = labels ? p.LineHeight(labelFont) + 2 * k : 0, inset = box.Height >= 24 * k ? 3 * k : 1;
-        var plot = RectangleF.FromLTRB(box.Left + 2 * k, box.Top + labelH + inset, box.Right - 2 * k, box.Bottom - inset);
+        var plot = RectangleF.FromLTRB(box.Left + 1, box.Top + 3 * k, box.Right - 1, box.Bottom - 3 * k);
         if (plot.Width < 10 || plot.Height < 4) return;
-        float most = 0.25f;
+        float most = 0.3f;
         for (int i = 0; i <= trace.Filled; i++)
-            if (trace.Current(i) is var c && float.IsFinite(c)) most = Math.Max(most, Math.Abs(c));
+            if (trace.Current(i) is var c && float.IsFinite(c)) most = Math.Max(most, Math.Abs(c) * 1.15f);
         for (int i = 0; i <= trace.PreviousFilled; i++)
-            if (trace.Previous(i) is var c && float.IsFinite(c)) most = Math.Max(most, Math.Abs(c));
-        if (d is { } now) most = Math.Max(most, (float)Math.Abs(now));
+            if (trace.Previous(i) is var c && float.IsFinite(c)) most = Math.Max(most, Math.Abs(c) * 1.15f);
+        if (d is { } now) most = Math.Max(most, (float)Math.Abs(now) * 1.15f);
         most = Math.Min(10, MathF.Ceiling(most * 4) / 4);
         float mid = p.Snap(plot.Y + plot.Height / 2), half = plot.Height / 2;
-        var edge = HudPalette.Alpha(p.P.LineStrong, 150);
+        var edge = HudPalette.Alpha(p.P.LineStrong, 70);
         for (int i = 1; i < _sectorCount; i++)
         {
             float x = p.Snap(plot.X + _sectors[i].Start * plot.Width);
-            p.Line(x, box.Top + 2 * k, x, box.Bottom - 2 * k, edge, 1);
+            p.Line(x, box.Top, x, box.Bottom, edge, 1);
         }
-        float th = p.LineHeight(p.Tiny);
-        bool scale = labels && plot.Height >= th * 2 + 12 * k;
-        float rangeW = 0;
-        if (labels && !scale)
+        var dash = HudPalette.Alpha(p.P.Heading, 60);
+        for (float x = plot.X; x < plot.Right; x += 6 * k) p.Line(x, mid, Math.Min(plot.Right, x + 3 * k), mid, dash, 1);
+        if (labels && box.Height >= p.LineHeight(p.Tiny) * 2)
         {
-            string range = ScaleText(most, 0);
-            rangeW = p.Measure(range, p.Tiny) + 4 * k;
-            p.Text(range, p.Tiny, p.P.Muted, new RectangleF(plot.Right - rangeW, box.Top + 2 * k, rangeW, labelH), HAlign.Right, VAlign.Center, false);
+            float th = p.LineHeight(p.Tiny);
+            var tag = p.LabelColor;
+            p.Text(Slower, p.Tiny, tag, new RectangleF(box.X, box.Y, box.Width - 3 * k, th), HAlign.Right, VAlign.Top, false);
+            p.Text(Faster, p.Tiny, tag, new RectangleF(box.X, box.Bottom - th, box.Width - 3 * k, th), HAlign.Right, VAlign.Top, false);
         }
-        if (labels)
-        {
-            for (int i = 0; i < _sectorCount; i++)
-            {
-                ref var s = ref _sectors[i];
-                if (s.State == SectorState.Ahead || s.Delta is not { } sd) continue;
-                float x0 = plot.X + s.Start * plot.Width, x1 = Math.Min(plot.X + s.End * plot.Width, plot.Right - rangeW);
-                string text = RaceFormat.Gap(sd, 2);
-                if (p.Measure(text, labelFont) > x1 - x0 - 4 * k) continue;
-                var textColor = Math.Abs(sd) < 0.005 ? p.P.Muted : sd < 0 ? p.P.GoodText : p.P.DangerText;
-                p.Text(text, labelFont, textColor, new RectangleF(x0, box.Top + 2 * k, x1 - x0, labelH), HAlign.Center, VAlign.Center, false);
-            }
-        }
-        if (scale)
-        {
-            var grid = HudPalette.Alpha(p.P.Line, 150);
-            float top = p.Snap(plot.Y), bottom = p.Snap(plot.Bottom);
-            p.Line(plot.X, top, plot.Right, top, grid, 1);
-            p.Line(plot.X, bottom, plot.Right, bottom, grid, 1);
-        }
-        p.Line(plot.X, mid, plot.Right, mid, HudPalette.Alpha(p.P.Heading, 150), 1);
         var g = p.G;
         if (trace.PreviousFilled > 0)
         {
             Build(trace, true, plot, mid, half, most);
-            g.DrawPath(p.Pen(HudPalette.Alpha(p.P.Faint, 130), 1.25f * k), _line);
+            g.DrawPath(p.Pen(HudPalette.Alpha(p.P.Faint, 110), 1.25f * k), _line);
         }
         Build(trace, false, plot, mid, half, most);
         var state = g.Save();
         g.SetClip(RectangleF.FromLTRB(plot.Left - 2, box.Top, plot.Right + 2, mid));
-        g.FillPath(p.Brush(HudPalette.Alpha(p.P.Danger, 85)), _area);
-        g.DrawPath(p.Pen(p.P.Danger, 2f * k), _line);
+        g.FillPath(p.Brush(HudPalette.Alpha(p.P.Danger, 80)), _area);
         g.Restore(state);
         state = g.Save();
         g.SetClip(RectangleF.FromLTRB(plot.Left - 2, mid, plot.Right + 2, box.Bottom));
-        g.FillPath(p.Brush(HudPalette.Alpha(p.P.Good, 85)), _area);
-        g.DrawPath(p.Pen(p.P.Good, 2f * k), _line);
+        g.FillPath(p.Brush(HudPalette.Alpha(p.P.Good, 80)), _area);
         g.Restore(state);
-        if (scale)
+        g.DrawPath(p.Pen(HudPalette.Alpha(p.P.Heading, 235), 1.6f * k), _line);
+        if (v.Frame.LapDistPct is { } pct && d is { } at)
         {
-            ScaleLabel(p, ScaleText(most, 1), new RectangleF(plot.X, plot.Y + 1, plot.Width - 2 * k, th));
-            ScaleLabel(p, ScaleText(most, -1), new RectangleF(plot.X, plot.Bottom - th - 1, plot.Width - 2 * k, th));
+            float cx = plot.X + (float)Math.Clamp(pct, 0, 1) * plot.Width;
+            float cy = mid - (float)Math.Clamp(at / most, -1, 1) * half;
+            var col = StateColor(p, d);
+            if (p.P.Dark) p.Dot(cx, cy, 7 * k, HudPalette.Alpha(col, 55));
+            p.Dot(cx, cy, 4 * k, col);
         }
-        if (v.Frame.LapDistPct is { } pct)
-        {
-            float cx = p.Snap(plot.X + (float)Math.Clamp(pct, 0, 1) * plot.Width);
-            p.Line(cx, plot.Top, cx, plot.Bottom, HudPalette.Alpha(p.P.Heading, 70), 1);
-            if (d is { } at)
-            {
-                float cy = mid - (float)Math.Clamp(at / most, -1, 1) * half;
-                p.Dot(cx, cy, 4 * k, p.P.Heading);
-                p.Dot(cx, cy, 2.75f * k, at < 0 ? p.P.Good : p.P.Danger);
-            }
-        }
-    }
-
-    private float _scaleOf = float.NaN;
-    private string _scaleUp = "", _scaleDown = "", _scaleBoth = "";
-
-    private string ScaleText(float most, int side)
-    {
-        if (most != _scaleOf)
-        {
-            _scaleOf = most;
-            _scaleUp = RaceFormat.Gap(most, 2);
-            _scaleDown = RaceFormat.Gap(-most, 2);
-            _scaleBoth = PooledText.Number("±", most, "0.00", System.Globalization.CultureInfo.InvariantCulture);
-        }
-        return side > 0 ? _scaleUp : side < 0 ? _scaleDown : _scaleBoth;
-    }
-
-    private static void ScaleLabel(HudPainter p, string text, RectangleF row)
-    {
-        float k = p.Density, w = p.Measure(text, p.Tiny) + 4 * k;
-        var back = new RectangleF(row.Right - w, row.Y, w, row.Height);
-        p.Fill(back, p.Solid(p.Sunken(0.10), 200), p.CornerRadius(2));
-        p.Text(text, p.Tiny, p.P.Muted, back, HAlign.Center, VAlign.Center, false);
     }
 
     private void Build(DeltaTrace trace, bool previous, RectangleF plot, float mid, float half, float most)
@@ -499,147 +451,302 @@ internal sealed class TimingWidget : HudWidget
         if (open) { _area.AddLine(px, py, px, mid); _area.CloseFigure(); }
     }
 
-    private void Column(HudPainter p, HudView v, RectangleF area, double? d, Color color, double? refLap, string reference)
+    private void Stripe(HudPainter p, RectangleF r, Color c)
+    {
+        p.Glow(r, c);
+        p.Fill(r, c);
+    }
+
+    private void Column(HudPainter p, HudView v, double? d, string reference)
     {
         float k = p.Density;
         FillSectors(p, v, reference, d, v.Race.Deltas.For(reference));
-        int n = _sectorCount, rows = n + 2;
-        float minRow = p.LineHeight(p.SmallBold) + 4 * k;
-        float nameW = Math.Max(p.Measure("S12", p.SmallBold), p.Measure(p.LabelText("Lap"), p.Label)) + 8 * k;
-        float stripeW = 3 * k;
-        p.Need(stripeW + nameW + 150 * k + area.X * 2, rows * minRow + area.Y * 2);
-        float rowH = Math.Max(minRow, Math.Min(30 * k, area.Height / rows));
-        var valueFont = rowH >= p.LineHeight(p.Bold) + 8 * k ? p.Bold : p.SmallBold;
+        int n = _sectorCount;
+        var valueFont = p.Font(17f, true);
+        var totalFont = p.Font(20f, true);
+        float rowH = Math.Max(28 * k, p.LineHeight(valueFont) + 6 * k), totalH = Math.Max(32 * k, p.LineHeight(totalFont) + 6 * k);
+        float nameW = Math.Max(p.Measure("S12", p.Label), p.Measure(p.LabelText("Lap"), p.Label)) + 12 * k;
+        float wordsW = p.Measure("new best · 0.00 s faster", p.SmallBold) + 4 * k;
+        float timeW = p.Measure("0:00.000", totalFont) + 8 * k;
+        var body = Framed(p, "Sectors", SectorsVs(reference), null, rowH * n + totalH, Math.Max(300 * k, 4 * k + 8 * k + nameW + timeW + wordsW + 16 * k));
+        body = RectangleF.FromLTRB(0, body.Y, p.Bounds.Width, body.Bottom);
+        Span<RectangleF> parts = stackalloc RectangleF[2];
+        p.Arrange(v, "column", body, false, 0, ColumnParts, stackalloc float[] { rowH * n, totalH }, parts);
+        float textX = 4 * k + 8 * k, right = body.Right - 12 * k;
+        p.Region("split", parts[0]);
         int decimals = n > 6 ? 2 : 3;
-        float deltaW = p.Measure("+0.000", valueFont) + 4 * k;
-        float textX = area.X + stripeW + 6 * k;
-        float y = area.Y + Math.Max(0, (area.Height - rowH * rows) / 2);
-        Span<RectangleF> parts = stackalloc RectangleF[3];
-        p.Arrange(v, "column", new RectangleF(area.X, y, area.Width, rowH * rows), false, 0, ColumnParts, stackalloc float[] { rowH, rowH * n, rowH }, parts);
-        float headY = parts[0].Y;
-        p.Text(p.LabelText("Time"), p.Label, p.LabelColor, new RectangleF(textX + nameW, headY, area.Width, rowH), HAlign.Left, VAlign.Center);
-        p.Text(p.LabelText(SectorReferenceLabel(reference)), p.Label, p.LabelColor, new RectangleF(area.X, headY, area.Width, rowH), HAlign.Right, VAlign.Center);
-        y = parts[1].Y;
-        p.Region("split", parts[1]);
-        var rule = HudPalette.Alpha(p.P.Line, 220);
+        float y = parts[0].Y;
         for (int i = 0; i < n; i++, y += rowH)
         {
             ref var s = ref _sectors[i];
-            p.Line(area.X, y, area.Right, y, rule, 1);
-            p.Fill(new RectangleF(area.X, y + rowH * 0.2f, stripeW, rowH * 0.6f), s.State == SectorState.Ahead ? p.Raised(0.10) : s.Fill, 1);
-            p.Text(PooledText.Number("S", i + 1), p.SmallBold, s.State == SectorState.Running ? p.P.AccentText : p.P.Muted, new RectangleF(textX, y, nameW, rowH), HAlign.Left, VAlign.Center, false);
-            var timeBox = RectangleF.FromLTRB(textX + nameW, y, area.Right - deltaW, y + rowH);
-            var deltaBox = RectangleF.FromLTRB(area.Right - deltaW, y, area.Right, y + rowH);
+            var row = new RectangleF(body.X, y, body.Width, rowH);
+            if (s.State == SectorState.Running) p.Fill(row, HudPalette.Alpha(p.P.Heading, 12));
+            if (s.State != SectorState.Ahead) Stripe(p, new RectangleF(row.X, row.Y, 4 * k, row.Height), s.Fill);
+            else p.Fill(new RectangleF(row.X, row.Y, 4 * k, row.Height), HudPalette.Alpha(p.P.LineStrong, 90));
+            p.Text(PooledText.Number("S", i + 1), p.Label, s.State == SectorState.Running ? p.P.AccentText : p.LabelColor, new RectangleF(textX, y, nameW, rowH), HAlign.Left, VAlign.Center, false);
+            var timeBox = RectangleF.FromLTRB(textX + nameW, y, right - wordsW, y + rowH);
+            var wordsBox = RectangleF.FromLTRB(right - wordsW, y, right, y + rowH);
             switch (s.State)
             {
                 case SectorState.Done:
                     p.Text(RaceFormat.LapTime(s.Time, decimals), valueFont, p.P.Heading, timeBox, HAlign.Left, VAlign.Center, false);
-                    p.Text(RaceFormat.Gap(s.Delta, decimals), valueFont, DeltaColor(p, s.Delta), deltaBox, HAlign.Right, VAlign.Center, false);
+                    p.Text(s.Best ? PooledText.Concat("new best · ", Seconds(s.Delta)) : Seconds(s.Delta), p.SmallBold, SectorTone(p, s), wordsBox, HAlign.Right, VAlign.Center);
                     break;
                 case SectorState.Running:
                     p.Text(RaceFormat.LapTime(s.Time, 1), valueFont, p.P.Heading, timeBox, HAlign.Left, VAlign.Center, false);
-                    p.Text(RaceFormat.Gap(s.Delta, decimals), valueFont, DeltaColor(p, s.Delta), deltaBox, HAlign.Right, VAlign.Center, false);
+                    p.Text(Seconds(s.Delta), p.SmallBold, SectorTone(p, s), wordsBox, HAlign.Right, VAlign.Center);
                     break;
                 default:
-                    p.Text(RaceFormat.LapTime(s.Reference, decimals), ReferenceEquals(valueFont, p.Bold) ? p.Body : p.Small, p.P.Faint, timeBox, HAlign.Left, VAlign.Center, false);
-                    p.Text(RaceFormat.Missing, valueFont, p.P.Faint, deltaBox, HAlign.Right, VAlign.Center, false);
+                    p.Text(RaceFormat.Missing, valueFont, p.P.Faint, timeBox, HAlign.Left, VAlign.Center, false);
+                    p.Text("not reached", p.SmallBold, p.P.Muted, wordsBox, HAlign.Right, VAlign.Center);
                     break;
             }
         }
-        p.Line(area.X, y, area.Right, y, rule, 1);
-        y = parts[2].Y;
-        var lapRow = new RectangleF(area.X, y, area.Width, rowH);
+        var lapRow = parts[1];
         p.Region("delta", lapRow);
-        p.Text(p.LabelText("Lap"), p.Label, p.LabelColor, new RectangleF(textX, y, nameW, rowH), HAlign.Left, VAlign.Center, false);
-        p.Text(RaceFormat.LapTime(Predicted(d, refLap)), valueFont, p.P.Heading, RectangleF.FromLTRB(textX + nameW, y, area.Right - deltaW, y + rowH), HAlign.Left, VAlign.Center, false);
-        p.Text(RaceFormat.Delta(d), valueFont, color, RectangleF.FromLTRB(area.Right - deltaW, y, area.Right, y + rowH), HAlign.Right, VAlign.Center, false);
+        p.Line(lapRow.X, lapRow.Y, lapRow.Right, lapRow.Y, HudPalette.Alpha(p.P.LineStrong, 120), 1);
+        Stripe(p, new RectangleF(lapRow.X, lapRow.Y + 1, 4 * k, lapRow.Height - 1), d is null ? HudPalette.Alpha(p.P.LineStrong, 90) : Math.Abs(d.Value) < 0.005 ? p.P.Muted : StateColor(p, d));
+        p.Text(p.LabelText("Lap"), p.Label, p.LabelColor, new RectangleF(textX, lapRow.Y, nameW, lapRow.Height), HAlign.Left, VAlign.Center, false);
+        p.Text(RaceFormat.LapTime(v.Frame.LapCurrent, 1), totalFont, p.P.Heading, RectangleF.FromLTRB(textX + nameW, lapRow.Y, right - wordsW, lapRow.Bottom), HAlign.Left, VAlign.Center, false);
+        p.Text(Seconds(d), p.SmallBold, Tone(p, d), RectangleF.FromLTRB(right - wordsW, lapRow.Y, right, lapRow.Bottom), HAlign.Right, VAlign.Center);
     }
 
-    private void Board(HudPainter p, HudView v, RectangleF area, double? d, Color color, double? refLap, string reference)
+    private void Board(HudPainter p, HudView v, double? d, string reference)
     {
         float k = p.Density;
         FillSectors(p, v, reference, d, v.Race.Deltas.For(reference));
         int n = _sectorCount, lapSpan = n > 6 ? 2 : 1, cells = n + lapSpan;
-        float gap = 4 * k;
-        float cellH = p.LineHeight(p.Label) + p.LineHeight(p.Bold) + p.LineHeight(p.SmallBold) + 9 * k;
-        p.Need(cells * (p.Measure("00.0", p.SmallBold) + 6 * k + gap) + area.X * 2, cellH + area.Y * 2);
-        float cw = (area.Width - gap * (cells - 1)) / cells;
-        var timeFont = cw >= p.Measure("00.000", p.Bold) + 8 * k ? p.Bold : p.SmallBold;
-        int decimals = cw >= p.Measure("00.000", timeFont) + 6 * k ? 3 : cw >= p.Measure("00.00", timeFont) + 6 * k ? 2 : 1;
-        int deltaDecimals = cw >= p.Measure("+0.000", p.SmallBold) + 6 * k ? 3 : cw >= p.Measure("+0.00", p.SmallBold) + 4 * k ? 2 : 1;
+        float gap = 5 * k;
+        var timeFont = p.Font(18f, true);
+        float cellH = p.LineHeight(p.Label) + p.LineHeight(timeFont) + p.LineHeight(p.SmallBold) + 16 * k;
+        string right = v.Frame.Lap is { } lap ? PooledText.Concat(PooledText.Number("Lap ", lap), " · ", SectorsVs(reference)) : SectorsVs(reference);
+        var body = Framed(p, "Sectors", right, null, cellH, Math.Max(380 * k, cells * (Math.Max(p.Measure("+0.00 slower", p.SmallBold), p.Measure("00.000", timeFont)) + 16 * k + gap) + 16 * k));
+        float cw = (body.Width - gap * (cells - 1)) / cells;
+        if (cw < p.Measure("00.000", timeFont) + 14 * k) timeFont = p.Bold;
+        int decimals = cw >= p.Measure("00.000", timeFont) + 14 * k ? 3 : cw >= p.Measure("00.00", timeFont) + 12 * k ? 2 : 1;
+        bool words = cw - 16 * k >= p.Measure("+0.00 slower", p.SmallBold);
+        int deltaDecimals = words || cw - 16 * k >= p.Measure("+0.00", p.SmallBold) ? 2 : 1;
         Span<RectangleF> parts = stackalloc RectangleF[2];
-        p.Arrange(v, "board", area, true, gap, BoardParts, stackalloc float[] { (cw + gap) * n - gap, 0 }, parts);
+        p.Arrange(v, "board", body, true, gap, BoardParts, stackalloc float[] { (cw + gap) * n - gap, 0 }, parts);
         p.Region("split", parts[0]);
         for (int i = 0; i < n; i++)
         {
             ref var s = ref _sectors[i];
-            var cell = new RectangleF(parts[0].X + i * (cw + gap), area.Y, cw, area.Height);
-            string name = PooledText.Number("S", i + 1);
-            switch (s.State)
+            var cell = new RectangleF(parts[0].X + i * (cw + gap), body.Y, cw, body.Height);
+            string line = s.State == SectorState.Ahead
+                ? s.Reference is { } r && words ? PooledText.Concat("best ", LapsWidget.SectorTime(r, deltaDecimals + 1)) : ""
+                : words ? SignedWord(s.Delta, deltaDecimals) : RaceFormat.Gap(s.Delta, deltaDecimals);
+            string time = s.State switch
             {
-                case SectorState.Done:
-                    Cell(p, cell, name, p.LabelColor, RaceFormat.LapTime(s.Time, decimals), timeFont, p.P.Heading, RaceFormat.Gap(s.Delta, deltaDecimals), DeltaColor(p, s.Delta), s.Fill);
-                    break;
-                case SectorState.Running:
-                    Cell(p, cell, name, p.P.AccentText, RaceFormat.LapTime(s.Time, 1), timeFont, p.P.Heading, RaceFormat.Gap(s.Delta, deltaDecimals), DeltaColor(p, s.Delta), s.Fill);
-                    break;
-                default:
-                    Cell(p, cell, name, p.LabelColor, RaceFormat.LapTime(s.Reference, decimals), timeFont, p.P.Faint, RaceFormat.Missing, p.P.Faint, null);
-                    break;
-            }
+                SectorState.Done => LapsWidget.SectorTime(s.Time ?? 0, decimals),
+                SectorState.Running => s.Time is { } t ? LapsWidget.SectorTime(t, 1) : RaceFormat.Missing,
+                _ => RaceFormat.Missing,
+            };
+            BoardCell(p, cell, PooledText.Number("S", i + 1), s.State == SectorState.Running, time, timeFont, s.State == SectorState.Ahead ? p.P.Faint : p.P.Heading,
+                line, SectorTone(p, s), s.State == SectorState.Ahead ? null : s.Fill);
         }
         var lapCell = parts[1];
         p.Region("delta", lapCell);
-        Cell(p, lapCell, p.LabelText("Lap"), p.LabelColor, RaceFormat.LapTime(Predicted(d, refLap)), lapSpan > 1 || decimals == 3 ? timeFont : p.SmallBold, p.P.Heading, RaceFormat.Delta(d), color, null);
+        BoardCell(p, lapCell, "Lap", false, RaceFormat.LapTime(v.Frame.LapCurrent, 1), lapSpan > 1 || decimals == 3 ? timeFont : p.Bold, p.P.Heading,
+            words || lapSpan > 1 ? SignedWord(d, 2) : RaceFormat.Gap(d, 2), Tone(p, d), d is null ? null : Math.Abs(d.Value) < 0.005 ? p.P.Muted : StateColor(p, d));
     }
 
-    private static void Cell(HudPainter p, RectangleF cell, string label, Color labelColor, string time, Font timeFont, Color timeColor, string delta, Color deltaColor, Color? stripe)
+    private static void BoardCell(HudPainter p, RectangleF cell, string label, bool live, string time, Font timeFont, Color timeColor, string line, Color lineColor, Color? stripe)
     {
         float k = p.Density;
-        p.Box(cell);
+        p.Tile(cell);
+        if (live) p.Outline(cell.Inflated(-0.75f, -0.75f), HudPalette.Alpha(p.P.Heading, 95), 1.5f, p.CornerRadius(4));
+        var inner = cell.Inflated(-8 * k, -6 * k);
         float lh = p.LineHeight(p.Label), th = p.LineHeight(timeFont), dh = p.LineHeight(p.SmallBold);
-        float y = cell.Y + Math.Max(2 * k, (cell.Height - lh - th - dh - 3 * k) / 2);
-        p.Text(label, p.Label, labelColor, new RectangleF(cell.X, y, cell.Width, lh), HAlign.Center, VAlign.Center, false);
+        float y = inner.Y + Math.Max(0, (inner.Height - 3 * k - lh - th - dh) / 2);
+        string caps = p.LabelText(label);
+        p.Text(caps, p.Label, p.LabelColor, new RectangleF(inner.X, y, inner.Width, lh), HAlign.Left, VAlign.Center, false);
+        if (live)
+        {
+            float lw = p.Measure(caps, p.Label);
+            p.Text(" · NOW", p.Label, p.P.AccentText, new RectangleF(inner.X + lw, y, Math.Max(0, inner.Width - lw), lh), HAlign.Left, VAlign.Center);
+        }
         y += lh;
-        p.Text(time, timeFont, timeColor, new RectangleF(cell.X, y, cell.Width, th), HAlign.Center, VAlign.Center, false);
+        p.Text(time, timeFont, timeColor, new RectangleF(inner.X, y, inner.Width, th), HAlign.Left, VAlign.Center, false);
         y += th;
-        p.Text(delta, p.SmallBold, deltaColor, new RectangleF(cell.X, y, cell.Width, dh), HAlign.Center, VAlign.Center, false);
-        if (stripe is { } c) p.Fill(new RectangleF(cell.X + 1, cell.Bottom - 3 * k - 1, cell.Width - 2, 3 * k), c);
+        p.Text(line, p.SmallBold, lineColor, new RectangleF(inner.X, y, inner.Width, dh), HAlign.Left, VAlign.Center);
+        if (stripe is { } c)
+        {
+            var bar = new RectangleF(cell.X, cell.Bottom - 3 * k, cell.Width, 3 * k);
+            var clip = p.ClipEnds(cell, p.CornerRadius(4), false, true);
+            p.Glow(bar, c);
+            p.Fill(bar, c);
+            p.Unclip(clip);
+        }
     }
 
-    private void Ribbon(HudPainter p, HudView v, RectangleF area, double? d, Color color, double? refLap, string reference, bool thin)
+    private void Full(HudPainter p, HudView v, double? d, double? refLap, string reference)
+    {
+        float k = p.Density, gap = 6 * k;
+        var f = v.Frame;
+        var trace = v.Race.Deltas.For(reference);
+        FillSectors(p, v, reference, d, trace);
+        var fields = v.Options.Columns("fields");
+        bool graph = v.Options.Bool("bar");
+        bool sectors = v.Options.Bool("sectors") && _sectorCount > 1;
+        var valueFont = p.Font(17f, true);
+        var heroFont = p.Font(36f, true);
+        var sectorFont = p.Font(15f, true);
+        float tileH = StatTileHeight(p, valueFont);
+        float heroInner = p.LineHeight(p.Label) + 2 * k + p.LineHeight(heroFont) + p.LineHeight(p.SmallBold) * 2 + 14 * k;
+        float sectorH = StatTileHeight(p, sectorFont) + 2 * k, graphH = 38 * k;
+        float width = p.Bounds.Width - 16 * k;
+        bool wide = width >= 300 * k;
+        int cols = wide ? 2 : Math.Max(1, (int)((width + gap) / (96 * k + gap)));
+        int rows = fields.Count == 0 ? 0 : (fields.Count + cols - 1) / cols;
+        float timesH = rows == 0 ? 0 : rows * tileH + (rows - 1) * gap;
+        float topH = wide ? Math.Max(heroInner, timesH) : heroInner + (rows > 0 ? gap + timesH : 0);
+        float bodyH = topH + (graph ? gap + graphH : 0) + (sectors ? gap + sectorH : 0);
+        float fullW = Math.Max(p.Measure(p.LabelText(DeltaTo(reference)), p.Label), p.Measure("+0.000", heroFont)) + 22 * k + 2 * (p.Measure("0:00.000", valueFont) + 20 * k) + gap * 2 + 16 * k;
+        var body = Framed(p, "Lap timing", To(reference), null, bodyH, Math.Max(380 * k, fullW));
+        Span<RectangleF> stack = stackalloc RectangleF[3];
+        p.Arrange(v, "fullStack", body, false, gap, FullStackParts, stackalloc float[] { topH, graph ? graphH : -1, sectors ? sectorH : -1 }, stack);
+        var top = stack[0];
+        RectangleF heroBox, times;
+        if (wide)
+        {
+            Span<RectangleF> boxes = stackalloc RectangleF[2];
+            p.Arrange(v, "full", top, true, gap, FullParts, stackalloc float[] { Math.Max((top.Width - gap * 2) * 1.1f / 3.1f, Math.Max(p.Measure(p.LabelText(DeltaTo(reference)), p.Label), p.Measure("+0.000", heroFont)) + 22 * k), rows > 0 ? 0 : -1 }, boxes);
+            heroBox = boxes[0];
+            times = boxes[1];
+        }
+        else
+        {
+            heroBox = top.Top(heroInner, out var rest);
+            times = RectangleF.FromLTRB(rest.X, rest.Y + gap, rest.Right, rest.Bottom);
+        }
+        p.Region("delta", heroBox);
+        p.Tile(heroBox, d is null ? null : StateColor(p, d));
+        var hi = heroBox.Inflated(-10 * k, -7 * k);
+        float block = p.LineHeight(p.Label) + 2 * k + p.LineHeight(heroFont) + p.LineHeight(p.SmallBold) * 2;
+        float y = hi.Y + Math.Max(0, (hi.Height - block) / 2);
+        p.Text(p.LabelText(DeltaTo(reference)), p.Label, p.LabelColor, new RectangleF(hi.X, y, hi.Width, p.LineHeight(p.Label)), HAlign.Left, VAlign.Top);
+        y += p.LineHeight(p.Label) + 2 * k;
+        var font = p.Fitting("+0.000", hi.Width, p.LineHeight(heroFont), heroFont, p.Big);
+        p.Text(RaceFormat.Delta(d), font, Tone(p, d), new RectangleF(hi.X, y, hi.Width, p.LineHeight(heroFont)), HAlign.Left, VAlign.Center, false);
+        y += p.LineHeight(heroFont);
+        if (d is not null)
+        {
+            p.Text(p.LabelText(Word(d)), p.SmallBold, Tone(p, d), new RectangleF(hi.X, y, hi.Width, p.LineHeight(p.SmallBold)), HAlign.Left, VAlign.Top);
+            p.Text(p.LabelText(ThanShort(reference)), p.SmallBold, Tone(p, d), new RectangleF(hi.X, y + p.LineHeight(p.SmallBold) - 1, hi.Width, p.LineHeight(p.SmallBold)), HAlign.Left, VAlign.Top);
+        }
+        if (rows > 0 && times.Height > 0)
+        {
+            float cw = (times.Width - gap * (cols - 1)) / cols;
+            int fit = Math.Min(fields.Count, cols * Math.Max(1, (int)((times.Height + gap + 0.5f) / (tileH + gap))));
+            for (int i = 0; i < fit; i++)
+            {
+                var box = new RectangleF(times.X + i % cols * (cw + gap), times.Y + i / cols * (tileH + gap), cw, tileH);
+                var (name, value, color) = FieldOf(p, v, fields[i], d, refLap);
+                if (name.Length > 0) StatTile(p, box, name, value, valueFont, color);
+                p.Item("fields", fields[i], box);
+            }
+            for (int i = fit; i < fields.Count; i++) p.Overflow?.Add(("fields", fields[i]));
+        }
+        else for (int i = 0; i < fields.Count; i++) p.Overflow?.Add(("fields", fields[i]));
+        if (graph)
+        {
+            p.Region("bar", stack[1]);
+            Graph(p, v, stack[1], trace, d, false);
+        }
+        if (sectors)
+        {
+            var row = RectangleF.FromLTRB(stack[2].X, stack[2].Y + 2 * k, stack[2].Right, stack[2].Bottom);
+            p.Region("sectors", row);
+            int n = _sectorCount;
+            float sg = n > 8 ? 3 * k : gap, sw = (row.Width - sg * (n - 1)) / n;
+            for (int i = 0; i < n; i++)
+            {
+                ref var s = ref _sectors[i];
+                var cell = new RectangleF(row.X + i * (sw + sg), row.Y, sw, row.Height);
+                string value = s.State == SectorState.Ahead ? RaceFormat.Missing : SectorValue(p, s, sectorFont, sw - 16 * k);
+                BoardCellSmall(p, cell, PooledText.Number("S", i + 1), s.State == SectorState.Running, value, sectorFont, SectorTone(p, s), s.State == SectorState.Ahead ? null : s.Fill);
+            }
+        }
+    }
+
+    private static string SectorValue(HudPainter p, in SectorView s, Font font, float room)
+    {
+        string time = s.Time is { } t ? LapsWidget.SectorTime(t, s.State == SectorState.Running ? 1 : 2) : RaceFormat.Missing;
+        string gap = RaceFormat.Gap(s.Delta, 2);
+        string both = s.Delta is null ? time : PooledText.Concat(time, "  ", gap);
+        if (p.Measure(both, font) <= room) return both;
+        return s.Delta is null ? time : gap;
+    }
+
+    private static void BoardCellSmall(HudPainter p, RectangleF cell, string label, bool live, string value, Font font, Color color, Color? stripe)
     {
         float k = p.Density;
+        p.Tile(cell);
+        if (live) p.Outline(cell.Inflated(-0.75f, -0.75f), HudPalette.Alpha(p.P.Heading, 95), 1.5f, p.CornerRadius(4));
+        var inner = cell.Inflated(-8 * k, -4 * k);
+        float lh = p.LineHeight(p.Label);
+        float y = inner.Y + Math.Max(0, (inner.Height - 3 * k - lh - p.LineHeight(font)) / 2);
+        string caps = p.LabelText(label);
+        p.Text(caps, p.Label, p.LabelColor, new RectangleF(inner.X, y, inner.Width, lh), HAlign.Left, VAlign.Center, false);
+        if (live)
+        {
+            float lw = p.Measure(caps, p.Label);
+            p.Text(" · NOW", p.Label, p.P.AccentText, new RectangleF(inner.X + lw, y, Math.Max(0, inner.Width - lw), lh), HAlign.Left, VAlign.Center);
+        }
+        p.Text(value, font, color, new RectangleF(inner.X, y + lh, inner.Width, p.LineHeight(font)), HAlign.Left, VAlign.Center);
+        if (stripe is { } c)
+        {
+            var bar = new RectangleF(cell.X, cell.Bottom - 3 * k, cell.Width, 3 * k);
+            var clip = p.ClipEnds(cell, p.CornerRadius(4), false, true);
+            p.Glow(bar, c);
+            p.Fill(bar, c);
+            p.Unclip(clip);
+        }
+    }
+
+    private (string Name, string Value, Color Color) FieldOf(HudPainter p, HudView v, string id, double? d, double? refLap)
+    {
+        var f = v.Frame;
+        return id switch
+        {
+            "current" => ("This lap", RaceFormat.LapTime(f.LapCurrent, 1), p.P.Heading),
+            "last" => ("Last lap", RaceFormat.LapTime(f.LapLast), LastColor(p, v)),
+            "best" => ("Your best", RaceFormat.LapTime(f.LapBest), BestText(p)),
+            "predicted" => ("Predicted", RaceFormat.LapTime(Predicted(d, refLap)), Tone(p, d)),
+            "sessionBest" => ("Session best", RaceFormat.LapTime(FieldColumns.Fastest(f, null)?.Time), BestText(p)),
+            "classBest" => (f.Session.Player?.ClassLabel is { Length: > 0 } pl ? PooledText.Concat("Best in ", pl) : "Best in class", RaceFormat.LapTime(FieldColumns.Fastest(f, f.Session.Player?.ClassId)?.Time), BestText(p)),
+            "theoretical" => ("Optimal", RaceFormat.LapTime(LapMath.Theoretical(LapMath.BestSectors(v.Race.Laps.Laps, v.Race.Laps.SectorCount))), p.P.Heading),
+            "consistency" => ("Consistency", RaceFormat.Spread(LapMath.Stats(v.Race.Laps.Laps, 5) is { Count: >= 3 } cs ? cs.Spread : null), p.P.Heading),
+            _ => ("", "", p.P.Heading),
+        };
+    }
+
+    private void Ribbon(HudPainter p, HudView v, double? d, double? refLap, string reference)
+    {
+        float k = p.Density, gap = 8 * k;
         FillSectors(p, v, reference, d, v.Race.Deltas.For(reference));
         var f = v.Frame;
-        var badgeFont = thin ? p.SmallBold : p.Bold;
-        float badgeH = p.LineHeight(badgeFont) + 2 * k, rise = 5 * k;
-        float trackH = thin ? 8 * k : Math.Max(p.LineHeight(p.SmallBold) + 8 * k, 24 * k);
-        float statsH = thin ? 0 : p.ValueStatHeight(p.Bold);
-        var bar = area;
-        var endBox = RectangleF.Empty;
-        if (thin)
-        {
-            float endW = Math.Max(p.Measure("0:00.000", p.Bold), p.Measure(p.LabelText("Predicted"), p.Label)) + 6 * k;
-            p.Need(endW + 140 * k + area.X * 2, Math.Max(badgeH + rise + trackH + 3 * k, p.ValueStatHeight(p.Bold)) + area.Y * 2);
-            Span<RectangleF> ends = stackalloc RectangleF[2];
-            p.Arrange(v, "thin", area, true, 10 * k, ThinParts, stackalloc float[] { 0, endW }, ends);
-            bar = ends[0];
-            endBox = ends[1];
-        }
-        else p.Need(280 * k + area.X * 2, badgeH + rise + trackH + 6 * k + statsH + area.Y * 2);
-        float block = thin ? Math.Max(badgeH + rise + trackH + 3 * k, p.ValueStatHeight(p.Bold)) : badgeH + rise + trackH + 6 * k + statsH;
-        float top = area.Y + Math.Max(0, (area.Height - block) / 2);
-        float trackY = thin ? top + block - trackH - 3 * k : top + badgeH + rise;
+        var valueFont = p.Font(17f, true);
+        var segFont = p.Font(14f, true);
+        float trackH = Math.Max(26 * k, p.LineHeight(segFont) + 6 * k), tileH = StatTileHeight(p, valueFont);
+        bool titled = p.TitleRowShown;
+        float deltaH = titled ? -1 : p.LineHeight(p.Bold);
+        string words = d is null ? RaceFormat.Missing : PooledText.Concat(Seconds(d), " ", Than(reference));
+        var body = Framed(p, "Lap ribbon", d is null ? To(reference) : Seconds(d), d is null ? null : Tone(p, d),
+            (titled ? 0 : deltaH + gap) + trackH + gap + tileH, 460 * k);
         Span<RectangleF> stack = stackalloc RectangleF[3];
-        if (!thin)
+        p.Arrange(v, "ribbon", body, false, gap, RibbonParts, stackalloc float[] { deltaH, trackH, tileH }, stack);
+        if (!titled)
         {
-            p.Arrange(v, "ribbon", new RectangleF(area.X, top, area.Width, block), false, 0, RibbonParts, stackalloc float[] { badgeH + rise, trackH, 6 * k + statsH }, stack);
-            trackY = stack[1].Y;
+            p.Region("delta", stack[0]);
+            p.Text(words, p.Bold, Tone(p, d), stack[0], HAlign.Left, VAlign.Center);
         }
-        var track = new RectangleF(bar.X, trackY, bar.Width, trackH);
+        var track = stack[1];
         p.Region("split", track);
-        p.Fill(track, p.Solid(p.Raised(0.10), 130), p.CornerRadius(4));
+        float radius = p.CornerRadius(5);
+        p.Fill(track, p.Solid(p.Raised(0.06), 130), radius);
+        var clip = p.ClipEnds(track, radius, true, true);
         float w = track.Width;
         float car = f.LapDistPct is { } at ? (float)Math.Clamp(at, 0, 1) : 0;
         float cx = track.X + car * w;
@@ -647,95 +754,126 @@ internal sealed class TimingWidget : HudWidget
         {
             ref var s = ref _sectors[i];
             var seg = RectangleF.FromLTRB(track.X + s.Start * w, track.Y, track.X + s.End * w, track.Bottom);
-            string text = "";
+            string text;
             var textColor = p.P.Faint;
             if (s.State == SectorState.Done)
             {
-                p.Fill(seg, s.Fill);
+                p.LitFill(seg, HudPalette.Alpha(s.Fill, 220));
                 textColor = HudPalette.On(s.Fill);
-                if (!thin)
-                {
-                    text = RaceFormat.LapTime(s.Time, 2);
-                    if (p.Measure(text, p.SmallBold) + 6 * k > seg.Width) text = RaceFormat.LapTime(s.Time, 1);
-                }
+                text = RaceFormat.Gap(s.Delta, 2);
+                if (s.Delta is null) text = RaceFormat.LapTime(s.Time, 1);
             }
-            else
+            else if (s.State == SectorState.Running)
             {
-                if (s.State == SectorState.Running && cx > seg.Left)
-                    p.Fill(RectangleF.FromLTRB(seg.Left, seg.Top, Math.Min(cx, seg.Right), seg.Bottom), HudPalette.Alpha(d is < 0 ? p.P.Good : p.P.Danger, 115));
-                if (!thin) text = PooledText.Number("S", i + 1);
-                if (s.State == SectorState.Running) textColor = p.P.AccentText;
+                if (cx > seg.Left) p.LitFill(RectangleF.FromLTRB(seg.Left, seg.Top, Math.Min(cx, seg.Right), seg.Bottom), HudPalette.Alpha(s.Fill, 220));
+                textColor = p.P.Heading;
+                text = PooledText.Concat(PooledText.Number("S", i + 1), " ", RaceFormat.Gap(s.Delta, 2));
+                if (p.Measure(text, segFont) + 6 * k > seg.Width) text = RaceFormat.Gap(s.Delta, 2);
             }
-            if (text.Length > 0 && p.Measure(text, p.SmallBold) + 6 * k <= seg.Width) p.Text(text, p.SmallBold, textColor, seg, HAlign.Center, VAlign.Center, false);
+            else text = PooledText.Number("S", i + 1);
+            if (text.Length > 0 && p.Measure(text, segFont) + 6 * k <= seg.Width) p.Text(text, segFont, textColor, seg, HAlign.Center, VAlign.Center, false);
         }
-        var cut = p.Solid(p.PanelColor);
+        var cut = HudPalette.Alpha(p.P.Bg, 140);
         for (int i = 1; i < _sectorCount; i++)
         {
             float x = track.X + _sectors[i].Start * w;
             p.Line(x, track.Y, x, track.Bottom, cut, 2 * k);
         }
-        p.Line(cx, track.Y - 3 * k, cx, track.Bottom + 3 * k, p.P.Heading, 2 * k);
-        string deltaText = RaceFormat.Delta(d);
-        float bw = p.Measure(deltaText, badgeFont) + 12 * k;
-        float bx = Math.Clamp(cx - bw / 2, bar.X, Math.Max(bar.X, bar.Right - bw));
-        float badgeY = thin || stack[0].Y < stack[1].Y ? track.Y - rise - badgeH : stack[0].Bottom - badgeH;
-        var badge = new RectangleF(bx, badgeY, bw, badgeH);
-        p.Region("delta", badge);
-        p.Fill(badge, d is null ? p.Raised(0.10) : d < 0 ? p.P.GoodSoft : p.P.DangerSoft, p.CornerRadius(4));
-        p.Text(deltaText, badgeFont, color, badge, HAlign.Center, VAlign.Center, false);
-        if (thin)
+        p.Unclip(clip);
+        if (f.LapDistPct is not null)
         {
-            float vh = p.ValueStatHeight(p.Bold);
-            p.ValueStat(new RectangleF(endBox.X, top + (block - vh) / 2, endBox.Width, vh), "Predicted", RaceFormat.LapTime(Predicted(d, refLap)), null, p.Bold, HAlign.Right);
-            return;
+            var marker = new RectangleF(cx - 1.5f * k, track.Y - 2 * k, 3 * k, track.Height + 4 * k);
+            p.Glow(marker, p.P.Heading, 1.5f * k);
+            p.Fill(marker, p.P.Heading, 1.5f * k);
         }
-        var stats = new RectangleF(area.X, stack[2].Y < stack[1].Y ? stack[2].Y : stack[2].Y + 6 * k, area.Width, statsH);
+        var stats = stack[2];
         Span<RectangleF> cells = stackalloc RectangleF[4];
-        p.Arrange(v, "ribbonTimes", stats, true, 0, RibbonTimesParts, stackalloc float[] { 0, 0, 0, 0 }, cells);
-        p.ValueStat(cells[0], "Lap", RaceFormat.LapTime(f.LapCurrent, 1), null, p.Bold, EdgeAlign(cells[0], stats));
-        p.ValueStat(cells[1], "Predicted", RaceFormat.LapTime(Predicted(d, refLap)), null, p.Bold, EdgeAlign(cells[1], stats));
-        p.ValueStat(cells[2], "Best", RaceFormat.LapTime(f.LapBest), null, p.Bold, EdgeAlign(cells[2], stats));
-        p.ValueStat(cells[3], "Last", RaceFormat.LapTime(f.LapLast), LastColor(p, v), p.Bold, EdgeAlign(cells[3], stats));
+        p.Arrange(v, "ribbonTimes", stats, true, 6 * k, RibbonTimesParts, stackalloc float[] { 0, 0, 0, 0 }, cells);
+        StatTile(p, cells[0], "This lap", RaceFormat.LapTime(f.LapCurrent, 1), valueFont, p.P.Heading);
+        StatTile(p, cells[1], "Predicted", RaceFormat.LapTime(Predicted(d, refLap)), valueFont, Tone(p, d));
+        StatTile(p, cells[2], "Your best", RaceFormat.LapTime(f.LapBest), valueFont, BestText(p));
+        StatTile(p, cells[3], "Last lap", RaceFormat.LapTime(f.LapLast), valueFont, LastColor(p, v));
     }
 
-    private void Pill(HudPainter p, HudView v, double? d, Color color, string refLabel, double? refLap, string reference)
+    private void Thin(HudPainter p, HudView v, double? d, double? refLap, string reference)
+    {
+        float k = p.Density;
+        var f = v.Frame;
+        p.Panel();
+        var area = p.Bounds.Inflated(-10 * k, -7 * k);
+        var numFont = p.Font(20f, true);
+        var predFont = p.Font(18f, true);
+        string than = PooledText.Concat(Word(d), " ", Than(reference));
+        string number = RaceFormat.Delta(d);
+        float predW = p.Measure(p.LabelText("Predicted"), p.Label) + 6 * k + p.Measure("0:00.000", predFont) + 4 * k;
+        float lineH = p.LineHeight(numFont), barH = 6 * k, gap = 6 * k;
+        p.Need(Math.Max(460 * k, p.Measure("+0.000", numFont) + 6 * k + p.Measure(than, p.SmallBold) + 16 * k + predW + 20 * k), lineH + gap + barH + 14 * k);
+        float block = lineH + gap + barH;
+        var stack = new RectangleF(area.X, area.Y + Math.Max(0, (area.Height - block) / 2), area.Width, block);
+        var top = stack.Top(lineH, out _);
+        Span<RectangleF> parts = stackalloc RectangleF[2];
+        p.Arrange(v, "thin", top, true, 16 * k, ThinParts, stackalloc float[] { 0, predW }, parts);
+        var left = parts[0];
+        p.Region("delta", left);
+        float nw = p.Measure(number, numFont);
+        p.Text(number, numFont, Tone(p, d), new RectangleF(left.X, left.Y, nw + 2, left.Height), HAlign.Left, VAlign.Center, false);
+        if (d is not null) p.Text(than, p.SmallBold, p.P.Text, RectangleF.FromLTRB(left.X + nw + 6 * k, left.Y + 2 * k, left.Right, left.Bottom), HAlign.Left, VAlign.Center);
+        var pr = parts[1];
+        string pred = RaceFormat.LapTime(Predicted(d, refLap));
+        float vw = p.Measure(pred, predFont), lw = p.Measure(p.LabelText("Predicted"), p.Label);
+        float px = EdgeAlign(pr, top) == HAlign.Left ? pr.X : pr.Right - vw - lw - 6 * k;
+        p.Text(p.LabelText("Predicted"), p.Label, p.LabelColor, new RectangleF(px, pr.Y + 2 * k, lw + 2, pr.Height), HAlign.Left, VAlign.Center, false);
+        p.Text(pred, predFont, Tone(p, d), new RectangleF(px + lw + 6 * k, pr.Y, vw + 2, pr.Height), HAlign.Left, VAlign.Center, false);
+        var bar = new RectangleF(stack.X, stack.Bottom - barH, stack.Width, barH);
+        p.Region("graph", bar);
+        p.Bar(bar, f.LapDistPct ?? 0, d is null ? p.P.Accent : StateColor(p, d), HudPalette.Alpha(p.P.LineStrong, 90));
+    }
+
+    private void Pill(HudPainter p, HudView v, double? d, double? refLap, string reference)
     {
         float k = p.Density;
         var b = p.Bounds;
-        if (d is { } now) p.Fill(b, HudPalette.Alpha(now < 0 ? p.P.GoodSoft : p.P.DangerSoft, Math.Max(150, p.PanelAlpha)), p.Look.Corner);
-        var area = b.Inflated(-10 * k, -5 * k);
+        p.Panel();
+        if (d is { } now)
+        {
+            var c = StateColor(p, d);
+            var tint = new RectangleF(b.X, b.Y, b.Width * 0.75f, b.Height);
+            var clip = p.ClipEnds(b, p.Look.Corner, true, true);
+            p.Gradient(tint, HudPalette.Alpha(c, p.P.Dark ? 95 : 70), HudPalette.Alpha(c, 0));
+            p.Unclip(clip);
+        }
+        var area = b.Inflated(-14 * k, -5 * k);
         string extra = v.Options.Choice("pill");
-        float sideW = extra == "none" ? 0 : Math.Max(90 * k, Math.Max(p.Measure(p.LabelText(refLabel), p.Label), p.Measure("0:00.000", p.Bold)) + 4 * k);
-        float numberW = p.Measure("+0.000", p.Big);
-        p.Need(numberW + (sideW > 0 ? sideW + 10 * k : 0) + 20 * k, p.LineHeight(p.Big) + 10 * k);
-        bool side = sideW > 0 && area.Width >= sideW + 10 * k + numberW;
+        var font = p.Font(30f, true);
+        string than = Than(reference);
+        float heroW = p.Measure("+0.000", font) + 8 * k + WordsWidth(p, than);
+        float sideW = extra == "none" ? 0 : Math.Max(84 * k, Math.Max(p.Measure(p.LabelText("Predicted lap"), p.Label), p.Measure("0:00.000", p.Big)) + 4 * k);
+        p.Need(Math.Max(sideW > 0 ? 360 * k : 260 * k, heroW + (sideW > 0 ? sideW + 14 * k : 0) + 28 * k), Math.Max(p.LineHeight(font), WordsHeight(p)) + 10 * k);
+        bool side = sideW > 0 && area.Width >= sideW + 14 * k + p.Measure("+0.000", font);
         var numberBox = area;
         var sideBox = RectangleF.Empty;
         if (side)
         {
             Span<RectangleF> pillBoxes = stackalloc RectangleF[2];
-            p.Arrange(v, "pill", area, true, 10 * k, PillParts, stackalloc float[] { 0, sideW }, pillBoxes);
+            p.Arrange(v, "pill", area, true, 14 * k, PillParts, stackalloc float[] { 0, sideW }, pillBoxes);
             numberBox = pillBoxes[0];
             sideBox = pillBoxes[1];
         }
-        var font = p.Fitting("+0.000", numberBox.Width, numberBox.Height, p.Font(Math.Max(14, numberBox.Height * 0.9f), true), p.Huge, p.Big, p.Bold);
         p.Region("delta", numberBox);
-        p.Text(RaceFormat.Delta(d), font, color, numberBox, side ? HAlign.Left : HAlign.Center, VAlign.Center, false);
+        var fit = p.Fitting("+0.000", numberBox.Width, numberBox.Height + 4 * k, font, p.Big, p.Bold);
+        Hero(p, numberBox, d, fit, than, side ? HAlign.Left : HAlign.Center);
         if (!side) return;
         p.Region("pill", sideBox);
-        float lh = p.LineHeight(p.Label) + 1;
+        var align = EdgeAlign(sideBox, area);
         if (extra == "predicted")
         {
-            float block = lh + p.LineHeight(p.Bold);
-            var stack = new RectangleF(sideBox.X, sideBox.Y + Math.Max(0, (sideBox.Height - block) / 2), sideBox.Width, block);
-            var labelBox = stack.Top(lh, out var valueBox);
-            p.Text(p.LabelText("Predicted"), p.Label, p.LabelColor, labelBox, HAlign.Left, VAlign.Top);
-            p.Text(RaceFormat.LapTime(Predicted(d, refLap)), p.Bold, p.P.Heading, valueBox, HAlign.Left, VAlign.Center, false);
+            LabelValue(p, sideBox, "Predicted lap", RaceFormat.LapTime(Predicted(d, refLap)), p.Big, Tone(p, d), align);
             return;
         }
+        float lh = p.LineHeight(p.Label) + 1;
         float sparkH = Math.Min(22 * k, Math.Max(0, sideBox.Height - lh - 2 * k));
         float y = sideBox.Y + Math.Max(0, (sideBox.Height - lh - 2 * k - sparkH) / 2);
-        p.Text(p.LabelText(refLabel), p.Label, p.LabelColor, new RectangleF(sideBox.X, y, sideBox.Width, lh), HAlign.Left, VAlign.Top);
+        p.Text(p.LabelText("Last 10 " + Units.S), p.Label, p.LabelColor, new RectangleF(sideBox.X, y, sideBox.Width, lh), align, VAlign.Top);
         Spark(p, v, new RectangleF(sideBox.X, y + lh + 2 * k, sideBox.Width, sparkH), v.Race.Deltas.For(reference), d);
     }
 
@@ -766,43 +904,52 @@ internal sealed class TimingWidget : HudWidget
             px = x;
             py = y;
         }
-        p.G.DrawPath(p.Pen(d is < 0 ? p.P.Good : p.P.Danger, 1.75f * p.Density), _line);
+        p.G.DrawPath(p.Pen(StateColor(p, d), 1.75f * p.Density), _line);
     }
 
-    private static void Compact(HudPainter p, HudView v, double? d, Color color, string label)
+    private void Compact(HudPainter p, HudView v, double? d, string reference)
     {
         float k = p.Density;
-        var area = p.Bounds.Inflated(-10 * k, -6 * k);
+        p.Panel();
+        var area = p.Bounds.Inflated(-12 * k, -10 * k);
         p.Region("delta", area);
         bool showBar = v.Options.Bool("bar");
-        float labelH = p.LineHeight(p.SmallBold), barH = 6 * k, gap = 5 * k;
-        float barRoom = showBar ? barH + gap : 0;
-        float contentW = Math.Max(Math.Max(p.Measure("+00.000", p.Huge), 120 * k), p.Measure("SESSION OPTIMAL", p.SmallBold)) + 8 * k;
-        p.Need(contentW + 20 * k, p.LineHeight(p.Huge) + gap + barRoom + labelH + 12 * k);
-        float numberH = Math.Max(0, area.Height - labelH - barRoom - gap);
-        var font = p.Fitting("+00.00", area.Width, numberH, p.Font(Math.Max(14, numberH * 0.95f), true), p.Huge, p.Big, p.Bold);
+        var wf = HeroWord(p);
+        string than = Than(reference);
+        float wordH = WordsHeight(p), barH = 6 * k, gap = 6 * k;
+        float contentW = Math.Max(Math.Max(p.Measure("+00.000", p.Huge), 120 * k), p.Measure(than, p.Small)) + 8 * k;
+        p.Need(Math.Max(200 * k, contentW + 24 * k), p.LineHeight(p.Huge) + gap + wordH + (showBar ? gap + barH : 0) + 20 * k);
+        float numberH = Math.Max(0, area.Height - wordH - gap - (showBar ? barH + gap : 0));
+        var font = p.Fitting("+00.00", area.Width, numberH, p.Font(Math.Clamp(numberH * 0.95f, 14, 44 * k), true), p.Huge, p.Big, p.Bold);
         float numberLine = p.LineHeight(font);
-        float block = numberLine + gap + barRoom + labelH;
+        float block = numberLine + gap + wordH + (showBar ? gap + barH : 0);
         float y = area.Y + Math.Max(0, (area.Height - block) / 2);
         Span<RectangleF> parts = stackalloc RectangleF[3];
-        p.Arrange(v, "compact", new RectangleF(area.X, y, area.Width, block), false, gap, CompactParts, stackalloc float[] { numberLine, showBar ? barH : -1, labelH }, parts);
-        p.Text(d is null ? RaceFormat.Missing : RaceFormat.Delta(d), font, color, parts[0], HAlign.Center, VAlign.Center, false);
+        p.Arrange(v, "compact", new RectangleF(area.X, y, area.Width, block), false, gap, CompactParts, stackalloc float[] { numberLine, wordH, showBar ? barH : -1 }, parts);
+        p.Text(d is null ? RaceFormat.Missing : RaceFormat.Delta(d), font, Tone(p, d), parts[0], HAlign.Center, VAlign.Center, false);
+        if (d is not null)
+        {
+            var wb = parts[1];
+            p.Text(p.LabelText(Word(d)), wf, Tone(p, d), new RectangleF(wb.X, wb.Y, wb.Width, p.LineHeight(wf)), HAlign.Center, VAlign.Top);
+            p.Text(than, p.Small, p.P.Text, new RectangleF(wb.X, wb.Y + p.LineHeight(wf) - 2 * k, wb.Width, p.LineHeight(p.Small)), HAlign.Center, VAlign.Top);
+        }
+        else p.Text(than, p.Small, p.P.Muted, parts[1], HAlign.Center, VAlign.Center);
         if (showBar)
         {
-            float trackW = Math.Min(area.Width, 120 * k);
-            var track = new RectangleF(area.X + (area.Width - trackW) / 2, parts[1].Y, trackW, barH);
+            var track = parts[2];
             p.Region("bar", track);
-            p.Fill(track, p.Solid(p.Raised(0.10), 130), 3);
+            p.Fill(track, HudPalette.Alpha(p.P.LineStrong, 90), p.CornerRadius(3));
             float mid = track.X + track.Width / 2;
             if (d is { } dv)
             {
                 float len = (float)(Math.Clamp(dv / v.Options.Number("range"), -1, 1) * track.Width / 2);
                 var fill = len < 0 ? new RectangleF(mid + len, track.Y, -len, track.Height) : new RectangleF(mid, track.Y, len, track.Height);
-                p.Fill(fill, d < 0 ? p.P.Good : p.P.Danger, 3);
+                var c = StateColor(p, d);
+                p.Glow(fill, c, p.CornerRadius(3));
+                p.Fill(fill, c, p.CornerRadius(3));
             }
-            p.Line(mid, track.Y - 2, mid, track.Bottom + 2, p.P.Heading, 1.5f);
+            p.Line(mid, track.Y - 2 * k, mid, track.Bottom + 2 * k, HudPalette.Alpha(p.P.Heading, 160), 1.5f);
         }
-        p.Text(label, p.SmallBold, p.P.Heading, parts[2], HAlign.Center, VAlign.Center);
     }
 
     private static Color LastColor(HudPainter p, HudView v)
@@ -810,41 +957,7 @@ internal sealed class TimingWidget : HudWidget
         var laps = v.Race.Laps.Laps;
         if (laps.Count == 0) return p.P.Heading;
         var last = laps[^1];
-        return !last.Clean ? p.P.WarnText : v.Frame.LapBest is { } best && Math.Abs(last.Time - best) < 0.0005 ? p.P.Fastest : p.P.Heading;
-    }
-
-    private static void Sectors(HudPainter p, HudView v, RectangleF r)
-    {
-        var tracker = v.Race.Laps;
-        int n = tracker.SectorCount;
-        if (n <= 1) return;
-        var best = LapMath.BestSectors(tracker.Laps, n);
-        var previous = tracker.Laps.Count > 0 ? tracker.Laps[^1].Sectors : null;
-        float gap = n > 8 ? 2 : 4;
-        float w = (r.Width + gap) / n, h = Math.Min(r.Height, p.LineHeight(p.Small) + 8);
-        string format = w - gap >= p.Measure("00.00", p.SmallBold) + 6 ? "0.00" : "0.0";
-        bool labels = w - gap >= p.Measure("00.0", p.SmallBold) + 4;
-        for (int i = 0; i < n; i++)
-        {
-            var box = new RectangleF(r.X + i * w, r.Y + 2, w - gap, h);
-            double? t = i < tracker.CurrentSectors.Count ? tracker.CurrentSectors[i] : null;
-            Color fill = p.Solid(p.Raised(0.07), 130), text = p.P.Muted;
-            string label = labels ? PooledText.Number("S", i + 1) : "";
-            if (t is { } st)
-            {
-                if (labels) label = PooledText.Number("", st, format, System.Globalization.CultureInfo.InvariantCulture);
-                bool pb = best[i] is null || st <= best[i]!.Value + 0.0005;
-                bool faster = previous is not null && i < previous.Count && previous[i] is { } ps && st < ps;
-                fill = pb ? p.P.Fastest : faster ? p.P.Good : p.P.Warn;
-                text = p.P.Heading;
-                p.Chip(box, fill);
-                if (label.Length > 0) p.Text(label, p.SmallBold, text, box, HAlign.Center, VAlign.Center);
-                continue;
-            }
-            else if (i == tracker.CurrentSector) { fill = HudPalette.Alpha(p.P.AccentSoft, 200); text = p.P.AccentText; }
-            p.Fill(box, fill, p.CornerRadius(3));
-            if (label.Length > 0) p.Text(label, p.SmallBold, text, box, HAlign.Center, VAlign.Center);
-        }
+        return !last.Clean ? p.P.WarnText : v.Frame.LapBest is { } best && Math.Abs(last.Time - best) < 0.0005 ? BestText(p) : p.P.Heading;
     }
 }
 
@@ -860,33 +973,36 @@ internal sealed class FuelWidget : HudWidget
 
     private static readonly HudChoice[] Parts =
     {
-        new("header", "Laps to go, next pit, stops", "A line of key figures (Header shows)"),
-        new("gauge", "Tank gauge", "Fuel in the tank, the laps it lasts and the tank's size over a bar in the fuel status color"),
-        new("grid", "Consumption grid", "A row per rate (this lap, average, most…) with what it means: per lap, laps, refuel, left at the flag"),
+        new("gauge", "Laps of fuel and the tank", "Laps of fuel against laps to go with what that means in words, and the tank with a line for what you need to finish"),
+        new("header", "Key figures", "A row of tiles: pit by lap, stops left, what to add… (Key figures shows)"),
+        new("grid", "Use per lap", "A row per rate (this lap, average, most…) with what it means: per lap, laps, refuel, left at the flag"),
+        new("laps", "Your recent laps", "A bar for the fuel each recent lap used, this lap last"),
         new("plan", "Plan state", "No stop, window open, pit needed… as a colored band"),
         new("figures", "Big figures", "Large numbers (Big figures shows)"),
         new("table", "Last / average / most table", "Columns of rates, rows of per lap, laps and refuel (Table columns / rows)"),
-        new("save", "Fuel saving", "What each lap may use to make the flag with one stop fewer, how much that saves per lap, and what this lap is on course for. Green target = you've already done a lap that frugal. With no stop needed: the spare per lap"),
+        new("save", "Fuel saving", "What each lap may use to make the flag with one stop fewer, what you use now and how much to save a lap. Green target = you've already done a lap that frugal. With no stop needed: the spare per lap"),
     };
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
-        HudOption.Columns("parts", "Sections", "header,gauge,grid,plan,figures", Parts)
+        HudOption.Columns("parts", "Sections", "gauge,header,grid", Parts)
             with { Help = "The blocks the widget is built of, top to bottom; each one's figures are picked below it" },
-        HudOption.Columns("head", "Header", "togo,nextpit,stops,pitby,add,level",
+        HudOption.Columns("head", "Key figures", "pitby,stops,add,thislap",
             new HudChoice("togo", "Laps to go", "Colored by how sure the estimate is"), new HudChoice("nextpit", "Next pit lap", "The lap the pit window opens (one stop then reaches the flag)"),
             new HudChoice("pitby", "Pit by lap", "The last lap before the tank runs dry"), new HudChoice("stops", "Stops left"),
-            new HudChoice("add", "Add at the next stop"), new HudChoice("level", "Fuel in the tank"), new HudChoice("pitexit", "Pit exit position", PitExitHelp)),
-        HudOption.Columns("gridRows", "Grid rows", "curr,avg,max,min,last",
+            new HudChoice("add", "Add at the next stop"), new HudChoice("level", "Fuel in the tank"), new HudChoice("thislap", "Used this lap"),
+            new HudChoice("pitexit", "Pit exit position", PitExitHelp), new HudChoice("pitplaces", "Places lost at a stop", "How many places a stop now would cost or gain in your class"),
+            new HudChoice("pitloss", "Time in the pits", "What a stop now would cost: the pit lane plus the service")),
+        HudOption.Columns("gridRows", "Rows", "curr,avg,max,min",
             new HudChoice("curr", "This lap", "Projected from what this lap has used so far"), new HudChoice("avg", "Average", "The rate the plan uses (clean, green laps)"),
             new HudChoice("avgN", "Average of the last laps", "Plain average of your last clean laps (Laps in the average)"),
             new HudChoice("max", "Most on one lap"), new HudChoice("min", "Least on one lap"), new HudChoice("last", "Last lap")),
-        HudOption.Columns("gridCols", "Grid columns", "use,laps,refuel,finish",
+        HudOption.Columns("gridCols", "Columns", "use,laps,finish",
             new HudChoice("use", "Per lap"), new HudChoice("laps", "Laps it lasts"), new HudChoice("refuel", "Refuel to the flag", "What to add, in total, to reach the flag at that rate (with the plan's reserve)"),
             new HudChoice("finish", "Left at the flag", "Fuel in the tank at the flag at that rate, without stopping (negative = short)")),
         HudOption.Int("avgLaps", "Laps in the average", 5, 3, 10),
         HudOption.Bool("statusEdge", "Status border", false, "Green: enough to the flag. Amber: a stop to come. Red: under the low-fuel alert's laps"),
-        HudOption.Bool("title", "Title row", false, "“Fuel” with how many clean laps the estimate has"),
+        HudOption.Bool("title", "Title row", true, "“Fuel” with the lap and what a lap uses"),
         HudOption.Columns("top", "Big figures", "level,laps,togo,perlap", Figures),
         HudOption.Columns("cols", "Table columns", "last,avg,max",
             new HudChoice("last", "Last lap"), new HudChoice("avg", "Average", "The rate the plan uses (clean, green laps)"), new HudChoice("max", "Most on one lap")),
@@ -895,6 +1011,8 @@ internal sealed class FuelWidget : HudWidget
     };
 
     private const string PitExitHelp = "Where a stop now would put you in your class, with the fuel and tires set in your pit menu, and the places that gains or loses. ≈ until the pit lane, fill rate and tire change time are learned for this track and car; gray under caution";
+
+    private static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
 
     private static (string Value, Color Color) PitExitValue(HudPainter p, HudView v)
     {
@@ -914,16 +1032,17 @@ internal sealed class FuelWidget : HudWidget
         return (pos, x.Unreliable ? p.P.Faint : p.P.Heading, gained, changeColor);
     }
 
-    private static void DrawPitExit(HudPainter p, HudView v, RectangleF box, HAlign align)
+    private static void DrawPitExit(HudPainter p, HudView v, RectangleF box, HAlign align, Font? font = null)
     {
+        var f = font ?? p.Bold;
         var (pos, posColor, change, changeColor) = PitExitParts(p, v);
-        if (change.Length == 0) { p.Number(pos, p.Bold, posColor, box, align, VAlign.Center); return; }
-        float gap = 5 * p.Density, pw = p.Measure(pos, p.Bold), cw = p.Measure(change, p.SmallBold), total = pw + gap + cw;
-        if (total > box.Width) { p.Text(pos, p.Bold, posColor, box, align, VAlign.Center); return; }
+        if (change.Length == 0) { p.Number(pos, f, posColor, box, align, VAlign.Center); return; }
+        float gap = 5 * p.Density, pw = p.Measure(pos, f), cw = p.Measure(change, p.SmallBold), total = pw + gap + cw;
+        if (total > box.Width) { p.Text(pos, f, posColor, box, align, VAlign.Center); return; }
         float x = align switch { HAlign.Right => box.Right - total, HAlign.Center => box.X + (box.Width - total) / 2, _ => box.X };
-        p.Text(pos, p.Bold, posColor, new RectangleF(x, box.Y, pw + 1, box.Height), HAlign.Left, VAlign.Center, false);
-        float lh = p.LineHeight(p.SmallBold), drop = p.LineHeight(p.Bold) - lh;
-        var cb = new RectangleF(x + pw + gap, box.Y + box.Height / 2 + p.LineHeight(p.Bold) / 2 - lh - drop * 0.22f, cw + 1, lh);
+        p.Text(pos, f, posColor, new RectangleF(x, box.Y, pw + 1, box.Height), HAlign.Left, VAlign.Center, false);
+        float lh = p.LineHeight(p.SmallBold), drop = p.LineHeight(f) - lh;
+        var cb = new RectangleF(x + pw + gap, box.Y + box.Height / 2 + p.LineHeight(f) / 2 - lh - drop * 0.22f, cw + 1, lh);
         p.Text(change, p.SmallBold, changeColor, cb, HAlign.Left, VAlign.Top, false);
     }
 
@@ -945,11 +1064,11 @@ internal sealed class FuelWidget : HudWidget
         var plan = r.Fuel;
         var estimate = r.FuelData.Estimate;
         int measured = estimate.UsedLapCount;
-        float pad = 7 * p.Density, partPad = 6 * p.Density, gap = partPad * 2 + p.PieceGap;
+        float pad = 10 * p.Density, partPad = 7 * p.Density, gap = partPad * 2 + p.PieceGap;
         var bounds = p.Bounds;
         float top = 0;
         bool title = v.Options.Bool("title");
-        string titleRight = measured == 0 ? "measuring…" : PooledText.Concat(RaceFormat.Count(measured, "clean lap"), " · ", Confidence(estimate.Reliability));
+        string titleRight = TitleRight(v, plan, measured);
         if (title) top = p.PillHeight + p.PieceGap;
         if (f.Fuel is not { } level || r.FuelData.EnergyUnits)
         {
@@ -972,6 +1091,9 @@ internal sealed class FuelWidget : HudWidget
             _shown.Add(part);
             _heights.Add(Natural(part, p, v));
         }
+        float naturalH = top + partPad * 2;
+        for (int i = 0; i < _heights.Count; i++) naturalH += _heights[i] + (i > 0 ? gap : 0);
+        p.Need(WidgetMin * p.Density, naturalH);
         float edgeTop = float.NaN, edgeBottom = 0;
         var area = new RectangleF(pad, top + partPad, bounds.Width - pad * 2, bounds.Height - top - partPad * 2);
         int last = _shown.Count - 1;
@@ -1004,8 +1126,9 @@ internal sealed class FuelWidget : HudWidget
             switch (part)
             {
                 case "header": HeaderLine(p, v, box, level, plan); break;
-                case "gauge": Gauge(p, v, box, level, plan, status); break;
+                case "gauge": Gauge(p, v, box, level, plan, measured); break;
                 case "grid": Grid(p, v, box, level, plan); break;
+                case "laps": LapsPart(p, v, box, plan); break;
                 case "plan": PlanBand(p, v, box, plan, measured); break;
                 case "figures": Figures_(p, v, box, plan, lowLaps); break;
                 case "table": TablePart(p, v, box, level, plan); break;
@@ -1016,6 +1139,17 @@ internal sealed class FuelWidget : HudWidget
     }
 
     private readonly List<RectangleF> _boxes = new();
+
+    private static string TitleRight(HudView v, FuelPlan? plan, int measured)
+    {
+        double? perLap = plan?.PerLap ?? v.Race.FuelPerLap;
+        if (measured == 0 || perLap is not { } pl) return "measuring…";
+        string rate = PooledText.Concat(Fuel1(pl, v.Units, "0.00"), " a lap");
+        return v.Frame.Lap is { } lap ? PooledText.Concat(PooledText.Number("Lap ", lap), " · ", rate) : rate;
+    }
+
+    private static string Fuel1(double litres, Config.HudUnits u, string format = "0.0") =>
+        PooledText.Number("", RaceFormat.FuelValue(litres, u), format, Inv, u == Config.HudUnits.Imperial ? " " + Units.Gal : " " + Units.L);
 
     private static void TitleStrip(HudPainter p, RaceState r, RectangleF bounds, string right)
     {
@@ -1034,53 +1168,173 @@ internal sealed class FuelWidget : HudWidget
 
     private float Natural(string part, HudPainter p, HudView v) => part switch
     {
-        "grid" => HeadHeight(p) + p.LineHeight(p.Label) + 4 + v.Options.Columns("gridRows").Count * (p.LineHeight(p.Body) + 4 * p.Density),
+        "grid" => HeadHeight(p) + GridHeadH(p) + v.Options.Columns("gridRows").Count * GridRowH(p),
         "table" => HeadHeight(p) + p.LineHeight(p.Label) + 4 + v.Options.Columns("rows").Count * (p.LineHeight(p.Bold) + 5 * p.Density + 2),
         _ => Height(part, p, v),
     };
 
+    private static float GridHeadH(HudPainter p) => p.LineHeight(p.Label) + 6 * p.Density;
+
+    private static float GridRowH(HudPainter p) => p.LineHeight(p.Font(15f, true)) + 8 * p.Density;
+
+    private static Font TileFont(HudPainter p) => p.Font(19f, true);
+
+    private static float TileHeight(HudPainter p) => p.LineHeight(TileFont(p)) + p.LineHeight(p.Label) + 10 * p.Density;
+
+    private static Font HeroFont(HudPainter p) => p.Font(44f, true);
+
+    private static Font VsFont(HudPainter p) => p.Font(28f, true);
+
+    private static float VerdictHeight(HudPainter p) => p.LineHeight(p.Font(16f, true)) + 10 * p.Density;
+
     private float Height(string part, HudPainter p, HudView v) => part switch
     {
-        "header" => p.LineHeight(p.Label) + p.LineHeight(p.Bold) + 6 * p.Density,
-        "gauge" => p.LineHeight(p.SmallBold) + 2 + 8 * p.Density,
+        "header" => TileHeight(p),
+        "gauge" => p.LineHeight(HeroFont(p)) + p.LineHeight(p.Label) + 2 * p.Density + 8 * p.Density + VerdictHeight(p) + 10 * p.Density + 12 * p.Density + 5 * p.Density + p.LineHeight(p.Small),
         "grid" => v.Options.Columns("gridRows").Count == 0 || v.Options.Columns("gridCols").Count == 0 ? 0
-            : HeadHeight(p) + p.LineHeight(p.Label) + 4 + Math.Min(2, v.Options.Columns("gridRows").Count) * (p.LineHeight(p.Body) + 4 * p.Density),
+            : HeadHeight(p) + GridHeadH(p) + Math.Min(2, v.Options.Columns("gridRows").Count) * GridRowH(p),
+        "laps" => HeadHeight(p) + 44 * p.Density + p.LineHeight(p.Tiny) + 4 * p.Density,
         "plan" => p.LineHeight(p.Bold) + 8 * p.Density,
-        "save" => HeadHeight(p) + p.LineHeight(p.Label) + p.LineHeight(p.Bold) + 4 * p.Density,
+        "save" => HeadHeight(p) + TileHeight(p) + 8 * p.Density + 8 * p.Density + 5 * p.Density + p.LineHeight(p.Small),
         "figures" => FigureRows(p, v) is var (_, rows) && rows > 0 ? HeadHeight(p) + rows * FigureRowHeight(p) : 0,
         "table" => v.Options.Columns("cols").Count == 0 || v.Options.Columns("rows").Count == 0 ? 0
             : HeadHeight(p) + p.LineHeight(p.Label) + 4 + (p.LineHeight(p.Bold) + 5 * p.Density + 2),
         _ => 0,
     };
 
+    private static void Gauge(HudPainter p, HudView v, RectangleF box, double level, FuelPlan? plan, int measured)
+    {
+        var u = v.Units;
+        var r = v.Race;
+        var f = v.Frame;
+        float k = p.Density;
+        var hero = HeroFont(p);
+        var vs = VsFont(p);
+        double? perLap = plan?.PerLap ?? r.FuelPerLap;
+        double? lapsOfFuel = plan?.LapsOfFuel ?? (perLap is > 0 and var pl ? level / pl : null);
+        double? togo = plan?.LapsToGo ?? (f.SessionKind == SessionKind.Race ? r.LapsToGo(f) : null);
+        float labelH = p.LineHeight(p.Label);
+        float numberH = p.LineHeight(hero);
+        var top = box.Top(numberH + labelH + 2 * k, out var rest);
+        string fuelLaps = lapsOfFuel is { } lf ? PooledText.Number("", lf, "0.0", Inv) : RaceFormat.Missing;
+        p.Text(fuelLaps, hero, p.P.Heading, new RectangleF(top.X, top.Y, top.Width * 0.6f, numberH), HAlign.Left, VAlign.Bottom, false);
+        p.Text(p.LabelText("Laps of fuel"), p.Label, p.LabelColor, new RectangleF(top.X, top.Bottom - labelH, top.Width * 0.6f, labelH), HAlign.Left, VAlign.Top);
+        string toGo = togo is { } t ? PooledText.Number("", t, "0.0", Inv) : RaceFormat.Missing;
+        if (togo is not null && plan is not null && (plan.Reliability == EstimateReliability.Moderate || plan.LapsToGoForecast)) toGo = RaceFormat.About(toGo);
+        p.Text(toGo, vs, p.P.Text, new RectangleF(top.X + top.Width * 0.4f, top.Y, top.Width * 0.6f, numberH), HAlign.Right, VAlign.Bottom, false);
+        p.Text(p.LabelText("Laps to go"), p.Label, p.LabelColor, new RectangleF(top.X + top.Width * 0.4f, top.Bottom - labelH, top.Width * 0.6f, labelH), HAlign.Right, VAlign.Top);
+
+        rest = RectangleF.FromLTRB(rest.X, rest.Y + 8 * k, rest.Right, rest.Bottom);
+        var band = rest.Top(VerdictHeight(p), out rest);
+        var (tone, text, value) = Verdict(p, v, plan, level, lapsOfFuel, togo, measured);
+        var toneText = tone == p.P.Good ? p.P.GoodText : tone == p.P.Warn ? p.P.WarnText : tone == p.P.Danger ? p.P.DangerText : p.P.Text;
+        var soft = tone == p.P.Good ? p.P.GoodSoft : tone == p.P.Warn ? p.P.WarnSoft : tone == p.P.Danger ? p.P.DangerSoft : p.Raised(0.08);
+        p.Fill(band, p.Solid(HudPalette.Mix(p.PanelColor, HudPalette.Alpha(soft, 255), 0.55), 200), p.CornerRadius(4));
+        p.Fill(new RectangleF(band.X, band.Y, 3 * k, band.Height), tone);
+        var bi = band.Inflated(-10 * k, 0);
+        var valueFont = p.Font(16f, true);
+        float vw = value.Length > 0 ? p.Measure(value, valueFont) + 4 * k : 0;
+        p.Text(text, p.Bold, toneText, RectangleF.FromLTRB(bi.X + 2 * k, bi.Y, bi.Right - vw - 6 * k, bi.Bottom), HAlign.Left, VAlign.Center);
+        if (vw > 0) p.Text(value, valueFont, toneText, new RectangleF(bi.Right - vw, bi.Y, vw, bi.Height), HAlign.Right, VAlign.Center, false);
+
+        rest = RectangleF.FromLTRB(rest.X, rest.Y + 10 * k, rest.Right, rest.Bottom);
+        var track = new RectangleF(rest.X, rest.Y, rest.Width, 12 * k);
+        var caption = new RectangleF(rest.X, track.Bottom + 5 * k, rest.Width, p.LineHeight(p.Small));
+        double? need = plan?.ToFinish is > 0 and var tf ? tf : null;
+        bool ok = tone == p.P.Good || tone != p.P.Warn && tone != p.P.Danger;
+        if (r.Tank is { } tank && tank > 0)
+        {
+            var fillColor = ok ? p.P.Good : p.P.Warn;
+            var trackColor = HudPalette.Alpha(p.P.LineStrong, 90);
+            float radius = p.CornerRadius(6);
+            p.Fill(track, trackColor, radius);
+            float lw = (float)Math.Clamp(level / tank, 0, 1) * track.Width;
+            if (lw > 0.5f)
+            {
+                var lit = new RectangleF(track.X, track.Y, lw, track.Height);
+                p.Glow(lit, fillColor, radius);
+                p.LitFill(lit, fillColor, radius);
+            }
+            if (need is { } want)
+            {
+                float nx = track.X + (float)Math.Clamp(want / tank, 0, 0.995) * track.Width;
+                var marker = new RectangleF(nx - 1 * k, track.Y - 4 * k, 2 * k, track.Height + 8 * k);
+                p.Glow(marker, p.P.Heading, 1);
+                p.Fill(marker, p.P.Heading, 1);
+            }
+        }
+        else p.Fill(track, HudPalette.Alpha(p.P.LineStrong, 90), p.CornerRadius(6));
+        Caption(p, caption, "Tank ", Fuel1(level, u, "0.00"), HAlign.Left);
+        if (need is { } n) Caption(p, caption, "White line = enough to finish ", Fuel1(n, u), HAlign.Right);
+    }
+
+    private static void Caption(HudPainter p, RectangleF row, string lead, string value, HAlign align)
+    {
+        var bold = p.SmallBold;
+        float lw = p.Measure(lead, p.Small), vw = p.Measure(value, bold);
+        float x = align == HAlign.Right ? row.Right - lw - vw : row.X;
+        p.Text(lead, p.Small, p.LabelColor, new RectangleF(x, row.Y, lw + 1, row.Height), HAlign.Left, VAlign.Center, false);
+        p.Text(value, bold, p.P.Heading, new RectangleF(x + lw, row.Y, vw + 2, row.Height), HAlign.Left, VAlign.Center, false);
+    }
+
+    private static (Color Tone, string Text, string Value) Verdict(HudPainter p, HudView v, FuelPlan? plan, double level, double? lapsOfFuel, double? togo, int measured)
+    {
+        var u = v.Units;
+        if (plan is null || lapsOfFuel is null) return (p.P.Muted, "Measuring fuel use", measured == 0 ? "after 1 clean lap" : "…");
+        if (togo is not { } tg) return (p.P.Muted, "No finish to plan for", PooledText.Concat(Fuel1(plan.PerLap, u, "0.00"), " a lap"));
+        double spare = lapsOfFuel.Value - tg;
+        double? add = plan.AddAtNextStop ?? (plan.ToFinish is { } need && need > level ? need - level : null);
+        string adding = add is > 0 and var a ? PooledText.Concat("add ", Fuel1(a, u)) : "";
+        if (plan.Stops is 0 && spare >= 0.3) return (p.P.Good, "Makes the flag", PooledText.Number("", spare, "0.0", Inv, " laps spare"));
+        if (spare > -0.3 && plan.Stops is null or <= 1) return (p.P.Warn, "Right on the limit", adding.Length > 0 ? adding : PooledText.Number("", Math.Max(0, spare), "0.0", Inv, " laps spare"));
+        string text = plan.Stops is > 1 and var s ? PooledText.Number("Short of the flag: ", s, " stops needed") : "Short of the flag: stop needed";
+        return (p.P.Danger, text, adding);
+    }
+
     private static void SavePart(HudPainter p, HudView v, RectangleF box, double level, FuelPlan? plan)
     {
         var u = v.Units;
+        float k = p.Density;
         var target = FuelSave.Target(plan, level, v.Race.Tank, RowRate("min", v, plan).Rate);
         if (target is not { } t)
         {
             p.Text("Shows once the plan has laps to go and a tank size", p.Small, p.P.Faint, box, HAlign.Center, VAlign.Center);
             return;
         }
-        string title = t.Spare ? "No stop needed" : t.StopsNow == 1 ? "Save to finish without a stop" : PooledText.Concat("Save to finish with ", RaceFormat.Count(t.StopsNow - 1, "stop"));
-        var cells = SectionHead(p, box, "Fuel saving", title);
-        double? now = RowRate("curr", v, plan).Rate;
-        float tileGap = 3 * p.Density, cw = (cells.Width - tileGap * 2) / 3;
+        string title = t.Spare ? "No stop needed" : t.StopsNow == 1 ? "To skip the stop" : PooledText.Concat("To finish with ", RaceFormat.Count(t.StopsNow - 1, "stop"));
+        var cells = SectionHead(p, box, title, t.Save > 0 ? "Lift a little at every corner" : "No saving needed");
+        var tiles = cells.Top(TileHeight(p), out var rest);
+        float tileGap = 6 * k, cw = (tiles.Width - tileGap * 2) / 3;
         var targetColor = t.Spare || t.Proven ? p.P.GoodText : p.P.WarnText;
-        string share = PooledText.Number(t.Spare ? "SPARE · " : "SAVE · ", Math.Abs(t.Share) * 100, "0", System.Globalization.CultureInfo.InvariantCulture, "%");
-        Cell(0, "TARGET", RaceFormat.Fuel(t.Target, u), targetColor);
-        Cell(1, share, RaceFormat.Fuel(Math.Abs(t.Save), u), p.P.Heading);
-        Cell(2, "THIS LAP", now is { } n ? RaceFormat.Fuel(n, u) : RaceFormat.Missing, now is { } m ? m <= t.Target ? p.P.GoodText : p.P.DangerText : p.P.Faint);
+        double save = t.Save;
+        FigureTile(p, new RectangleF(tiles.X, tiles.Y, cw, tiles.Height), "Target a lap", RaceFormat.Fuel(t.Target, u), targetColor);
+        FigureTile(p, new RectangleF(tiles.X + cw + tileGap, tiles.Y, cw, tiles.Height), "You use", RaceFormat.Fuel(t.PerLap, u), p.P.Heading);
+        FigureTile(p, new RectangleF(tiles.X + (cw + tileGap) * 2, tiles.Y, cw, tiles.Height), save > 0 ? "Save a lap" : "Spare a lap", RaceFormat.Fuel(Math.Abs(save), u),
+            save > 0.15 ? p.P.DangerText : save > 0 ? p.P.WarnText : p.P.GoodText);
+        var track = new RectangleF(rest.X, rest.Y + 8 * k, rest.Width, 8 * k);
+        double scale = Math.Max(t.PerLap, t.Target) * 1.2;
+        if (scale <= 0) return;
+        var fill = save > 0 ? p.P.Warn : p.P.Good;
+        p.Bar(track, t.PerLap / scale, fill, HudPalette.Alpha(p.P.LineStrong, 90));
+        float nx = track.X + (float)Math.Clamp(t.Target / scale, 0, 0.995) * track.Width;
+        var marker = new RectangleF(nx - 1 * k, track.Y - 4 * k, 2 * k, track.Height + 8 * k);
+        p.Glow(marker, p.P.Heading, 1);
+        p.Fill(marker, p.P.Heading, 1);
+        var caption = new RectangleF(rest.X, track.Bottom + 5 * k, rest.Width, p.LineHeight(p.Small));
+        p.Text("Your average this stint", p.Small, p.LabelColor, caption, HAlign.Left, VAlign.Center);
+        p.Text("White line = target", p.Small, p.LabelColor, caption, HAlign.Right, VAlign.Center);
+    }
 
-        void Cell(int i, string label, string value, Color color)
-        {
-            var c = new RectangleF(cells.X + i * (cw + tileGap), cells.Y, cw, cells.Height);
-            p.Tile(c);
-            var inner = c.Inflated(-4 * p.Density, -2 * p.Density);
-            var vb = inner.Top(p.LineHeight(p.Bold), out var lb);
-            p.Number(value, p.Bold, color, vb, HAlign.Center, VAlign.Center);
-            p.Text(label, p.Label, p.LabelColor, lb, HAlign.Center, VAlign.Top);
-        }
+    private static void FigureTile(HudPainter p, RectangleF c, string label, string value, Color color, string? id = null, HudView? v = null)
+    {
+        float k = p.Density;
+        p.Tile(c);
+        var inner = c.Inflated(-8 * k, -5 * k);
+        var font = TileFont(p);
+        var vb = new RectangleF(inner.X, inner.Y, inner.Width, p.LineHeight(font));
+        if (id == "pitexit" && v is not null) DrawPitExit(p, v, vb, HAlign.Left, font);
+        else p.Number(value, font, color, vb, HAlign.Left, VAlign.Center);
+        p.Text(p.LabelText(label), p.Label, p.LabelColor, new RectangleF(inner.X, inner.Bottom - p.LineHeight(p.Label), inner.Width, p.LineHeight(p.Label)), HAlign.Left, VAlign.Top);
     }
 
     private void HeaderLine(HudPainter p, HudView v, RectangleF box, double level, FuelPlan? plan)
@@ -1090,172 +1344,96 @@ internal sealed class FuelWidget : HudWidget
         var ids = v.Options.Columns("head");
         if (ids.Count == 0) return;
         _head.Clear();
+        var font = TileFont(p);
         for (int i = 0; i < ids.Count; i++)
         {
             Color color = p.P.Heading;
             string label, value;
-            bool laps = false;
             switch (ids[i])
             {
                 case "togo":
-                    label = "TO GO";
+                    label = "Laps to go";
                     double? togo = plan?.LapsToGo ?? (f.SessionKind == SessionKind.Race ? v.Race.LapsToGo(f) : null);
-                    value = togo is { } t ? PooledText.Number("", Math.Ceiling(t), "0", System.Globalization.CultureInfo.CurrentCulture, " LAPS") : RaceFormat.Missing;
+                    value = togo is { } t ? PooledText.Number("", t, "0.0", Inv) : RaceFormat.Missing;
                     if (togo is not null && plan is not null)
                     {
                         color = plan.Reliability switch { EstimateReliability.High => p.P.GoodText, EstimateReliability.Moderate => p.P.WarnText, _ => p.P.DangerText };
                         if (plan.Reliability == EstimateReliability.Moderate || plan.LapsToGoForecast) value = RaceFormat.About(value);
-                        laps = true;
                     }
                     break;
                 case "nextpit":
-                    label = "NEXT PIT";
+                    label = "Next pit";
                     value = plan?.Stops switch
                     {
                         0 => "None",
                         > 0 when plan.WindowOpensIn is { } o && f.Lap is { } lap => o <= 0 ? "Now" : PooledText.Number("L", lap + (int)Math.Ceiling(o)),
                         _ => RaceFormat.Missing,
                     };
-                    if (plan is { Stops: > 0, WindowOpensIn: <= 0 }) color = p.P.GoodText;
+                    if (plan is { Stops: 0 }) color = p.P.GoodText;
+                    else if (plan is { Stops: > 0 }) color = p.P.WarnText;
                     break;
                 case "pitby":
-                    label = "PIT BY";
-                    value = plan is not null && f.Lap is { } now ? PooledText.Number("L", now + (int)Math.Floor(plan.LapsOfFuel)) : RaceFormat.Missing;
+                    label = "Pit by lap";
+                    value = plan is { Stops: 0 } ? "None" : plan is not null && f.Lap is { } now ? PooledText.Number("L", now + (int)Math.Floor(plan.LapsOfFuel)) : RaceFormat.Missing;
+                    color = plan is { Stops: 0 } ? p.P.GoodText : plan is not null ? p.P.WarnText : p.P.Heading;
                     break;
                 case "stops":
-                    label = "STOPS";
-                    value = plan?.Stops is { } st ? st.ToString() : RaceFormat.Missing;
+                    label = "Stops left";
+                    value = plan?.Stops is { } st ? PooledText.Number("", st) : RaceFormat.Missing;
                     break;
                 case "add":
-                    label = "ADD";
-                    value = plan?.Stops is 0 ? "–" : plan?.AddAtNextStop is { } add ? RaceFormat.Fuel(add, u) : RaceFormat.Missing;
+                    label = "Add at stop";
+                    value = plan?.Stops is 0 ? RaceFormat.Missing : plan?.AddAtNextStop is { } add ? Fuel1(add, u) : RaceFormat.Missing;
+                    break;
+                case "thislap":
+                    label = "This lap";
+                    value = v.Race.FuelThisLap is { } used ? RaceFormat.Fuel(used, u) : RaceFormat.Missing;
                     break;
                 case "pitexit":
-                    label = "PIT EXIT";
+                    label = "Rejoin in class";
                     (value, color) = PitExitValue(p, v);
                     break;
+                case "pitplaces":
+                    var x = v.Race.PitExit;
+                    int change = x is { Valid: true } ? x.CurrentClassPos - x.ProjectedClassPos : 0;
+                    label = change > 0 ? "Places gained" : "Places lost";
+                    value = x is not { Valid: true } ? RaceFormat.Missing : change == 0 ? "0" : PooledText.Concat(change > 0 ? "+" : "−", PooledText.Number("", Math.Abs(change)));
+                    color = x is not { Valid: true } || x.Unreliable ? p.P.Faint : change > 0 ? p.P.GoodText : change < 0 ? p.P.DangerText : p.P.Heading;
+                    break;
+                case "pitloss":
+                    label = "Time in the pits";
+                    var loss = v.Race.PitExit;
+                    value = loss is { Valid: true } ? PooledText.Number("", loss.PitLoss, "0.0", Inv, " " + Units.S) : RaceFormat.Missing;
+                    if (loss is { Valid: true, Calibrated: false }) value = RaceFormat.About(value);
+                    break;
                 default:
-                    label = "TANK";
+                    label = "Tank";
                     value = RaceFormat.Fuel(level, u);
                     break;
             }
-            string shortest = laps && value.EndsWith(" LAPS", StringComparison.Ordinal) ? value[..^5] : value;
-            float natural = Math.Max(p.Measure(p.LabelText(label), p.Label), p.Measure(shortest, p.Bold)) + 10 * p.Density;
-            _head.Add((label, value, color, laps, natural));
+            float natural = Math.Max(p.Measure(p.LabelText(label), p.Label), p.Measure(value, font)) + 18 * p.Density;
+            _head.Add((label, value, color, false, natural));
         }
-        float tileGap = 3 * p.Density;
+        float tileGap = 6 * p.Density;
         NeedColumn(p, _head[0].Natural);
         int fit = ids.Count;
         while (fit > 1 && Used(fit) > box.Width) fit--;
         for (int i = fit; i < ids.Count; i++) p.Overflow?.Add(("head", ids[i]));
-        float spare = (box.Width - Used(fit)) / fit, at = box.X;
+        float cw = (box.Width - tileGap * (fit - 1)) / fit;
         for (int i = 0; i < fit; i++)
         {
-            var (label, value, color, laps, natural) = _head[i];
-            var cell = new RectangleF(at, box.Y, natural + spare, box.Height);
-            at += cell.Width + tileGap;
-            const HAlign align = HAlign.Center;
-            p.Tile(cell);
+            var (label, value, color, _, _) = _head[i];
+            var cell = new RectangleF(box.X + i * (cw + tileGap), box.Y, cw, box.Height);
+            FigureTile(p, cell, label, value, color, ids[i], v);
             p.Item("head", ids[i], cell);
-            float lh = p.LineHeight(p.Label);
-            var inner = cell.Inflated(0, -2 * p.Density);
-            var valueBox = new RectangleF(inner.X, inner.Y, inner.Width, inner.Height - lh);
-            p.Text(p.LabelText(label), p.Label, p.LabelColor, new RectangleF(inner.X, inner.Bottom - lh, inner.Width, lh), align, VAlign.Top);
-            if (laps)
-            {
-                if (p.Measure(value, p.Bold) > valueBox.Width && value.EndsWith(" LAPS", StringComparison.Ordinal)) value = value[..^5];
-                p.Text(value, p.Bold, color, valueBox, align, VAlign.Center);
-            }
-            else if (ids[i] == "pitexit") DrawPitExit(p, v, valueBox, align);
-            else p.Number(value, p.Bold, color, valueBox, align, VAlign.Center);
         }
 
         float Used(int n)
         {
-            float sum = tileGap * (n - 1);
-            for (int i = 0; i < n; i++) sum += _head[i].Natural;
-            return sum;
+            float widest = 0;
+            for (int i = 0; i < n; i++) widest = Math.Max(widest, _head[i].Natural);
+            return widest * n + tileGap * (n - 1);
         }
-    }
-
-    private void Gauge(HudPainter p, HudView v, RectangleF box, double level, FuelPlan? plan, Status status)
-    {
-        var u = v.Units;
-        var r = v.Race;
-        float k = p.Density;
-        float lh = p.LineHeight(p.SmallBold);
-        var line = new RectangleF(box.X, box.Y, box.Width, lh);
-        float tankW = p.Measure("TANK", p.Label) + 5 * k;
-        p.Text("TANK", p.Label, p.LabelColor, line, HAlign.Left, VAlign.Center, false);
-        string amount = RaceFormat.Fuel(level, u);
-        float amountW = p.Measure(amount, p.SmallBold);
-        p.Text(amount, p.SmallBold, p.P.Heading, new RectangleF(line.X + tankW, line.Y, amountW + 2, line.Height), HAlign.Left, VAlign.Center, false);
-        string lasts = plan is not null ? PooledText.Number(" · ", plan.LapsOfFuel, "0.00", System.Globalization.CultureInfo.InvariantCulture, " laps") : "";
-        float lastsW = lasts.Length > 0 ? p.Measure(lasts, p.Small) : 0;
-        float leftW = tankW + amountW + lastsW;
-        string need = plan?.ToFinish is { } tf && tf > 0 ? PooledText.Concat("NEED ", FuelNumber(tf, u)) : "";
-        string margin = "";
-        var marginColor = p.LabelColor;
-        if (plan is { Stops: > 0, AddAtNextStop: { } add }) { margin = PooledText.Concat("ADD ", FuelNumber(add, u)); marginColor = p.P.WarnText; }
-        else if (plan?.Surplus is { } spare) { margin = PooledText.Concat(spare < 0 ? "SHORT " : "SPARE ", FuelNumber(Math.Abs(spare), u)); marginColor = spare < 0 ? p.P.DangerText : p.P.GoodText; }
-        string cap = r.Tank is { } c ? PooledText.Concat("CAP ", PooledText.Number("", RaceFormat.FuelValue(c, u), "0", System.Globalization.CultureInfo.InvariantCulture, u == Config.HudUnits.Imperial ? " " + Core.Services.CapsUnits.Gal : " " + Core.Services.CapsUnits.L)) : "";
-        float sep = p.Measure(" · ", p.Label), room = line.Width - leftW - 12 * k;
-        float needW = need.Length > 0 ? p.Measure(need, p.Label) : 0, marginW = margin.Length > 0 ? p.Measure(margin, p.Label) : 0, capW = cap.Length > 0 ? p.Measure(cap, p.Label) : 0;
-        bool showLasts = lasts.Length > 0;
-        if (Joined(needW, marginW, capW, sep) > room) capW = 0;
-        if (Joined(needW, marginW, capW, sep) > room) marginW = 0;
-        if (Joined(needW, marginW, capW, sep) > room) { showLasts = false; room += lastsW; }
-        if (Joined(needW, marginW, capW, sep) > room) needW = 0;
-        if (showLasts)
-            p.Text(lasts, p.Small, p.P.Text, new RectangleF(line.X + tankW + amountW + 2, line.Y, line.Width - tankW - amountW - 2, line.Height), HAlign.Left, VAlign.Center, false);
-        float x = line.Right;
-        Piece(cap, capW, p.LabelColor);
-        Piece(margin, marginW, marginColor);
-        Piece(need, needW, p.LabelColor);
-        NeedColumn(p, tankW + amountW + 16 * k);
-        var track = new RectangleF(box.X, line.Bottom + 2, box.Width, 8 * k);
-        if (r.Tank is not { } tank || tank <= 0) return;
-        var fill = status switch { Status.Danger => p.P.Danger, Status.Caution => p.P.Warn, _ => p.P.Good };
-        p.Bar(track, 0, fill, HudPalette.Alpha(p.P.LineStrong, 120));
-        float levelX = track.X + (float)Math.Clamp(level / tank, 0, 1) * track.Width;
-        if (plan?.ToFinish is { } want && want > 0)
-        {
-            float needX = track.X + (float)Math.Clamp(want / tank, 0, 1) * track.Width;
-            if (want <= level)
-            {
-                p.Fill(RectangleF.FromLTRB(track.X, track.Y, needX, track.Bottom), fill, p.CornerRadius(3));
-                if (levelX > needX + 1) p.Fill(RectangleF.FromLTRB(needX, track.Y, levelX, track.Bottom), HudPalette.Alpha(fill, 120), p.CornerRadius(3));
-            }
-            else
-            {
-                p.Fill(RectangleF.FromLTRB(track.X, track.Y, levelX, track.Bottom), fill, p.CornerRadius(3));
-                if (needX > levelX + 1) p.Fill(RectangleF.FromLTRB(levelX, track.Y, needX, track.Bottom), HudPalette.Alpha(fill, 55), p.CornerRadius(3));
-            }
-            p.Line(p.Snap(needX), track.Y - 3, p.Snap(needX), track.Bottom + 3, want <= level ? p.P.Heading : p.P.DangerText, 2);
-        }
-        else p.Fill(RectangleF.FromLTRB(track.X, track.Y, levelX, track.Bottom), fill, p.CornerRadius(3));
-
-        void Piece(string text, float w, Color color)
-        {
-            if (w <= 0) return;
-            if (x < line.Right)
-            {
-                x -= sep;
-                p.Text(" · ", p.Label, p.LabelColor, new RectangleF(x, line.Y, sep + 1, line.Height), HAlign.Left, VAlign.Center, false);
-            }
-            x -= w;
-            p.Text(text, p.Label, color, new RectangleF(x, line.Y, w + 1, line.Height), HAlign.Left, VAlign.Center, false);
-        }
-    }
-
-    private static float Joined(float a, float b, float c, float sep)
-    {
-        float sum = 0;
-        int n = 0;
-        if (a > 0) { sum += a; n++; }
-        if (b > 0) { sum += b; n++; }
-        if (c > 0) { sum += c; n++; }
-        return n == 0 ? 0 : sum + sep * (n - 1);
     }
 
     private static (string Label, double? Rate) RowRate(string id, HudView v, FuelPlan? plan)
@@ -1267,68 +1445,66 @@ internal sealed class FuelWidget : HudWidget
             case "curr":
                 double? used = r.FuelThisLap;
                 double? rate = used is { } u && v.Frame.LapDistPct is { } pct && pct - r.FuelThisLapFrom is var driven and > 0.1 && u > 0 ? u / driven : null;
-                return ("CURR", rate ?? (laps.Count > 0 && laps[^1].FuelUsedLiters > 0 ? laps[^1].FuelUsedLiters : null));
-            case "avg": return ("AVG", plan?.PerLap ?? r.FuelPerLap);
+                return ("This lap", rate ?? (laps.Count > 0 && laps[^1].FuelUsedLiters > 0 ? laps[^1].FuelUsedLiters : null));
+            case "avg": return ("Average", plan?.PerLap ?? r.FuelPerLap);
             case "avgN":
                 int n = v.Options.Int("avgLaps");
                 double sum = 0;
                 int count = 0;
                 for (int i = laps.Count - 1; i >= 0 && count < n; i--)
                     if (laps[i].IsEligible) { sum += laps[i].FuelUsedLiters; count++; }
-                return (PooledText.Number("AVG ", n), count > 0 ? sum / count : null);
-            case "max": return ("MAX", MostOnOneLap(laps));
+                return (PooledText.Number("Average of ", n), count > 0 ? sum / count : null);
+            case "max": return ("Most", MostOnOneLap(laps));
             case "min":
                 double? least = null;
                 foreach (var l in laps) if (l.IsEligible && (least is null || l.FuelUsedLiters < least)) least = l.FuelUsedLiters;
-                return ("MIN", least);
-            case "last": return ("LAST", laps.Count > 0 && laps[^1].FuelUsedLiters > 0 ? laps[^1].FuelUsedLiters : null);
+                return ("Least", least);
+            case "last": return ("Last lap", laps.Count > 0 && laps[^1].FuelUsedLiters > 0 ? laps[^1].FuelUsedLiters : null);
             default: return (id, null);
         }
     }
 
     private static void Grid(HudPainter p, HudView v, RectangleF box, double level, FuelPlan? plan)
     {
-        box = SectionHead(p, box, "Consumption", null);
         var u = v.Units;
         var rows = v.Options.Columns("gridRows");
         var cols = v.Options.Columns("gridCols");
+        bool finish = false;
+        for (int c = 0; c < cols.Count; c++) finish |= cols[c] == "finish";
+        box = SectionHead(p, box, "Use per lap", finish ? "At flag = fuel left at the finish" : null);
         if (rows.Count == 0 || cols.Count == 0) return;
-        float headH = p.LineHeight(p.Label) + 4, rowH = p.LineHeight(p.Body) + 4 * p.Density;
-        int fit = Math.Clamp((int)((box.Height - headH) / rowH), 0, rows.Count);
+        float k = p.Density;
+        var valueFont = p.Font(15f, true);
+        float headH = GridHeadH(p), rowH = GridRowH(p);
+        int fit = Math.Clamp((int)((box.Height - headH + 0.5f) / rowH), 0, rows.Count);
         for (int i = fit; i < rows.Count; i++) p.Overflow?.Add(("gridRows", rows[i]));
         if (fit == 0) return;
         double reserve = plan is { ToFinish: { } tf, LapsToGo: { } tg } ? Math.Max(0, tf - tg * plan.PerLap) : 0;
         double? togo = plan?.LapsToGo ?? (v.Frame.SessionKind == SessionKind.Race ? v.Race.LapsToGo(v.Frame) : null);
-        float labelW = Math.Min(box.Width * 0.26f, p.Measure("AVG 10", p.Label) + 14 * p.Density);
+        float labelW = Math.Min(box.Width * 0.28f, p.Measure("Average of 10", p.SmallBold) + 18 * k);
         float cw = (box.Width - labelW) / cols.Count;
-        p.Text(RaceFormat.FuelUnit(u), p.Label, p.LabelColor, new RectangleF(box.X + 6 * p.Density, box.Y, labelW, headH), HAlign.Left, VAlign.Center, false);
+        float inset = 8 * k;
         for (int c = 0; c < cols.Count; c++)
         {
-            string name = cols[c] switch { "use" => "Per lap", "laps" => "Laps", "refuel" => "Refuel", _ => "Finish" };
-            var hb = new RectangleF(box.X + labelW + c * cw, box.Y, cw, headH);
-            p.Text(p.LabelText(name), p.Label, p.LabelColor, hb, HAlign.Center, VAlign.Center, false);
-            p.Item("gridCols", cols[c], hb);
+            string name = cols[c] switch { "use" => "Per lap", "laps" => "Laps", "refuel" => "Refuel", _ => "At flag" };
+            var hb = new RectangleF(box.X + labelW + c * cw, box.Y, cw - inset, headH);
+            p.Text(p.LabelText(name), p.Label, p.LabelColor, hb, HAlign.Right, VAlign.Center, false);
+            p.Item("gridCols", cols[c], new RectangleF(box.X + labelW + c * cw, box.Y, cw, headH));
         }
         float y = box.Y + headH;
-        float numW = Math.Min(cw, p.Measure("−00.00", p.Bold) + 2 * p.Density);
         double? average = plan?.PerLap ?? v.Race.FuelPerLap;
         for (int i = 0; i < fit; i++)
         {
             var (label, rate) = RowRate(rows[i], v, plan);
-            bool plan_ = rows[i] == "avg";
-            var row = new RectangleF(box.X, y, box.Width, rowH);
-            if (plan_)
-            {
-                p.Fill(row, p.Solid(HudPalette.Mix(p.Raised(0), p.P.Accent, 0.13), 90), p.CornerRadius(2));
-                p.Fill(new RectangleF(row.X, row.Y, 3 * p.Density, row.Height), p.P.Accent);
-            }
-            else if (i % 2 == 0) p.Fill(row, p.Solid(p.Raised(p.P.Dark ? 0.06 : 0.045), 90), p.CornerRadius(2));
-            p.Text(label, p.Label, plan_ ? p.P.AccentText : p.LabelColor, new RectangleF(row.X + 6 * p.Density, row.Y, labelW, row.Height), HAlign.Left, VAlign.Center, false);
+            bool planRow = rows[i] == "avg";
+            var row = new RectangleF(box.X, y, box.Width, rowH - 1);
+            if (planRow) p.Fill(row, p.Solid(HudPalette.Mix(p.PanelColor, p.P.Accent, 0.2), 200), p.CornerRadius(3));
+            p.Text(label, p.SmallBold, planRow ? p.P.Heading : p.P.Text, new RectangleF(row.X + inset, row.Y, labelW - inset, row.Height), HAlign.Left, VAlign.Center);
             p.Item("gridRows", rows[i], new RectangleF(row.X, row.Y, labelW, row.Height));
             for (int c = 0; c < cols.Count; c++)
             {
                 string text = RaceFormat.Missing;
-                Color color = plan_ ? p.P.Heading : p.P.Text;
+                Color color = p.P.Heading;
                 if (rate is { } x && x > 0)
                     switch (cols[c])
                     {
@@ -1336,12 +1512,12 @@ internal sealed class FuelWidget : HudWidget
                             text = FuelNumber(x, u);
                             if (rows[i] == "curr" && average is { } avg && avg > 0) color = x > avg * 1.01 ? p.P.WarnText : x < avg * 0.99 ? p.P.GoodText : color;
                             break;
-                        case "laps": text = PooledText.Number("", (level / x), "0.00", System.Globalization.CultureInfo.InvariantCulture); break;
+                        case "laps": text = PooledText.Number("", level / x, "0.0", Inv); break;
                         case "refuel":
                             if (togo is { } t)
                             {
                                 double add = Math.Max(0, t * x + reserve - level);
-                                text = FuelNumber(add, u);
+                                text = Fuel1(add, u);
                                 color = add <= 0 ? p.P.GoodText : color;
                             }
                             break;
@@ -1349,14 +1525,52 @@ internal sealed class FuelWidget : HudWidget
                             if (togo is { } t2)
                             {
                                 double left = level - t2 * x;
-                                text = PooledText.Concat(left < 0 ? "−" : "+", FuelNumber(Math.Abs(left), u));
+                                text = PooledText.Concat(left < 0 ? "−" : "+", Fuel1(Math.Abs(left), u));
                                 color = left < 0 ? p.P.DangerText : p.P.GoodText;
                             }
                             break;
                     }
-                p.Text(text, plan_ ? p.Bold : p.Body, text == RaceFormat.Missing ? p.P.Faint : color, new RectangleF(box.X + labelW + c * cw + (cw - numW) / 2, row.Y, numW, row.Height), HAlign.Right, VAlign.Center);
+                p.Number(text, valueFont, text == RaceFormat.Missing ? p.P.Faint : color, new RectangleF(box.X + labelW + c * cw, row.Y, cw - inset, row.Height), HAlign.Right, VAlign.Center);
             }
             y += rowH;
+        }
+    }
+
+    private static void LapsPart(HudPainter p, HudView v, RectangleF box, FuelPlan? plan)
+    {
+        var u = v.Units;
+        float k = p.Density;
+        var laps = v.Race.FuelData.Laps;
+        double? average = plan?.PerLap ?? v.Race.FuelPerLap;
+        var area = SectionHead(p, box, "Your recent laps", average is { } a ? PooledText.Concat("avg ", Fuel1(a, u, "0.00")) : null);
+        const int Most = 7;
+        int shown = Math.Min(Most, laps.Count);
+        double? now = RowRate("curr", v, plan).Rate;
+        int bars = shown + 1;
+        float th = p.LineHeight(p.Tiny);
+        var chart = new RectangleF(area.X, area.Y + 4 * k, area.Width, Math.Max(0, area.Height - th - 6 * k));
+        double lo = double.MaxValue, hi = 0;
+        for (int i = laps.Count - shown; i < laps.Count; i++)
+            if (laps[i].FuelUsedLiters > 0) { lo = Math.Min(lo, laps[i].FuelUsedLiters); hi = Math.Max(hi, laps[i].FuelUsedLiters); }
+        if (now is > 0 and var nv) { lo = Math.Min(lo, nv); hi = Math.Max(hi, nv); }
+        if (hi <= 0) { p.Text("Shows after your first lap", p.Small, p.P.Faint, chart, HAlign.Center, VAlign.Center); return; }
+        lo -= Math.Max(hi * 0.02, (hi - lo) * 0.6);
+        float gap = 4 * k, bw = (chart.Width - gap * (bars - 1)) / bars;
+        var gray = HudPalette.Mix(p.P.Muted, p.PanelColor, 0.25);
+        for (int b = 0; b < bars; b++)
+        {
+            bool current = b == bars - 1;
+            double value = current ? now ?? 0 : laps[laps.Count - shown + b].FuelUsedLiters;
+            float x = chart.X + b * (bw + gap);
+            if (value > 0)
+            {
+                float share = (float)Math.Clamp((value - lo) / Math.Max(0.0001, hi - lo), 0.1, 1);
+                var bar = new RectangleF(x, chart.Bottom - chart.Height * share, bw, chart.Height * share);
+                if (current) { p.Glow(bar, p.P.Accent, p.CornerRadius(3)); p.Fill(bar, p.P.Accent, p.CornerRadius(3)); }
+                else p.Fill(bar, p.Solid(gray, 200), p.CornerRadius(3));
+            }
+            string label = current ? "now" : PooledText.Number("L", laps[laps.Count - shown + b].LapNumber);
+            p.Text(label, p.Tiny, current ? p.P.AccentText : p.LabelColor, new RectangleF(x - 2 * k, chart.Bottom + 3 * k, bw + 4 * k, th), HAlign.Center, VAlign.Top, false);
         }
     }
 
@@ -1391,10 +1605,10 @@ internal sealed class FuelWidget : HudWidget
         foreach (var (_, label, value, _) in _top)
             widest = Math.Max(widest, p.Measure(p.LabelText(label), p.Label) + p.Measure(value, p.Bold) + 22 * p.Density);
         NeedColumn(p, widest);
-        float width = Math.Max(1, p.Bounds.Width - 14 * p.Density);
+        float width = Math.Max(1, p.Bounds.Width - 20 * p.Density);
         int columns = Math.Clamp((int)(width / Math.Max(widest, 150 * p.Density)), 1, Math.Min(MostFigureColumns, _top.Count));
         int rows = (_top.Count + columns - 1) / columns;
-        return ((_top.Count + rows - 1) / rows, rows);
+        return (columns, rows);
     }
 
     private void Figures_(HudPainter p, HudView v, RectangleF box, FuelPlan? plan, double lowLaps)
@@ -1407,7 +1621,7 @@ internal sealed class FuelWidget : HudWidget
         int fitRows = Math.Clamp((int)((area.Height + 0.5f) / rowH), 0, rows);
         for (int i = 0; i < _top.Count; i++)
         {
-            int col = i / rows, line = i % rows;
+            int col = i % columns, line = i / columns;
             if (line >= fitRows)
             {
                 p.Overflow?.Add(("top", _top[i].Id));
@@ -1427,15 +1641,15 @@ internal sealed class FuelWidget : HudWidget
         }
     }
 
-    private static float HeadHeight(HudPainter p) => p.LineHeight(p.Label) + 4 * p.Density;
+    private static float HeadHeight(HudPainter p) => p.LineHeight(p.Label) + 6 * p.Density;
 
     private static RectangleF SectionHead(HudPainter p, RectangleF box, string title, string? right)
     {
         var head = box.Top(HeadHeight(p), out var rest);
-        var line = new RectangleF(head.X, head.Y, head.Width, head.Height - 3 * p.Density);
+        var line = new RectangleF(head.X, head.Y, head.Width, head.Height - 4 * p.Density);
         float tw = p.Measure(p.LabelText(title), p.Label) + 8 * p.Density;
-        p.Text(p.LabelText(title), p.Label, p.P.AccentText, line, HAlign.Left, VAlign.Center, false);
-        if (right is not null) p.Text(p.LabelText(right), p.Label, p.LabelColor, new RectangleF(line.X + tw, line.Y, Math.Max(0, line.Width - tw), line.Height), HAlign.Right, VAlign.Center);
+        p.Text(p.LabelText(title), p.Label, p.LabelColor, line, HAlign.Left, VAlign.Center, false);
+        if (right is not null) p.Text(right, p.SmallBold, p.LabelColor, new RectangleF(line.X + tw, line.Y, Math.Max(0, line.Width - tw), line.Height), HAlign.Right, VAlign.Center);
         return rest;
     }
 
@@ -1472,7 +1686,7 @@ internal sealed class FuelWidget : HudWidget
         for (int c = 0; c < cols.Count; c++) if (cols[c] == "avg") avgAt = c;
         for (int c = 0; c < cols.Count; c++)
         {
-            string name = cols[c] switch { "last" => "Last", "avg" => "Avg", "max" => "Max", _ => "" };
+            string name = cols[c] switch { "last" => "Last", "avg" => "Average", "max" => "Most", _ => "" };
             p.Text(p.LabelText(name), p.Label, c == avgAt ? p.P.AccentText : p.LabelColor, new RectangleF(r.X + labelW + c * cw, r.Y, cw, headH), HAlign.Center, VAlign.Center, false);
             p.Item("cols", cols[c], new RectangleF(r.X + labelW + c * cw, r.Y, cw, headH));
         }
@@ -1497,7 +1711,7 @@ internal sealed class FuelWidget : HudWidget
                         case "perlap": text = FuelNumber(x, u); break;
                         case "laps":
                             double laps = level / x;
-                            text = PooledText.Number("", laps, "0.00", System.Globalization.CultureInfo.InvariantCulture);
+                            text = PooledText.Number("", laps, "0.00", Inv);
                             break;
                         case "refuel":
                             if (togo is { } t)
@@ -1528,24 +1742,24 @@ internal sealed class FuelWidget : HudWidget
     private static string FuelNumber(double litres, Config.HudUnits u)
     {
         double x = RaceFormat.FuelValue(litres, u);
-        return PooledText.Number("", x, "0.00", System.Globalization.CultureInfo.InvariantCulture);
+        return PooledText.Number("", x, "0.00", Inv);
     }
 
     private static (Color Fill, string Label, string Value) State(HudPainter p, HudView v, FuelPlan? plan, int measured)
     {
         var u = v.Units;
         var neutral = p.Raised(0.12);
-        if (plan is null) return (neutral, "MEASURING", measured == 0 ? "After 1 clean lap" : "…");
+        if (plan is null) return (neutral, "Measuring", measured == 0 ? "After 1 clean lap" : "…");
         if (plan.Reliability is EstimateReliability.Learning or EstimateReliability.Low && plan.LapsToGo is not null)
-            return (p.P.Warn, "LOW CONFIDENCE", RaceFormat.Count(measured, "clean lap"));
-        if (plan.LapsToGo is null) return (neutral, "PER LAP", RaceFormat.Fuel(plan.PerLap, u));
-        if (plan.Stops == 0) return (p.P.Good, "NO STOP · EST.", PooledText.Concat("+", RaceFormat.Fuel(plan.Surplus ?? 0, u)));
-        if (plan.Stops is not { } stops) return (p.P.Danger, "SHORT · EST.", RaceFormat.Fuel(-(plan.Surplus ?? 0), u));
+            return (p.P.Warn, "Low confidence", RaceFormat.Count(measured, "clean lap"));
+        if (plan.LapsToGo is null) return (neutral, "Per lap", RaceFormat.Fuel(plan.PerLap, u));
+        if (plan.Stops == 0) return (p.P.Good, "No stop · est.", PooledText.Concat("+", RaceFormat.Fuel(plan.Surplus ?? 0, u)));
+        if (plan.Stops is not { } stops) return (p.P.Danger, "Short · est.", RaceFormat.Fuel(-(plan.Surplus ?? 0), u));
         string add = plan.AddAtNextStop is { } a ? PooledText.Concat("Add ", RaceFormat.Fuel(a, u)) : "Pit";
-        string many = stops > 1 ? PooledText.Number(" · ", stops, " STOPS") : "";
+        string many = stops > 1 ? PooledText.Number(" · ", stops, " stops") : "";
         return plan.WindowOpensIn is <= 0
-            ? (p.P.Good, PooledText.Concat("WINDOW OPEN", many), add)
-            : (p.P.Warn, PooledText.Concat(plan.WindowOpensIn is { } o ? PooledText.Number("WINDOW IN ", o, "0.00", System.Globalization.CultureInfo.InvariantCulture, " LAPS") : "PIT NEEDED", many), add);
+            ? (p.P.Good, PooledText.Concat("Window open", many), add)
+            : (p.P.Warn, PooledText.Concat(plan.WindowOpensIn is { } o ? PooledText.Number("Window in ", o, "0.00", Inv, " laps") : "Pit needed", many), add);
     }
 
     internal static string Confidence(EstimateReliability r) => r switch
@@ -1563,36 +1777,36 @@ internal sealed class FuelWidget : HudWidget
         var u = v.Units;
         switch (id)
         {
-            case "level": return (id, "TANK", RaceFormat.Fuel(level, u), null);
-            case "perlap": return (id, "PER LAP", r.FuelPerLap is { } pl ? RaceFormat.Fuel(pl, u) : RaceFormat.Missing, null);
-            case "last": return (id, "LAST LAP", r.FuelData.Laps.Count > 0 && r.FuelData.Laps[^1].FuelUsedLiters > 0 ? RaceFormat.Fuel(r.FuelData.Laps[^1].FuelUsedLiters, u) : RaceFormat.Missing, null);
-            case "max": return (id, "MOST", MostOnOneLap(r.FuelData.Laps) is { } mx ? RaceFormat.Fuel(mx, u) : RaceFormat.Missing, null);
+            case "level": return (id, "Tank", RaceFormat.Fuel(level, u), null);
+            case "perlap": return (id, "Per lap", r.FuelPerLap is { } pl ? RaceFormat.Fuel(pl, u) : RaceFormat.Missing, null);
+            case "last": return (id, "Last lap", r.FuelData.Laps.Count > 0 && r.FuelData.Laps[^1].FuelUsedLiters > 0 ? RaceFormat.Fuel(r.FuelData.Laps[^1].FuelUsedLiters, u) : RaceFormat.Missing, null);
+            case "max": return (id, "Most on one lap", MostOnOneLap(r.FuelData.Laps) is { } mx ? RaceFormat.Fuel(mx, u) : RaceFormat.Missing, null);
             case "atflag":
-                return (id, "AT THE FLAG", plan?.AtFlag is { } at ? PooledText.Concat(at < 0 ? "−" : "", RaceFormat.Fuel(Math.Abs(at), u)) : RaceFormat.Missing,
+                return (id, "At the flag", plan?.AtFlag is { } at ? PooledText.Concat(at < 0 ? "−" : "", RaceFormat.Fuel(Math.Abs(at), u)) : RaceFormat.Missing,
                     plan?.AtFlag is < 0 ? p.P.DangerText : null);
-            case "laps": return (id, "LAPS LEFT", plan is null ? RaceFormat.Missing : PooledText.Number("", plan.LapsOfFuel, "0.00", System.Globalization.CultureInfo.InvariantCulture), null);
+            case "laps": return (id, "Laps of fuel", plan is null ? RaceFormat.Missing : PooledText.Number("", plan.LapsOfFuel, "0.00", Inv), null);
             case "time":
                 double? pace = (r.Laps.Laps.Count > 0 ? LapMath.Stats(r.Laps.Laps, 5)?.Average : null) ?? f.LapBest;
-                return (id, "TIME LEFT", plan is not null && pace is { } pc ? RaceFormat.Clock(plan.LapsOfFuel * pc) : RaceFormat.Missing, null);
-            case "togo": return (id, "LAPS TO GO", plan?.LapsToGo is { } tg ? PooledText.Number("", tg, "0.00", System.Globalization.CultureInfo.InvariantCulture) : RaceFormat.Missing, null);
-            case "tofinish": return (id, "TO FINISH", plan?.ToFinish is { } tf ? RaceFormat.Fuel(tf, u) : RaceFormat.Missing, null);
+                return (id, "Time it lasts", plan is not null && pace is { } pc ? RaceFormat.Clock(plan.LapsOfFuel * pc) : RaceFormat.Missing, null);
+            case "togo": return (id, "Laps to go", plan?.LapsToGo is { } tg ? PooledText.Number("", tg, "0.00", Inv) : RaceFormat.Missing, null);
+            case "tofinish": return (id, "Needed to finish", plan?.ToFinish is { } tf ? RaceFormat.Fuel(tf, u) : RaceFormat.Missing, null);
             case "surplus":
-                return (id, plan?.Surplus is < 0 ? "SHORT" : "SPARE", plan?.Surplus is { } s ? RaceFormat.Fuel(Math.Abs(s), u) : RaceFormat.Missing,
+                return (id, plan?.Surplus is < 0 ? "Short at the flag" : "Spare at the flag", plan?.Surplus is { } s ? RaceFormat.Fuel(Math.Abs(s), u) : RaceFormat.Missing,
                     plan?.Surplus is < 0 ? p.P.DangerText : plan?.Surplus is >= 0 ? p.P.GoodText : null);
             case "add":
-                return (id, "ADD", plan?.Stops is 0 ? "No stop" : plan?.AddAtNextStop is { } add ? RaceFormat.Fuel(add, u) : RaceFormat.Missing, plan?.Stops is 0 ? p.P.GoodText : null);
-            case "stops": return (id, "STOPS", plan?.Stops is { } st ? st.ToString() : RaceFormat.Missing, null);
+                return (id, "Add at stop", plan?.Stops is 0 ? "No stop" : plan?.AddAtNextStop is { } add ? RaceFormat.Fuel(add, u) : RaceFormat.Missing, plan?.Stops is 0 ? p.P.GoodText : null);
+            case "stops": return (id, "Stops left", plan?.Stops is { } st ? PooledText.Number("", st) : RaceFormat.Missing, null);
             case "pitexit":
                 var (exit, exitColor) = PitExitValue(p, v);
-                return (id, "PIT EXIT", exit, exitColor);
+                return (id, "Pit exit", exit, exitColor);
             case "window":
                 string win = plan?.Stops switch
                 {
                     0 => "Not needed",
-                    > 0 when plan.WindowOpensIn is { } o => o <= 0 ? "Open" : PooledText.Number("In ", o, "0.00", System.Globalization.CultureInfo.InvariantCulture, " LAPS"),
+                    > 0 when plan.WindowOpensIn is { } o => o <= 0 ? "Open" : PooledText.Number("In ", o, "0.00", Inv, " laps"),
                     _ => RaceFormat.Missing,
                 };
-                return (id, "PIT WINDOW", win, plan?.WindowOpensIn is <= 0 && plan.Stops > 0 ? p.P.GoodText : null);
+                return (id, "Pit window", win, plan?.WindowOpensIn is <= 0 && plan.Stops > 0 ? p.P.GoodText : null);
             default: return null;
         }
     }

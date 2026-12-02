@@ -10,7 +10,7 @@ internal static class IncidentsEditor
         {
             new("main", null, HudTab.Layout, true, O("style"),
                 O("titleRow") with { ShowIf = o => o.Choice("style") != Widgets.IncidentsWidget.Line },
-                O("count") with { ShowIf = o => o.Choice("style") == Widgets.IncidentsWidget.Chips }),
+                O("count") with { ShowIf = o => o.Choice("style") == Widgets.IncidentsWidget.Budget }),
         },
     };
 }

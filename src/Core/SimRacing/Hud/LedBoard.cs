@@ -12,6 +12,7 @@ internal enum LedDot : byte
     Red,
     Orange,
     Frame,
+    Accent,
 }
 
 internal enum LedFlag
@@ -82,6 +83,55 @@ internal static class LedBoard
         Build(dots, text, framed);
         for (int i = 0; i < dots.Length; i++)
             if (dots[i] == LedDot.Frame) dots[i] = LedDot.Off;
+    }
+
+    public static void Digits(LedDot[] dots, string text, int x0, int x1, int top, int height)
+    {
+        Array.Clear(dots);
+        if (!CanShow(text) || height < 5 || x1 - x0 < 5) return;
+        var a = new Area(dots, Size, 0, Size);
+        int w = x1 - x0;
+        int t = Math.Max(2, (int)Math.Round(height / 6.0));
+        switch (text.Length)
+        {
+            case 1:
+                int one = Math.Min(w, (int)Math.Round(height * (text == "N" ? 0.8 : 0.66)));
+                Glyph(a, text[0], x0 + (w - one) / 2, top, one, height, t);
+                break;
+            case 2:
+                int two = (w - 2) / 2;
+                t = Math.Max(2, Math.Min(t, two / 3));
+                Glyph(a, text[0], x0, top, two, height, t);
+                Glyph(a, text[1], x1 - two, top, two, height, t);
+                break;
+            default:
+                int three = (w - 4) / 3;
+                t = Math.Max(2, Math.Min(t, three / 3));
+                for (int i = 0; i < 3; i++) Glyph(a, text[i], x0 + i * (three + 2), top, three, height, t);
+                break;
+        }
+    }
+
+    public const int WordRows = 5;
+
+    private static readonly Dictionary<char, string> Letters = new()
+    {
+        ['G'] = "111100101101111", ['E'] = "111100110100111", ['A'] = "010101111101101", ['R'] = "110101110101101", ['L'] = "100100100100111",
+        ['P'] = "110101110100100", ['O'] = "111101101101111", ['S'] = "111100111001111", ['F'] = "111100110100100", ['T'] = "111010010010010",
+    };
+
+    public static void Word(LedDot[] dots, string word, int top, LedDot color)
+    {
+        Array.Clear(dots);
+        int x = (Size - (word.Length * 4 - 1)) / 2;
+        foreach (char c in word)
+        {
+            if (Letters.TryGetValue(c, out var rows))
+                for (int y = 0; y < WordRows; y++)
+                    for (int i = 0; i < 3; i++)
+                        if (rows[y * 3 + i] == '1' && (uint)(top + y) < Size && (uint)(x + i) < Size) dots[(top + y) * Size + x + i] = color;
+            x += 4;
+        }
     }
 
     public const int FrameWidth = 3;

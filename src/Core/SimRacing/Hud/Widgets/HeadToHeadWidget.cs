@@ -278,32 +278,76 @@ internal sealed class HeadToHeadWidget : HudWidget
         _runs.Clear();
     }
 
-    private void TrendRuns(HudPainter p, DuelSnapshot s, DuelRole r, bool withRange)
+    private void DuelRuns(HudPainter p, DuelSnapshot s, DuelRole r, double? lapsLeft, bool tail)
     {
-        var faint = p.P.Faint;
+        var muted = p.P.Muted;
         if (s.TrendLaps == 0)
         {
-            Run("Trend after one full lap", p.Small, faint);
+            Run("Trend after one full lap", p.Small, p.P.Faint);
             return;
         }
         bool ahead = r == DuelRole.Ahead;
         double closing = s.Closing(r);
-        if (closing > Even) Run(PooledText.Number(ahead ? "Closing " : "Catching you ", closing, "0.00", Inv, PerLap), p.SmallBold, ahead ? p.P.GoodText : p.P.DangerText);
-        else if (closing < -Even) Run(PooledText.Number(ahead ? "Pulling away " : "Dropping back ", -closing, "0.00", Inv, PerLap), p.SmallBold, ahead ? p.P.DangerText : p.P.GoodText);
-        else Run("Steady", p.SmallBold, p.P.Muted);
-        if (!withRange) return;
-        double gap = Math.Abs(s.Gap);
-        if (closing > Even && gap > InRange)
+        if (closing > Even)
         {
-            int n = (int)Math.Ceiling((gap - InRange) / closing);
-            Run("·", p.Small, faint);
-            Run(PooledText.Concat("within a second in ≈", RaceFormat.Count(n, "lap")), p.Small, faint);
+            Run(ahead ? "You're closing" : "Closing on you", p.Small, muted);
+            Run(PooledText.Number("", closing, "0.00", Inv, PerLap), p.SmallBold, ahead ? p.P.GoodText : p.P.DangerText);
+            if (!tail) return;
+            Run("·", p.Small, p.P.Faint);
+            int need = Math.Max(1, (int)Math.Ceiling(Math.Abs(s.Gap) / closing));
+            if (lapsLeft is { } left && need > left) Run("not before the flag", p.Small, muted);
+            else
+            {
+                Run(ahead ? "catch in" : "reaches you in", p.Small, muted);
+                Run(RaceFormat.About(RaceFormat.Count(need, "lap")), p.SmallBold, p.P.Heading);
+            }
         }
-        else if (gap <= InRange)
+        else if (closing < -Even)
         {
-            Run("·", p.Small, faint);
-            Run(ahead ? "in range" : "right behind you", p.Small, faint);
+            Run(ahead ? "Pulling away" : "Dropping back", p.Small, muted);
+            Run(PooledText.Number("", -closing, "0.00", Inv, PerLap), p.SmallBold, ahead ? p.P.DangerText : p.P.GoodText);
+            if (!tail) return;
+            Run("·", p.Small, p.P.Faint);
+            Run(ahead ? "out of reach at this pace" : "not catching you", p.Small, muted);
         }
+        else
+        {
+            Run("Holding the gap", p.SmallBold, muted);
+            if (!tail) return;
+            Run("·", p.Small, p.P.Faint);
+            Run(ahead ? "not closing" : "not catching you", p.Small, muted);
+        }
+    }
+
+    private static double? LapsLeft(HudView v) => v.Race.LapsToGoEstimate(v.Frame) is { } t ? Math.Max(0, Math.Floor(t.Laps + 1e-6)) : null;
+
+    private static string? LapOf(HudView v)
+    {
+        var f = v.Frame;
+        int lap = f.Lap ?? (f.LapCompleted ?? 0) + 1;
+        if (lap <= 0) return null;
+        if (v.Race.LapsToGoEstimate(f) is not { } t) return PooledText.Number("Lap ", lap);
+        int total = lap + Math.Max(0, (int)Math.Floor(t.Laps + 1e-6));
+        return PooledText.Concat(PooledText.Number("Lap ", lap, " of "), t.Forecast ? "≈" : "", PooledText.Number("", total));
+    }
+
+    [ThreadStatic] private static Dictionary<string, string>? _initialed;
+
+    private static string Initialed(TelemetryFrame f, int car)
+    {
+        if (!f.Session.ByCar.TryGetValue(car, out var d) || d.Name.Length == 0) return "";
+        var names = _initialed ??= new Dictionary<string, string>(StringComparer.Ordinal);
+        if (names.TryGetValue(d.Name, out var known)) return known;
+        if (names.Count >= 1024) names.Clear();
+        var parts = d.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return names[d.Name] = parts.Length < 2 ? d.Name : string.Concat(parts[0].AsSpan(0, 1), ". ", string.Join(' ', parts, 1, parts.Length - 1));
+    }
+
+    private void KeyRuns(HudPainter p)
+    {
+        Run("Sector cells:", p.Small, p.P.Muted);
+        Run("green = you were quicker,", p.SmallBold, p.P.GoodText);
+        Run("red = they were", p.SmallBold, p.P.DangerText);
     }
 
     private const string PerLap = " " + Units.S + " a lap";
@@ -358,9 +402,11 @@ internal sealed class HeadToHeadWidget : HudWidget
     private float ZoneRoom(HudPainter p) => 120 * p.Density;
 
     private static readonly string[] RowsParts = { "pos", "num", "driver", "sectors", "last", "gap" };
-    private static readonly string[] TickerParts = { "id", "swing", "trend" };
-    private static readonly string[] CornersParts = { "head", "chart", "turns", "sectors", "foot" };
-    private static readonly string[] MapParts = { "legend", "map", "foot" };
+    private static readonly string[] RowsBlocks = { "table", "key" };
+    private static readonly string[] TickerParts = { "id", "trend" };
+    private static readonly string[] CornersParts = { "head", "chart", "turns", "foot" };
+    private static readonly string[] MapParts = { "body", "foot" };
+    private static readonly string[] MapBodyParts = { "map", "side" };
     private static readonly string[] BattleParts = { "gauge", "rivals" };
     private static readonly string[] TrendParts = { "chart", "foot" };
     private readonly RectangleF[] _cols = new RectangleF[6];
@@ -398,14 +444,26 @@ internal sealed class HeadToHeadWidget : HudWidget
             return;
         }
         p.NeedWidth(fixedW + nameMin + 16 * d);
+        float keyH = MathF.Ceiling(p.LineHeight(p.Small) + 8 * d);
         float full = headH + (rowH + subH) * 2 + rowH;
-        p.NeedBelow(p.HeaderBody(), full);
-        var area = p.Header("Head to head", WithinText(v), null, content);
+        p.NeedBelow(p.HeaderBody(), full + keyH);
+        bool key = !none && p.HeaderBody().Height >= content + keyH - 1;
+        var area = p.Header("Head to head", LapOf(v) ?? WithinText(v), null, content + (key ? keyH : 0));
+        Span<RectangleF> blocks = stackalloc RectangleF[2];
+        p.Arrange(v, "headtohead.rows.parts", new RectangleF(area.X, area.Y, area.Width, content + (key ? keyH : 0)), false, 0, RowsBlocks, stackalloc float[] { content, key ? keyH : -1 }, blocks);
+        if (key)
+        {
+            var keyBox = blocks[1];
+            p.Line(area.X - 2 * d, MathF.Round(keyBox.Y) + 0.5f, area.Right + 2 * d, MathF.Round(keyBox.Y) + 0.5f, HudPalette.Alpha(p.P.LineStrong, 140), 1);
+            KeyRuns(p);
+            DrawRuns(p, new RectangleF(area.X + 4 * d, keyBox.Y + 2 * d, area.Width - 4 * d, keyH - 2 * d));
+        }
         float nameW = Math.Max(40, area.Width - fixedW);
         float sectorsW = n * cellW + (n - 1) * cellGap;
-        p.Arrange(v, "headtohead.rows", new RectangleF(area.X + lead, area.Y, area.Width - lead, content), true, gap, RowsParts, stackalloc float[] { posW, numW, nameW, sectorsW, lastW, gapW }, _cols);
+        p.Arrange(v, "headtohead.rows", new RectangleF(area.X + lead, blocks[0].Y, area.Width - lead, content), true, gap, RowsParts, stackalloc float[] { posW, numW, nameW, sectorsW, lastW, gapW }, _cols);
         float posX = _cols[0].X, numX = _cols[1].X, nameX = _cols[2].X, cellsX = _cols[3].X, lastX = _cols[4].X, gapX = _cols[5].X;
-        float y = area.Y;
+        double? lapsLeft = LapsLeft(v);
+        float y = blocks[0].Y;
 
         var tiny = p.Tiny;
         var faint = p.P.Faint;
@@ -446,7 +504,7 @@ internal sealed class HeadToHeadWidget : HudWidget
                 Cell(p, new RectangleF(cellsX + i * (cellW + cellGap), cellY(y), cellW, cellH), i < s.Sectors ? s.Sector[i] : DuelValue.Empty, false, v.Now);
             Cell(p, new RectangleF(lastX, cellY(y), lastW, cellH), s.LastLap is { } l ? new DuelValue(l, DuelState.Done) : DuelValue.Empty, false, v.Now);
             p.Text(GapText(role, s.Gap), bold, RoleColor(p, role), new RectangleF(gapX, y, gapW, rowH), HAlign.Right, VAlign.Center, false);
-            TrendRuns(p, s, role, true);
+            DuelRuns(p, s, role, lapsLeft, true);
             DrawRuns(p, new RectangleF(nameX, y + rowH - 3 * d, area.Right - nameX, subH));
             y += rowH + subH;
         }
@@ -455,10 +513,11 @@ internal sealed class HeadToHeadWidget : HudWidget
         {
             int me = f.PlayerCarIdx;
             var box = new RectangleF(area.X - 2 * d, y, area.Width + 4 * d, rowH);
-            p.Fill(box, p.Solid(HudPalette.Deep(p.P.RowTint, 0.25f, 0.8f), 240));
+            p.YouRow(box);
             if (p.P.HighlightEdge is { } edge) p.Outline(new RectangleF(box.X + 0.5f, box.Y + 0.5f, box.Width - 1, box.Height - 1), edge);
             Columns(y, Position(f, me), Number(f, me));
-            p.Text(RaceState.Name(f, me), bold, p.P.PlayerText, new RectangleF(nameX, y, nameW, rowH), HAlign.Left, VAlign.Center);
+            float youX = nameX;
+            p.Text(RaceState.Name(f, me), bold, p.P.PlayerText, new RectangleF(youX, y, Math.Max(0, nameX + nameW - youX), rowH), HAlign.Left, VAlign.Center);
             for (int i = 0; i < n; i++)
                 Cell(p, new RectangleF(cellsX + i * (cellW + cellGap), cellY(y), cellW, cellH), i < _mine.Count ? _mine.Sector[i] : DuelValue.Empty, true, v.Now);
             Cell(p, new RectangleF(lastX, cellY(y), lastW, cellH), _mine.LastLap is { } ml ? new DuelValue(ml, DuelState.Done) : DuelValue.Empty, true, v.Now);
@@ -473,16 +532,19 @@ internal sealed class HeadToHeadWidget : HudWidget
     {
         var f = v.Frame;
         float d = p.Density, pad = 8 * d, sepGap = 9 * d;
-        float h = MathF.Ceiling(p.LineHeight(p.SmallBold) + 12 * d), between = 4 * d;
-        var gapFont = p.Bold;
-        float natural = 3 * d + pad + WidestTag(p) + 8 * d + p.Measure("#000", p.SmallBold) + 6 * d + p.Measure("−0.000", gapFont) + 6 * d + ChipWidth(p, "Off track")
-            + sepGap * 2 + p.Measure("S10 −0.00", p.SmallBold) + sepGap * 2 + p.Measure("Dropping back 0.00" + PerLap, p.SmallBold) + pad;
+        var gapFont = p.Font(18f, true);
+        float h = MathF.Ceiling(Math.Max(p.LineHeight(gapFont), p.LineHeight(p.SmallBold)) + 10 * d), between = 4 * d;
+        var small = p.SmallBold;
+        var label = p.Label;
+        string behindWord = p.LabelText(Units.S + " behind"), aheadWord = p.LabelText(Units.S + " ahead");
+        float natural = 3 * d + pad + WidestTag(p) + 8 * d + p.Measure("#000", small) + 5 * d + p.Measure("M. Fernández", small) + 8 * d + p.Measure("0.00", gapFont) + 4 * d
+            + Math.Max(p.Measure(behindWord, label), p.Measure(aheadWord, label)) + 6 * d + ChipWidth(p, "Off track")
+            + sepGap * 2 + p.Measure("Closing on you 0.00" + PerLap, p.SmallBold) + pad;
         p.Need(MathF.Ceiling(natural), h * 2 + between);
         float y = 0;
         bool any = false, register = true;
-        Span<float> sizes = stackalloc float[3];
-        Span<RectangleF> parts = stackalloc RectangleF[3];
-        var small = p.SmallBold;
+        Span<float> sizes = stackalloc float[2];
+        Span<RectangleF> parts = stackalloc RectangleF[2];
         foreach (var role in Roles)
         {
             if (!Shown(role)) continue;
@@ -490,49 +552,44 @@ internal sealed class HeadToHeadWidget : HudWidget
             var s = Of(role);
             var box = new RectangleF(0, y, p.Bounds.Width, h);
             p.Panel(box);
-            p.Fill(new RectangleF(box.X, box.Y, 3 * d, box.Height), RoleColor(p, role));
+            var c = RoleColor(p, role);
+            p.Fill(new RectangleF(box.X, box.Y, 3 * d, box.Height), c);
             float cy = box.Y + h / 2, left = box.X + 3 * d + pad, right = box.Right - pad;
-            string num = Number(f, s.Car);
-            float numW = p.Measure(num, small);
-            string gap = GapText(role, s.Gap);
+            string num = Number(f, s.Car), who = Initialed(f, s.Car);
+            float numW = p.Measure(num, small), whoW = who.Length > 0 ? p.Measure(who, small) + 5 * d : 0;
+            string gap = PooledText.Number("", Math.Abs(s.Gap), "0.00", Inv);
             float gapW = p.Measure(gap, gapFont);
+            string word = role == DuelRole.Ahead ? aheadWord : behindWord;
+            float wordW = p.Measure(word, label);
             string? flag = Flag(s);
-            sizes[0] = TagWidth(p, role) + 8 * d + numW + 6 * d + gapW + (flag is null ? 0 : 6 * d + ChipWidth(p, flag));
-            int big = 0;
-            if (s.HasLastSectors)
-            {
-                for (int i = 1; i < s.Sectors; i++) if (Math.Abs(s.LastSector[i]) > Math.Abs(s.LastSector[big])) big = i;
-                sizes[1] = p.Measure(PooledText.Number("S", big + 1), small) + Space(p, small) + p.Measure(Delta(s.LastSector[big]), small);
-            }
-            else sizes[1] = -1;
+            sizes[0] = TagWidth(p, role) + 8 * d + numW + 5 * d + whoW + 8 * d + gapW + 4 * d + wordW + (flag is null ? 0 : 6 * d + ChipWidth(p, flag));
             if (s.TrendLaps > 0)
             {
-                TrendRuns(p, s, role, false);
-                sizes[2] = RunsWidth(p);
+                DuelRuns(p, s, role, null, false);
+                sizes[1] = RunsWidth(p);
             }
-            else sizes[2] = -1;
+            else sizes[1] = -1;
             Place(p, v, "headtohead.ticker", new RectangleF(left, box.Y, right - left, h), true, sepGap * 2, TickerParts, sizes, parts, register);
             register = false;
-            float leftmost = float.MaxValue;
-            for (int i = 0; i < parts.Length; i++) if (sizes[i] >= 0) leftmost = Math.Min(leftmost, parts[i].X);
-            for (int i = 0; i < parts.Length; i++)
-            {
-                if (sizes[i] < 0 || parts[i].X <= leftmost) continue;
-                float sx = parts[i].X - sepGap;
-                p.Line(sx, box.Y + 6 * d, sx, box.Bottom - 6 * d, p.P.LineStrong);
-            }
-            if (sizes[2] >= 0) DrawRuns(p, new RectangleF(parts[2].X, box.Y, right - parts[2].X, h));
             if (sizes[1] >= 0)
             {
-                Run(PooledText.Number("S", big + 1), small, DeltaColor(p, s.LastSector[big]), false);
-                Run(Delta(s.LastSector[big]), small, DeltaColor(p, s.LastSector[big]));
-                DrawRuns(p, new RectangleF(parts[1].X, box.Y, box.Right - parts[1].X, h));
+                float sx = (parts[1].X > parts[0].X ? parts[1].X : parts[0].X) - sepGap;
+                p.Line(sx, box.Y + 6 * d, sx, box.Bottom - 6 * d, p.P.LineStrong);
+                DrawRuns(p, new RectangleF(parts[1].X, box.Y, right - parts[1].X, h));
             }
             float x = Tag(p, role, parts[0].X, cy) + 8 * d;
             p.Text(num, small, p.P.Muted, new RectangleF(x, box.Y, numW + 2, h), HAlign.Left, VAlign.Center, false);
-            x += numW + 6 * d;
-            p.Text(gap, gapFont, RoleColor(p, role), new RectangleF(x, box.Y, gapW + 2, h), HAlign.Left, VAlign.Center, false);
-            x += gapW + 6 * d;
+            x += numW + 5 * d;
+            if (who.Length > 0)
+            {
+                p.Text(who, small, p.P.Heading, new RectangleF(x, box.Y, whoW, h), HAlign.Left, VAlign.Center, false);
+                x += whoW;
+            }
+            x += 3 * d;
+            p.Text(gap, gapFont, c, new RectangleF(x, box.Y, gapW + 2, h), HAlign.Left, VAlign.Center, false);
+            x += gapW + 4 * d;
+            p.Text(word, label, p.P.Muted, new RectangleF(x, box.Y + 1 * d, wordW + 2, h), HAlign.Left, VAlign.Center, false);
+            x += wordW + 6 * d;
             if (flag is not null) Chip(p, flag, x, cy);
             y += h + between;
         }
@@ -557,22 +614,22 @@ internal sealed class HeadToHeadWidget : HudWidget
         var f = v.Frame;
         float d = p.Density;
         float width = 320 * d;
-        float headH = MathF.Ceiling(p.LineHeight(p.Bold) + 8 * d);
+        var gapFont = p.Font(18f, true);
+        float headH = MathF.Ceiling(p.LineHeight(gapFont) + 6 * d);
         float labelsH = MathF.Ceiling(p.LineHeight(p.Tiny) + 3 * d);
-        float boxH = MathF.Ceiling(p.LineHeight(p.SmallBold) + 6 * d);
         float footH = FootLineH(p);
-        float Block(float chart) => headH + chart + labelsH + 4 * d + boxH + 6 * d + footH * 2 + 8 * d;
+        float Block(float chart) => headH + chart + labelsH + 4 * d + footH * 2 + 10 * d;
         float twoChart = 64 * d, oneChart = 86 * d;
         p.NeedWidth(width + 16 * d);
         p.NeedBelow(p.HeaderBody(), Block(twoChart) * 2);
         int shown = ShownCount;
         if (shown == 0) { DrawEmpty(p, v, "Corners"); return; }
         float chartH = shown == 2 ? twoChart : oneChart;
-        var area = p.Header("Corners", WithinText(v), null, Block(chartH) * shown - 8 * d);
+        var area = p.Header("Corners", "Last lap, corner by corner", null, Block(chartH) * shown - 8 * d);
         float y = area.Y;
-        int n = Math.Max(1, _starts.Count);
-        Span<float> sizes = stackalloc float[] { headH, chartH, labelsH + 4 * d, boxH + 6 * d, footH * 2 };
-        Span<RectangleF> parts = stackalloc RectangleF[5];
+        double? lapsLeft = LapsLeft(v);
+        Span<float> sizes = stackalloc float[] { headH, chartH, labelsH + 4 * d, footH * 2 + 2 * d };
+        Span<RectangleF> parts = stackalloc RectangleF[4];
         bool register = true;
         foreach (var role in Roles)
         {
@@ -584,50 +641,60 @@ internal sealed class HeadToHeadWidget : HudWidget
             float headY = parts[0].Y;
             float cy = headY + headH / 2;
             float tx = Tag(p, role, area.X, cy) + 6 * d;
-            string gap = GapText(role, s.Gap);
-            float gw = p.Measure(gap, p.Bold) + 2;
-            Run(Number(f, s.Car), p.Bold, p.P.Heading);
+            string gap = PooledText.Number(role == DuelRole.Ahead ? "+" : "−", Math.Abs(s.Gap), "0.00", Inv, " " + Units.S);
+            float gw = p.Measure(gap, gapFont) + 2;
+            Run(Number(f, s.Car), p.Bold, p.P.Muted);
             Run(RaceState.Name(f, s.Car), p.Bold, p.P.Heading);
             DrawRuns(p, new RectangleF(tx, headY, area.Right - tx - gw - 6 * d, headH));
-            p.Text(gap, p.Bold, c, new RectangleF(area.Right - gw, headY, gw, headH), HAlign.Right, VAlign.Center, false);
-            PieceChart(p, v, s, new RectangleF(area.X, parts[1].Y, area.Width, chartH), c);
+            p.Text(gap, gapFont, c, new RectangleF(area.Right - gw, headY, gw, headH), HAlign.Right, VAlign.Center, false);
+            PieceChart(p, v, s, new RectangleF(area.X, parts[1].Y, area.Width, chartH));
             TurnLabels(p, v, new RectangleF(area.X, parts[2].Y, area.Width, labelsH));
-            float bw = (area.Width - 4 * d * (n - 1)) / n;
-            for (int i = 0; i < n; i++) Cell(p, new RectangleF(area.X + i * (bw + 4 * d), parts[3].Y, bw, boxH), i < s.Sectors ? s.Sector[i] : DuelValue.Empty, false, v.Now);
-            float footY = parts[4].Y;
+            float footY = parts[3].Y + 2 * d;
+            p.Line(area.X, MathF.Round(parts[3].Y) + 0.5f, area.Right, MathF.Round(parts[3].Y) + 0.5f, HudPalette.Alpha(p.P.LineStrong, 140), 1);
             if (s.HasLastPieces)
             {
                 var (best, bv, worst, wv) = Swings(s);
-                Run("Last lap · gained most", p.Small, p.P.Muted);
-                Run(Zone(p, v, best, best + 2, p.SmallBold, ZoneRoom(p)), p.SmallBold, p.P.Heading);
-                Run(Delta(bv), p.SmallBold, p.P.GoodText);
-                FootLine(p, new RectangleF(area.X, footY, area.Width, footH), role);
-                Run("Lost most", p.Small, p.P.Muted);
-                Run(Zone(p, v, worst, worst + 2, p.SmallBold, ZoneRoom(p)), p.SmallBold, p.P.Heading);
-                Run(Delta(wv), p.SmallBold, p.P.DangerText);
-                FootLine(p, new RectangleF(area.X, footY + footH, area.Width, footH), role);
+                if (bv < -Even)
+                {
+                    string zone = Zone(p, v, best, best + 2, p.SmallBold, ZoneRoom(p));
+                    Run(zone.StartsWith("after ", StringComparison.Ordinal) ? "You gain most" : "You gain most in", p.Small, p.P.Muted);
+                    Run(zone, p.SmallBold, p.P.Heading);
+                    Run(PooledText.Number("", -bv, "0.00", Inv, " " + Units.S), p.SmallBold, p.P.GoodText);
+                }
+                if (wv > Even)
+                {
+                    if (bv < -Even) Run("·", p.Small, p.P.Faint);
+                    string zone = Zone(p, v, worst, worst + 2, p.SmallBold, ZoneRoom(p));
+                    Run(bv < -Even ? zone.StartsWith("after ", StringComparison.Ordinal) ? "lose most" : "lose most in" : zone.StartsWith("after ", StringComparison.Ordinal) ? "You lose most" : "You lose most in", p.Small, p.P.Muted);
+                    Run(zone, p.SmallBold, p.P.Heading);
+                    Run(PooledText.Number("", wv, "0.00", Inv, " " + Units.S), p.SmallBold, p.P.DangerText);
+                }
+                if (bv >= -Even && wv <= Even) Run("Even through every corner", p.Small, p.P.Muted);
+                DrawRuns(p, new RectangleF(area.X, footY, area.Width, footH));
             }
             else
             {
                 Run("Gained and lost corners after one full lap", p.Small, p.P.Faint);
-                FootLine(p, new RectangleF(area.X, footY, area.Width, footH), role);
+                DrawRuns(p, new RectangleF(area.X, footY, area.Width, footH));
             }
+            DuelRuns(p, s, role, lapsLeft, true);
+            DrawRuns(p, new RectangleF(area.X, footY + footH, area.Width, footH));
             y += Block(chartH);
         }
     }
 
-    private void PieceChart(HudPainter p, HudView v, DuelSnapshot s, RectangleF r, Color frame)
+    private void PieceChart(HudPainter p, HudView v, DuelSnapshot s, RectangleF r)
     {
         float d = p.Density, radius = p.CornerRadius(4);
-        p.Fill(r, p.Solid(p.Sunken(0.35), 230), radius);
+        p.Fill(r, p.Solid(p.Sunken(0.2), 140), radius);
         var starts = _starts;
         for (int i = 1; i < starts.Count; i++)
         {
             float x = r.X + (float)starts[i] * r.Width;
-            p.Line(x, r.Y + 1, x, r.Bottom - 1, p.P.LineStrong);
+            p.Line(x, r.Y + 1, x, r.Bottom - 1, HudPalette.Alpha(p.P.LineStrong, 120));
         }
         float mid = r.Y + r.Height / 2;
-        p.Line(r.X + 1, mid, r.Right - 1, mid, HudPalette.Alpha(p.P.Muted, 90));
+        p.Line(r.X + 1, mid, r.Right - 1, mid, HudPalette.Alpha(p.P.Muted, 70));
         float bw = r.Width / DuelLog.Pieces, half = r.Height / 2 - 5 * d;
         for (int i = 0; i < DuelLog.Pieces; i++)
         {
@@ -635,12 +702,20 @@ internal sealed class HeadToHeadWidget : HudWidget
             if (c.State == DuelState.None) continue;
             float h = Math.Max(1, (float)Math.Min(1, Math.Abs(c.Value) / PieceScale) * half);
             var color = Math.Abs(c.Value) < PieceEven ? p.P.Faint : c.Value < 0 ? p.P.Good : p.P.Danger;
-            if (c.State == DuelState.Ghost) color = HudPalette.Alpha(color, 72);
-            p.Fill(new RectangleF(r.X + i * bw + 1.5f * d, c.Value < 0 ? mid - h : mid, Math.Max(1, bw - 3 * d), h), color, 1);
+            bool ghost = c.State == DuelState.Ghost;
+            if (ghost) color = HudPalette.Alpha(color, 72);
+            var bar = new RectangleF(r.X + i * bw + 1.5f * d, c.Value < 0 ? mid - h : mid + 1, Math.Max(1, bw - 3 * d), h);
+            if (!ghost && h > 3 * d && Math.Abs(c.Value) >= PieceEven)
+            {
+                p.Glow(bar, color, 2);
+                p.Fill(bar, HudPalette.Mix(color, p.PanelColor, 0.4), 2);
+                float tip = bar.Height * 0.6f;
+                p.Fill(c.Value < 0 ? new RectangleF(bar.X, bar.Y, bar.Width, tip) : new RectangleF(bar.X, bar.Bottom - tip, bar.Width, tip), color, 2);
+            }
+            else p.Fill(bar, color, 1);
         }
         float cur = r.X + s.CurrentPiece * bw;
-        p.Outline(new RectangleF(cur + 0.75f, r.Y + 0.75f, bw - 1.5f, r.Height - 1.5f), p.P.Accent, 1.5f, 2);
-        p.Outline(new RectangleF(r.X + 0.75f, r.Y + 0.75f, r.Width - 1.5f, r.Height - 1.5f), frame, 1.5f, radius);
+        p.Outline(new RectangleF(cur + 0.75f, r.Y + 0.75f, bw - 1.5f, r.Height - 1.5f), p.P.Heading, 1.5f, 2);
         float lh = p.LineHeight(p.Tiny);
         p.Text(p.LabelText("You gain"), p.Tiny, p.P.GoodText, new RectangleF(r.X + 5 * d, r.Y + 2 * d, r.Width / 3, lh), HAlign.Left, VAlign.Center, false);
         p.Text(p.LabelText("You lose"), p.Tiny, p.P.DangerText, new RectangleF(r.X + 5 * d, r.Bottom - 2 * d - lh, r.Width / 3, lh), HAlign.Left, VAlign.Center, false);
@@ -682,7 +757,6 @@ internal sealed class HeadToHeadWidget : HudWidget
     private readonly PointF[] _edgeOut = new PointF[MapSamples + 1], _edgeIn = new PointF[MapSamples + 1], _edgeOutWide = new PointF[MapSamples + 1], _edgeInWide = new PointF[MapSamples + 1];
     private float _outside = 1;
     private PointF _middle;
-    private readonly List<RectangleF> _labels = new();
 
     private static PointF[][] Lanes()
     {
@@ -749,35 +823,54 @@ internal sealed class HeadToHeadWidget : HudWidget
     {
         var f = v.Frame;
         float d = p.Density;
-        float width = 320 * d, mapH = 170 * d;
-        float legendH = MathF.Ceiling(p.LineHeight(p.SmallBold) + 6 * d);
+        float width = 380 * d, mapH = 150 * d;
+        var gapFont = p.Font(20f, true);
+        float sideRowH = MathF.Ceiling(Math.Max(p.LineHeight(gapFont), TagHeight(p)) + 8 * d);
         float footH = FootLineH(p);
-        float Body(int rivals) => legendH * rivals + 4 * d + mapH + 6 * d + footH * 2 * rivals;
+        float Body(int rivals) => mapH + 6 * d + footH * rivals + 4 * d;
         p.NeedWidth(width + 16 * d);
         p.NeedBelow(p.HeaderBody(), Body(2));
         int shown = ShownCount;
         if (shown == 0) { DrawEmpty(p, v, "Track"); return; }
-        var area = p.Header("Track", WithinText(v), null, Body(shown));
-        Span<RectangleF> parts = stackalloc RectangleF[3];
-        p.Arrange(v, "headtohead.map", new RectangleF(area.X, area.Y, area.Width, Body(shown)), false, 0, MapParts, stackalloc float[] { legendH * shown + 4 * d, mapH + 6 * d, footH * 2 * shown }, parts);
-        float y = parts[0].Y;
+        var area = p.Header("Track", "Where you are quicker", null, Body(shown));
+        Span<RectangleF> parts = stackalloc RectangleF[2];
+        p.Arrange(v, "headtohead.map", new RectangleF(area.X, area.Y, area.Width, Body(shown)), false, 0, MapParts, stackalloc float[] { mapH + 6 * d, footH * shown + 4 * d }, parts);
+        Span<RectangleF> halves = stackalloc RectangleF[2];
+        float mapW = MathF.Round(area.Width * 0.5f);
+        p.Arrange(v, "headtohead.map.body", new RectangleF(area.X, parts[0].Y, area.Width, mapH), true, 8 * d, MapBodyParts, stackalloc float[] { mapW, 0 }, halves);
         bool two = shown == 2;
+        var side = halves[1];
+        float y = side.Y + Math.Max(0, (side.Height - sideRowH * shown - p.LineHeight(p.Small) - 6 * d) / 2);
         foreach (var role in Roles)
         {
             if (!Shown(role)) continue;
             var s = Of(role);
-            float x = Tag(p, role, area.X, y + legendH / 2) + 6 * d;
-            Run(Number(f, s.Car), p.SmallBold, p.P.Heading);
-            Run(GapText(role, s.Gap), p.SmallBold, RoleColor(p, role));
-            if (two)
-            {
-                Run("·", p.Small, p.P.Faint);
-                Run(role == DuelRole.Ahead ? "outside lane" : "inside lane", p.Small, p.P.Muted);
-            }
-            DrawRuns(p, new RectangleF(x, y, area.Right - x, legendH));
-            y += legendH;
+            var c = RoleColor(p, role);
+            float x = Tag(p, role, side.X, y + sideRowH / 2) + 6 * d;
+            string gap = PooledText.Number("", Math.Abs(s.Gap), "0.00", Inv);
+            float gw = p.Measure(gap, gapFont) + 2, uw = p.Measure(Units.S, p.SmallBold) + 2;
+            p.Text(Units.S, p.SmallBold, p.P.Muted, new RectangleF(side.Right - uw, y, uw, sideRowH), HAlign.Right, VAlign.Center, false);
+            p.Text(gap, gapFont, c, new RectangleF(side.Right - uw - 2 * d - gw, y, gw, sideRowH), HAlign.Right, VAlign.Center, false);
+            Run(Number(f, s.Car), p.SmallBold, p.P.Muted);
+            Run(Initialed(f, s.Car), p.SmallBold, p.P.Heading);
+            DrawRuns(p, new RectangleF(x, y, Math.Max(0, side.Right - uw - gw - 8 * d - x), sideRowH));
+            y += sideRowH;
         }
-        var room = new RectangleF(area.X, parts[1].Y, area.Width, mapH);
+        {
+            float lh = p.LineHeight(p.Small), x = side.X, ly = y + 4 * d, mark = 12 * d;
+            p.Fill(new RectangleF(x, ly + lh / 2 - 1.5f * d, mark, 3 * d), p.P.Good, 1);
+            x += mark + 4 * d;
+            float w1 = p.Measure("you quicker", p.Small) + 2;
+            p.Text("you quicker", p.Small, p.P.Muted, new RectangleF(x, ly, w1, lh), HAlign.Left, VAlign.Center, false);
+            x += w1 + 10 * d;
+            if (x + mark + 4 * d + p.Measure("they're quicker", p.Small) <= side.Right + 1)
+            {
+                p.Fill(new RectangleF(x, ly + lh / 2 - 1.5f * d, mark, 3 * d), p.P.Danger, 1);
+                x += mark + 4 * d;
+                p.Text("they're quicker", p.Small, p.P.Muted, new RectangleF(x, ly, side.Right - x, lh), HAlign.Left, VAlign.Center, false);
+            }
+        }
+        var room = halves[0];
         var map = _maps.Get(p, f);
         if (map is null)
         {
@@ -826,41 +919,26 @@ internal sealed class HeadToHeadWidget : HudWidget
                 float reach = (two ? 10 : 8) * d;
                 p.Line(at.X - nrm.X * reach, at.Y - nrm.Y * reach, at.X + nrm.X * reach, at.Y + nrm.Y * reach, i == 0 ? p.P.Heading : p.P.AccentText, i == 0 ? 2 * d : 1.5f * d);
             }
-            _labels.Clear();
-            var turns = v.Race.Turns.All;
-            for (int i = 0; i < turns.Count; i++)
-            {
-                var (pct, name) = turns[i];
-                var at = MapPoint(pct, out var nrm);
-                float tw = p.Measure(name, p.Tiny) + 2, th = p.LineHeight(p.Tiny);
-                float reach = 16 * d;
-                var label = new RectangleF(at.X + nrm.X * reach - tw / 2, at.Y + nrm.Y * reach - th / 2, tw, th);
-                label.X = Math.Clamp(label.X, room.X, room.Right - tw);
-                label.Y = Math.Clamp(label.Y, room.Y, room.Bottom - th);
-                bool clash = false;
-                foreach (var l in _labels) if (l.IntersectsWith(label)) { clash = true; break; }
-                if (clash) continue;
-                _labels.Add(label);
-                p.Text(name, p.Tiny, p.P.Faint, label, HAlign.Center, VAlign.Center, false);
-            }
             foreach (var role in Roles)
             {
                 if (!Shown(role)) continue;
                 int car = Of(role).Car;
                 if ((uint)car >= TelemetryFrame.MaxCars || f.CarLapDistPct[car] < 0) continue;
                 var at = MapPoint(f.CarLapDistPct[car], out _);
-                p.Dot(at.X, at.Y, 6.5f * d, p.P.Bg);
-                p.Dot(at.X, at.Y, 5 * d, RoleColor(p, role));
+                if (p.P.Dark) p.Dot(at.X, at.Y, 10 * d, HudPalette.Alpha(RoleColor(p, role), 50));
+                p.Dot(at.X, at.Y, 7 * d, p.P.Bg);
+                p.Dot(at.X, at.Y, 5.5f * d, RoleColor(p, role));
             }
             if (f.PlayerCarIdx is var me && (uint)me < TelemetryFrame.MaxCars && f.CarLapDistPct[me] >= 0)
             {
                 var at = MapPoint(f.CarLapDistPct[me], out _);
+                if (p.P.Dark) p.Dot(at.X, at.Y, 11 * d, HudPalette.Alpha(p.P.Player, 60));
                 p.Dot(at.X, at.Y, 7 * d, p.P.Heading);
-                p.Dot(at.X, at.Y, 5.5f * d, p.P.Accent);
+                p.Dot(at.X, at.Y, 5.5f * d, p.P.Player);
             }
             g.SmoothingMode = old;
         }
-        y = parts[2].Y;
+        y = parts[1].Y + 4 * d;
         foreach (var role in Roles)
         {
             if (!Shown(role)) continue;
@@ -871,23 +949,27 @@ internal sealed class HeadToHeadWidget : HudWidget
                 Run(Number(f, s.Car), p.SmallBold, c);
                 Run("needs one full lap", p.Small, p.P.Faint);
                 FootLine(p, new RectangleF(area.X, y, area.Width, footH), role);
-                Run("", p.Small, p.P.Faint);
-                FootLine(p, new RectangleF(area.X, y + footH, area.Width, footH), role);
-                y += footH * 2;
+                y += footH;
                 continue;
             }
             var (best, bv, worst, wv) = Swings(s);
             bool ahead = role == DuelRole.Ahead;
             int from = ahead ? best : worst;
-            Run(Number(f, s.Car), p.SmallBold, c);
-            Run(ahead ? "you're quicker" : "they're quicker", p.Small, p.P.Muted);
-            Run(Zone(p, v, from, from + 2, p.SmallBold, ZoneRoom(p)), p.SmallBold, p.P.Heading);
-            Run(Delta(ahead ? bv : wv), p.SmallBold, ahead ? p.P.GoodText : p.P.DangerText);
+            double by = ahead ? -bv : wv;
+            if (by <= Even)
+            {
+                Run(Number(f, s.Car), p.SmallBold, c);
+                Run(ahead ? "you're not quicker anywhere" : "they're not quicker anywhere", p.Small, p.P.Muted);
+            }
+            else
+            {
+                Run(ahead ? "Your best chance: into" : "Cover into", p.Small, p.P.Muted);
+                Run(NextTurn(v, from + 2), p.SmallBold, p.P.Heading);
+                Run(ahead ? ", where you gain" : ", where they gain", p.Small, p.P.Muted, false);
+                Run(PooledText.Number("", by, "0.00", Inv, " " + Units.S), p.SmallBold, ahead ? p.P.GoodText : p.P.DangerText);
+            }
             FootLine(p, new RectangleF(area.X, y, area.Width, footH), role);
-            Run(ahead ? "Pass into" : "Cover into", p.SmallBold, p.P.AccentText);
-            Run(NextTurn(v, from + 2), p.SmallBold, p.P.AccentText);
-            FootLine(p, new RectangleF(area.X, y + footH, area.Width, footH), role);
-            y += footH * 2;
+            y += footH;
         }
     }
 
@@ -895,123 +977,77 @@ internal sealed class HeadToHeadWidget : HudWidget
     {
         var f = v.Frame;
         float d = p.Density;
-        float width = 320 * d, gaugeH = 62 * d;
-        float nameH = MathF.Ceiling(p.LineHeight(p.Bold) + 6 * d);
-        float lineH = FootLineH(p);
-        float rowH = nameH + lineH * 3 + 6 * d;
+        float width = 380 * d, gaugeH = 78 * d;
+        float lineH = MathF.Ceiling(Math.Max(TagHeight(p) + 6 * d, FootLineH(p)));
         p.NeedWidth(width + 16 * d);
-        p.NeedBelow(p.HeaderBody(), gaugeH + 6 * d + rowH * 2);
-        float rivalsH = rowH * Math.Max(1, ShownCount);
+        p.NeedBelow(p.HeaderBody(), gaugeH + 6 * d + lineH * 2);
+        float rivalsH = lineH * Math.Max(1, ShownCount) + 2 * d;
         var area = p.Header("Battle", WithinText(v), null, gaugeH + 6 * d + rivalsH);
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "headtohead.battle", new RectangleF(area.X, area.Y, area.Width, gaugeH + 6 * d + rivalsH), false, 0, BattleParts, stackalloc float[] { gaugeH + 6 * d, rivalsH }, parts);
         float top = parts[0].Y;
         double within = v.Options.Number("within");
+        double span = Math.Max(Math.Ceiling(within * 1.5), 2);
+        double step = span <= 4 ? 1 : span <= 8 ? 2 : 5;
         float cx = area.X + area.Width / 2, half = area.Width / 2 - 22 * d;
-        double span = Math.Max(within * 1.35, 1.5);
         float X(double s) => cx + (float)(s / span) * half;
-        float barY = top + 24 * d, barH = 10 * d;
-        p.Fill(new RectangleF(area.X, barY, area.Width, barH), p.Solid(p.Sunken(0.35), 230), p.CornerRadius(5));
-        p.Fill(RectangleF.FromLTRB(X(-within), barY, X(within), barY + barH), HudPalette.Alpha(p.P.Accent, 40));
-        p.Fill(RectangleF.FromLTRB(X(-InRange), barY, X(InRange), barY + barH), HudPalette.Alpha(p.P.Accent, 80));
-        p.Fill(new RectangleF(cx - 2 * d, barY - 7 * d, 4 * d, barH + 14 * d), p.P.Accent, 2 * d);
+        float lineY = top + 46 * d, zoneH = 24 * d;
+        float zone = X(Math.Min(InRange, span)) - cx;
+        p.Gradient(new RectangleF(cx, lineY - zoneH / 2, zone, zoneH), HudPalette.Alpha(p.P.Attack, 0), HudPalette.Alpha(p.P.Attack, 90));
+        p.Gradient(new RectangleF(cx - zone, lineY - zoneH / 2, zone, zoneH), HudPalette.Alpha(p.P.Defend, 90), HudPalette.Alpha(p.P.Defend, 0));
+        var label = p.Label;
+        float lh = p.LineHeight(label);
+        p.Text(p.LabelText("Attack zone"), label, p.P.Attack, new RectangleF(cx + 30 * d, top, area.Right - 8 * d - cx - 30 * d, lh), HAlign.Right, VAlign.Center, false);
+        p.Text(p.LabelText("Defend zone"), label, p.P.Defend, new RectangleF(area.X + 8 * d, top, cx - 30 * d - area.X - 8 * d, lh), HAlign.Left, VAlign.Center, false);
+        p.Line(area.X + 8 * d, lineY, area.Right - 8 * d, lineY, HudPalette.Alpha(p.P.Muted, 90));
+        var tiny = p.Tiny;
+        float th = p.LineHeight(tiny);
+        for (double t = -span; t <= span + 1e-6; t += step)
+        {
+            float x = X(t);
+            p.Line(x, lineY + zoneH / 2 + 1 * d, x, lineY + zoneH / 2 + 5 * d, HudPalette.Alpha(p.P.Muted, 130));
+            if (Math.Abs(t) < 1e-6) continue;
+            string text = PooledText.Number(t > 0 ? "+" : "−", Math.Abs(t), "0", Inv, " " + Units.S);
+            p.Text(text, tiny, p.P.Faint, new RectangleF(x - 20 * d, lineY + zoneH / 2 + 5 * d, 40 * d, th), HAlign.Center, VAlign.Center, false);
+        }
         foreach (var role in Roles)
         {
             var s = Of(role);
             if (s.Car < 0 || !s.HasGap) continue;
             bool on = Shown(role), ahead = role == DuelRole.Ahead;
-            int dir = ahead ? 1 : -1;
-            double gap = Math.Min(Math.Abs(s.Gap), span);
-            float x = X(dir * gap);
+            double gap = Math.Abs(s.Gap);
+            float x = X((ahead ? 1 : -1) * Math.Min(gap, span));
             var color = on ? RoleColor(p, role) : HudPalette.Alpha(p.P.Faint, 150);
-            float cy = barY + barH / 2;
-            p.Dot(x, cy, 7 * d, p.P.Bg);
-            p.Dot(x, cy, 6 * d, color);
-            string label = PooledText.Concat(p.LabelText(RoleWord(role)), " ", Number(f, s.Car));
-            float lw = p.Measure(label, p.Label) + 2;
-            float lx = ahead ? Math.Max(cx + 5 * d, x - lw / 2) : Math.Min(cx - 5 * d - lw, x - lw / 2);
-            lx = Math.Clamp(lx, area.X, area.Right - lw);
-            p.Text(label, p.Label, color, new RectangleF(lx, top, lw, 16 * d), HAlign.Left, VAlign.Center, false);
-            string gapText = GapText(role, s.Gap);
-            float gw = p.Measure(gapText, p.SmallBold) + 2;
-            float gx = ahead ? Math.Max(cx + 5 * d, x - gw / 2) : Math.Min(cx - 5 * d - gw, x - gw / 2);
-            gx = Math.Clamp(gx, area.X, area.Right - gw);
-            p.Text(gapText, p.SmallBold, color, new RectangleF(gx, barY + barH + 6 * d, gw, p.LineHeight(p.SmallBold)), HAlign.Left, VAlign.Center, false);
-            double closing = s.Closing(role);
-            if (on && Math.Abs(closing) > Even)
-            {
-                bool towards = closing > 0;
-                bool good = ahead ? towards : !towards;
-                bool pointsLeft = ahead == towards;
-                float tip = pointsLeft ? x - 10 * d : x + 10 * d;
-                Pointer(p, tip, cy, 8 * d, pointsLeft, good ? p.P.Good : p.P.Danger);
-            }
+            if (on && gap < InRange && p.P.Dark) p.Dot(x, lineY, 12 * d, HudPalette.Alpha(color, 55));
+            p.Dot(x, lineY, 8 * d, p.P.Bg);
+            p.Dot(x, lineY, 6.5f * d, color);
+            if (gap > span) Pointer(p, ahead ? x + 16 * d : x - 16 * d, lineY, 7 * d, !ahead, color);
+            string num = Number(f, s.Car);
+            float nw = p.Measure(num, p.SmallBold) + 2;
+            p.Text(num, p.SmallBold, color, new RectangleF(Math.Clamp(x - nw / 2, area.X, area.Right - nw), lineY - 9 * d - p.LineHeight(p.SmallBold), nw, p.LineHeight(p.SmallBold)), HAlign.Center, VAlign.Center, false);
         }
-        float y = parts[1].Y;
+        if (p.P.Dark) p.Dot(cx, lineY, 12 * d, HudPalette.Alpha(p.P.Player, 60));
+        p.Dot(cx, lineY, 8.5f * d, p.P.Heading);
+        p.Dot(cx, lineY, 7 * d, p.P.Player);
+        string you = p.LabelText("You");
+        p.Text(you, label, p.P.AccentText, new RectangleF(cx - 20 * d, lineY + zoneH / 2 + 5 * d, 40 * d, th), HAlign.Center, VAlign.Center, false);
+        float y = parts[1].Y + 2 * d;
         if (ShownCount == 0)
         {
             p.Text(Nobody(v), p.Small, p.P.Faint, new RectangleF(area.X, y, area.Width, lineH), HAlign.Center, VAlign.Center);
             return;
         }
-        bool alt = false;
+        p.Line(area.X - 2 * d, MathF.Round(parts[1].Y) + 0.5f, area.Right + 2 * d, MathF.Round(parts[1].Y) + 0.5f, HudPalette.Alpha(p.P.LineStrong, 140), 1);
+        double? lapsLeft = LapsLeft(v);
         foreach (var role in Roles)
         {
             if (!Shown(role)) continue;
             var s = Of(role);
-            var box = new RectangleF(area.X - 2 * d, y, area.Width + 4 * d, rowH);
-            if (alt) p.Fill(box, HudPalette.Alpha(p.P.Heading, 7));
-            alt = true;
-            p.Fill(new RectangleF(box.X, box.Y, 3 * d, box.Height), RoleColor(p, role));
-            float tx = Tag(p, role, area.X + 6 * d, y + 3 * d + nameH / 2) + 6 * d;
-            Run(Number(f, s.Car), p.Bold, p.P.Heading);
-            Run(RaceState.Name(f, s.Car), p.Bold, p.P.Heading);
-            DrawRuns(p, new RectangleF(tx, y + 3 * d, area.Right - tx, nameH));
-            float ly = y + 3 * d + nameH;
-            var line = new RectangleF(area.X + 6 * d, ly, area.Width - 6 * d, lineH);
-            if (!s.HasLastPieces)
-            {
-                Run("Corners after one full lap", p.Small, p.P.Faint);
-                DrawRuns(p, line);
-            }
-            else
-            {
-                var (best, bv, worst, wv) = Swings(s);
-                bool ahead = role == DuelRole.Ahead;
-                if (bv < -Even)
-                {
-                    Run("You're quicker", p.Small, p.P.Muted);
-                    Run(Zone(p, v, best, best + 2, p.SmallBold, ZoneRoom(p)), p.SmallBold, p.P.GoodText);
-                    Run(Delta(bv), p.SmallBold, p.P.GoodText);
-                    DrawRuns(p, line);
-                    line.Y += lineH;
-                }
-                if (wv > Even)
-                {
-                    Run("They're quicker", p.Small, p.P.Muted);
-                    Run(Zone(p, v, worst, worst + 2, p.SmallBold, ZoneRoom(p)), p.SmallBold, p.P.DangerText);
-                    Run(Delta(wv), p.SmallBold, p.P.DangerText);
-                    DrawRuns(p, line);
-                    line.Y += lineH;
-                }
-                if (bv >= -Even && wv <= Even)
-                {
-                    Run("Even everywhere", p.Small, p.P.Muted);
-                    DrawRuns(p, line);
-                }
-                else if (ahead && bv < -Even)
-                {
-                    Run("Attack into", p.SmallBold, p.P.AccentText);
-                    Run(NextTurn(v, best + 2), p.SmallBold, p.P.AccentText);
-                    DrawRuns(p, line);
-                }
-                else if (!ahead && wv > Even)
-                {
-                    Run("Defend into", p.SmallBold, p.P.AccentText);
-                    Run(NextTurn(v, worst + 2), p.SmallBold, p.P.AccentText);
-                    DrawRuns(p, line);
-                }
-            }
-            y += rowH;
+            float tx = Tag(p, role, area.X, y + lineH / 2) + 6 * d;
+            Run(Number(f, s.Car), p.SmallBold, p.P.Heading);
+            DuelRuns(p, s, role, lapsLeft, true);
+            DrawRuns(p, new RectangleF(tx, y, area.Right - tx, lineH));
+            y += lineH;
         }
     }
 
@@ -1033,18 +1069,17 @@ internal sealed class HeadToHeadWidget : HudWidget
         var f = v.Frame;
         float d = p.Density;
         float width = 320 * d, chartH = 130 * d, labelsH = MathF.Ceiling(p.LineHeight(p.Tiny) + 3 * d);
-        float footH = FootLineH(p);
+        float footH = MathF.Ceiling(Math.Max(TagHeight(p) + 6 * d, FootLineH(p)));
         p.NeedWidth(width + 16 * d);
-        p.NeedBelow(p.HeaderBody(), chartH + labelsH + 6 * d + footH * 4);
+        p.NeedBelow(p.HeaderBody(), chartH + labelsH + 6 * d + footH * 2 + 2 * d);
         int lap = f.Lap ?? (f.LapCompleted ?? 0) + 1;
         var togo = v.Race.LapsToGoEstimate(f);
         int left = togo is { } t ? Math.Max(0, (int)Math.Floor(t.Laps + 1e-6)) : -1;
         string right = left >= 0
-            ? PooledText.Concat(PooledText.Number("Lap ", lap), " · ", togo!.Value.Forecast ? RaceFormat.About(PooledText.Number("", left, " left")) : PooledText.Number("", left, " left"))
+            ? PooledText.Concat(PooledText.Number("Lap ", lap), " · ", togo!.Value.Forecast ? RaceFormat.About(PooledText.Number("", left, " to go")) : PooledText.Number("", left, " to go"))
             : PooledText.Number("Lap ", lap);
-        int lines = 0;
-        foreach (var role in Roles) if (Shown(role)) lines += 2;
-        float chartPartH = chartH + labelsH + 6 * d, footPartH = footH * Math.Max(1, lines);
+        int lines = ShownCount;
+        float chartPartH = chartH + labelsH + 6 * d, footPartH = footH * Math.Max(1, lines) + 2 * d;
         var area = p.Header("Gap trend", right, null, chartPartH + footPartH);
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "headtohead.trend", new RectangleF(area.X, area.Y, area.Width, chartPartH + footPartH), false, 0, TrendParts, stackalloc float[] { chartPartH, footPartH }, parts);
@@ -1064,13 +1099,13 @@ internal sealed class HeadToHeadWidget : HudWidget
         string tickText = PooledText.Number("", tick, tick < 1 ? "0.0" : "0", Inv, " " + Units.S);
         float axis = MathF.Ceiling(Math.Max(p.Measure("YOU", p.Tiny), p.Measure(PooledText.Concat("+", tickText), p.Tiny)) + 8 * d);
         var chart = new RectangleF(area.X + axis, parts[0].Y, area.Width - axis, chartH);
-        double l0 = Math.Max(0, Math.Floor(maxX) - 7), l1 = l0 + 8;
+        double l0 = Math.Max(0, Math.Floor(maxX) - 6), l1 = l0 + 9;
         float X(double x) => chart.X + 4 * d + (float)((x - l0) / (l1 - l0)) * (chart.Width - 8 * d);
         float mid = chart.Y + chart.Height / 2, halfH = chart.Height / 2 - 12 * d;
         float Y(double g) => mid - (float)(Math.Clamp(g, -maxGap, maxGap) / maxGap) * halfH;
-        p.Fill(chart, p.Solid(p.Sunken(0.35), 230), p.CornerRadius(4));
-        p.Fill(RectangleF.FromLTRB(chart.X, Y(within), chart.Right, Y(-within)), HudPalette.Alpha(p.P.Accent, 34));
-        p.Line(chart.X + 1, mid, chart.Right - 1, mid, p.P.Accent, 1.5f);
+        p.Fill(chart, p.Solid(p.Sunken(0.2), 140), p.CornerRadius(4));
+        p.Fill(RectangleF.FromLTRB(chart.X, mid - 6 * d, chart.Right, mid + 6 * d), HudPalette.Alpha(p.P.Player, 46));
+        p.Line(chart.X + 1, mid, chart.Right - 1, mid, HudPalette.Alpha(p.P.Player, 200), 1.5f);
         float lh = p.LineHeight(p.Tiny);
         p.Text(p.LabelText("You"), p.Tiny, p.P.AccentText, new RectangleF(area.X, mid - lh / 2, axis - 4 * d, lh), HAlign.Right, VAlign.Center, false);
         foreach (double g in stackalloc double[] { tick, -tick })
@@ -1079,12 +1114,16 @@ internal sealed class HeadToHeadWidget : HudWidget
             p.Line(chart.X + 1, gy, chart.Right - 1, gy, HudPalette.Alpha(p.P.LineStrong, 90), 1);
             p.Text(PooledText.Concat(g > 0 ? "+" : "−", tickText), p.Tiny, p.P.Muted, new RectangleF(area.X, gy - lh / 2, axis - 4 * d, lh), HAlign.Right, VAlign.Center, false);
         }
+        float nowX = X(maxX);
+        p.Line(nowX, chart.Y + 3 * d, nowX, chart.Bottom - 3 * d, HudPalette.Alpha(p.P.Muted, 90), 1);
+        float nowW = p.Measure("now", p.Tiny) + 2;
         float lastRight = float.NegativeInfinity;
+        p.Text("now", p.Tiny, p.P.Text, new RectangleF(nowX - nowW / 2, chart.Bottom + 2 * d, nowW, lh), HAlign.Center, VAlign.Center, false);
         for (double l = l0; l <= l1; l++)
         {
             string label = PooledText.Number("L", (long)l + 1);
             float w = p.Measure(label, p.Tiny) + 2, x = Math.Clamp(X(l) - w / 2, chart.X, chart.Right - w);
-            if (x < lastRight + 2 * d) continue;
+            if (x < lastRight + 2 * d || x + w > nowX - nowW / 2 - 3 * d && x < nowX + nowW / 2 + 3 * d) continue;
             p.Text(label, p.Tiny, p.P.Faint, new RectangleF(x, chart.Bottom + 2 * d, w, lh), HAlign.Center, VAlign.Center, false);
             lastRight = x + w;
         }
@@ -1103,77 +1142,65 @@ internal sealed class HeadToHeadWidget : HudWidget
             var pts = _history[count];
             for (int i = 0; i < count; i++) pts[i] = new PointF(X(s.HistoryX[start + i]), Y(sign * Math.Abs(s.HistoryGap[start + i])));
             var c = RoleColor(p, role);
-            if (count > 1) g2.DrawLines(p.Pen(c, 2 * d), pts);
-            p.Dot(pts[count - 1].X, pts[count - 1].Y, 3.5f * d, c);
+            if (count > 1)
+            {
+                if (p.P.Dark) g2.DrawLines(p.Pen(HudPalette.Alpha(c, 50), 5 * d), pts);
+                g2.DrawLines(p.Pen(c, 2.2f * d), pts);
+            }
+            var last = pts[count - 1];
+            if (s.TrendLaps > 0)
+            {
+                double lastX = s.HistoryX[s.HistoryCount - 1], gap = Math.Abs(s.HistoryGap[s.HistoryCount - 1]);
+                double ahead = Math.Max(0, l1 - lastX);
+                var end = new PointF(X(l1), Y(sign * Math.Max(0, gap - s.Closing(role) * ahead)));
+                Dashed(p, last, end, HudPalette.Alpha(c, 160), 1.5f * d, 4 * d);
+            }
+            p.Dot(last.X, last.Y, 4.5f * d, c);
         }
         g2.SmoothingMode = mode;
         foreach (var role in Roles)
         {
-            if (!Shown(role)) continue;
-            string label = PooledText.Concat(p.LabelText(RoleWord(role)), " ", Number(f, Of(role).Car));
-            string now = GapText(role, Of(role).Gap);
-            float w = p.Measure(label, p.Label) + 2, nw = p.Measure(now, p.SmallBold) + 2, lh2 = p.LineHeight(p.SmallBold);
-            float ly = role == DuelRole.Ahead ? chart.Y + 3 * d : chart.Bottom - 3 * d - lh2;
-            p.Text(now, p.SmallBold, RoleColor(p, role), new RectangleF(chart.Right - nw - 5 * d, ly, nw, lh2), HAlign.Left, VAlign.Center, false);
-            p.Text(label, p.Label, RoleColor(p, role), new RectangleF(chart.Right - nw - w - 11 * d, ly, w, lh2), HAlign.Left, VAlign.Center, false);
+            var s = Of(role);
+            if (!Shown(role) || s.HistoryCount == 0) continue;
+            int sign = role == DuelRole.Ahead ? 1 : -1;
+            var c = RoleColor(p, role);
+            string tag = PooledText.Concat(Number(f, s.Car), " ", PooledText.Number("", Math.Abs(s.Gap), "0.00", Inv, " " + Units.S));
+            var font = p.Font(11f, true);
+            float tw = p.Measure(tag, font) + 10 * d, tagH = p.LineHeight(font) + 2 * d;
+            float px = X(s.HistoryX[s.HistoryCount - 1]), py = Y(sign * Math.Abs(s.HistoryGap[s.HistoryCount - 1]));
+            float ty = Math.Clamp(sign > 0 ? py - 8 * d - tagH : py + 8 * d, chart.Y + 2 * d, chart.Bottom - 2 * d - tagH);
+            var box = new RectangleF(Math.Max(chart.X + 2 * d, px - 8 * d - tw), ty, tw, tagH);
+            p.Pill(box, tag, c, font, HudPalette.On(c));
         }
-        float y = parts[1].Y;
+        float y = parts[1].Y + 2 * d;
         if (lines == 0)
         {
             p.Text(Nobody(v), p.Small, p.P.Faint, new RectangleF(area.X, y, area.Width, footH), HAlign.Center, VAlign.Center);
             return;
         }
+        double? lapsLeft = left >= 0 ? left : null;
         foreach (var role in Roles)
         {
             if (!Shown(role)) continue;
             var s = Of(role);
-            bool ahead = role == DuelRole.Ahead;
-            string num = Number(f, s.Car);
-            var c = RoleColor(p, role);
-            double closing = s.Closing(role), gap = Math.Abs(s.Gap);
-            if (s.TrendLaps == 0)
-            {
-                Run(num, p.SmallBold, c);
-                Run("trend after one full lap", p.Small, p.P.Faint);
-                FootLine(p, new RectangleF(area.X, y, area.Width, footH), role);
-                Run("", p.Small, p.P.Faint);
-            }
-            else if (closing <= Even)
-            {
-                Run(num, p.SmallBold, c);
-                Run(ahead ? "not catching at this pace" : "not catching you at this pace", p.Small, p.P.Muted);
-                FootLine(p, new RectangleF(area.X, y, area.Width, footH), role);
-                TrendRuns(p, s, role, false);
-            }
-            else
-            {
-                int need = (int)Math.Ceiling(gap / closing);
-                if (left < 0)
-                {
-                    Run(num, p.SmallBold, c);
-                    Run(PooledText.Concat(ahead ? "caught in ≈" : "reaches you in ≈", RaceFormat.Count(need, "lap")), p.Small, p.P.Muted);
-                    FootLine(p, new RectangleF(area.X, y, area.Width, footH), role);
-                    TrendRuns(p, s, role, false);
-                }
-                else if (need <= left)
-                {
-                    if (ahead) Run("Catch", p.SmallBold, p.P.GoodText);
-                    Run(num, p.SmallBold, ahead ? p.P.GoodText : c);
-                    Run(ahead ? PooledText.Number("on lap ", lap + need) : PooledText.Number("reaches you on lap ", lap + need), p.SmallBold, ahead ? p.P.GoodText : p.P.DangerText);
-                    FootLine(p, new RectangleF(area.X, y, area.Width, footH), role);
-                    TrendRuns(p, s, role, false);
-                }
-                else
-                {
-                    Run(num, p.SmallBold, c);
-                    Run(PooledText.Concat("needs ", RaceFormat.Count(need, "lap"), PooledText.Number(", ", left, " left")), p.Small, p.P.Muted);
-                    FootLine(p, new RectangleF(area.X, y, area.Width, footH), role);
-                    double rest = gap - closing * left;
-                    Run(ahead ? PooledText.Number("Short by ", rest, "0.0", Inv, " at the flag") : PooledText.Number("You hold them by ", rest, "0.0", Inv), p.SmallBold, ahead ? p.P.DangerText : p.P.GoodText);
-                }
-            }
-            FootLine(p, new RectangleF(area.X, y + footH, area.Width, footH), role);
-            y += footH * 2;
+            float tx = Tag(p, role, area.X, y + footH / 2) + 6 * d;
+            Run(Number(f, s.Car), p.SmallBold, p.P.Heading);
+            DuelRuns(p, s, role, lapsLeft, true);
+            DrawRuns(p, new RectangleF(tx, y, area.Right - tx, footH));
+            y += footH;
+        }
+    }
+
+    private static void Dashed(HudPainter p, PointF a, PointF b, Color c, float width, float dash)
+    {
+        float dx = b.X - a.X, dy = b.Y - a.Y, len = MathF.Sqrt(dx * dx + dy * dy);
+        if (len < 1) return;
+        float ux = dx / len, uy = dy / len;
+        var pen = p.Pen(c, width);
+        for (float t = 0; t < len; t += dash * 2)
+        {
+            float e = Math.Min(len, t + dash);
+            p.G.DrawLine(pen, a.X + ux * t, a.Y + uy * t, a.X + ux * e, a.Y + uy * e);
         }
     }
 }

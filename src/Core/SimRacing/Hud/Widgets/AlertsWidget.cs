@@ -12,8 +12,8 @@ internal sealed class AlertsWidget : HudWidget
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
         HudOption.Choice("style", "Style", Headline,
-            new HudChoice(Headline, "Headline", "The most urgent alert large, the rest as chips"),
-            new HudChoice(Stripes, "Stripe stack", "One row per alert"),
+            new HudChoice(Headline, "Headline", "The most urgent alert large in its own color, the rest as tags under it, or stacked when there's room"),
+            new HudChoice(Stripes, "Stripe stack", "One colored card per alert"),
             new HudChoice(Log, "Race log", "Lap and age; cleared alerts stay dimmed")),
         HudOption.Int("max", "Alerts at once", 3, 1, 8),
     };
@@ -32,9 +32,9 @@ internal sealed class AlertsWidget : HudWidget
         float pad = 6 * p.Density;
         float natural = style switch
         {
-            Stripes => StripeRowHeight(p) * max,
+            Stripes => StripeRowHeight(p) * max + 5 * p.Density * (max - 1),
             Log => LogRowHeight(p, true) * (max + 1) + 4 * p.Density,
-            _ => HeroHeight(p, true) + (max > 1 ? ChipRowHeight(p) : 0),
+            _ => HeroHeight(p, true) + TimeBar * p.Density + (max > 1 ? ChipRowHeight(p) : 0),
         };
         p.Need(p.Bounds.Width, natural + pad * 2);
         if (list.Count == 0 && !p.IsPreview) return;
@@ -144,75 +144,154 @@ internal sealed class AlertsWidget : HudWidget
         return 10 * d + Math.Max(30 * d, text) + 12 * d;
     }
 
-    private static float ChipRowHeight(HudPainter p) => 30 * p.Density;
+    private const float TimeBar = 3;
+
+    private static float ChipRowHeight(HudPainter p) => 34 * p.Density;
+
+    private float CardHeight(HudPainter p, HudAlert a) =>
+        12 * p.Density + p.LineHeight(p.Font(15f, true)) + (a.Detail is { Length: > 0 } ? p.LineHeight(p.Font(12f, false)) : 0);
 
     private static readonly string[] HeadlineParts = { "top", "others" };
+
+    private float StackHeight(HudPainter p, IReadOnlyList<HudAlert> list, int max, float room)
+    {
+        float d = p.Density, h = 6 * d;
+        int n = 0;
+        for (int i = 1; i < list.Count && i < max; i++)
+        {
+            float c = CardHeight(p, list[i]) + (n > 0 ? 5 * d : 0);
+            if (h + c > room) break;
+            h += c;
+            n++;
+        }
+        return n >= 2 || n == list.Count - 1 && n > 0 ? h : 0;
+    }
+
+    private void Stripe(HudPainter p, RectangleF r, Color edge, float width, float alpha = 1)
+    {
+        var s = new RectangleF(r.X, r.Y, width, r.Height);
+        var c = F(HudPalette.Alpha(edge, (int)(255 * alpha)));
+        if (p.P.Dark && !p.ReducedGlow) p.Fill(new RectangleF(s.X, s.Y, s.Width + 3 * p.Density, s.Height), F(HudPalette.Alpha(edge, (int)(60 * alpha))));
+        p.Fill(s, c);
+    }
+
+    private void CardBack(HudPainter p, RectangleF r, Color edge, AlertLevel level, float radius)
+    {
+        p.Fill(r, F(Tint(p, edge, TintOf(p, level) * 0.5)), radius);
+        var state = p.ClipEnds(r, radius, true, true);
+        p.Gradient(new RectangleF(r.X, r.Y, r.Width * 0.7f, r.Height), F(HudPalette.Alpha(edge, p.P.Night ? 30 : 70)), F(HudPalette.Alpha(edge, 0)));
+        p.Unclip(state);
+    }
 
     private float DrawHeadline(HudPainter p, HudView v, RectangleF area, IReadOnlyList<HudAlert> list, int max, bool measure)
     {
         float d = p.Density;
         var top = list[0];
-        bool detail = top.Detail is { Length: > 0 } && area.Height >= HeroHeight(p, true);
-        float heroH = Math.Min(area.Height, HeroHeight(p, detail));
-        bool chips = list.Count > 1 && max > 1 && area.Height >= heroH + ChipRowHeight(p);
-        float used = heroH + (chips ? ChipRowHeight(p) : 0);
+        bool detail = top.Detail is { Length: > 0 } && area.Height >= HeroHeight(p, true) + TimeBar * d;
+        float heroH = Math.Min(area.Height, HeroHeight(p, detail) + TimeBar * d);
+        float stack = list.Count > 1 && max > 1 ? StackHeight(p, list, max, area.Height - heroH) : 0;
+        bool chips = stack <= 0 && list.Count > 1 && max > 1 && area.Height >= heroH + ChipRowHeight(p);
+        float othersH = stack > 0 ? stack : chips ? ChipRowHeight(p) : 0;
+        float used = heroH + othersH;
         if (measure) return used;
         var hero = new RectangleF(area.X, area.Y, area.Width, heroH);
-        float chipTop = hero.Bottom;
-        if (chips)
+        var others = RectangleF.Empty;
+        if (othersH > 0)
         {
             Span<RectangleF> boxes = stackalloc RectangleF[2];
-            p.Arrange(v, "alerts.headline", new RectangleF(area.X, area.Y, area.Width, used), false, 0, HeadlineParts, stackalloc float[] { heroH, ChipRowHeight(p) }, boxes);
+            p.Arrange(v, "alerts.headline", new RectangleF(area.X, area.Y, area.Width, used), false, 0, HeadlineParts, stackalloc float[] { heroH, othersH }, boxes);
             hero = boxes[0];
-            chipTop = boxes[1].Y;
+            others = boxes[1];
         }
-        var (edge, text) = Level(p, top.Level);
+        var (edge, _) = Level(p, top.Level);
         _fade = Entrance(p, v, top);
-        p.Fill(hero, F(Tint(p, edge, TintOf(p, top.Level))), Round(p, 6));
-        if (Remaining(v, top) is { } left)
-        {
-            var clip = p.ClipEnds(hero, Round(p, 6), false, true);
-            p.Fill(new RectangleF(hero.X, hero.Bottom - 3 * d, hero.Width * (float)left, 3 * d), F(edge));
-            p.Unclip(clip);
-        }
-        if (p.P.Night) p.Outline(new RectangleF(hero.X + 0.5f, hero.Y + 0.5f, hero.Width - 1, hero.Height - 1), F(HudPalette.Alpha(edge, 200)), 1, Round(p, 6));
-        float icon = 30 * d;
-        AlertIcons.Level(p, top.Level, new RectangleF(hero.X + 12 * d, hero.Y + (hero.Height - icon) / 2, icon, icon), F(edge), 2.2f);
-        float x = hero.X + 12 * d + icon + 12 * d, w = Math.Max(0, hero.Right - 12 * d - x);
+        float radius = Round(p, 6);
+        var card = new RectangleF(hero.X, hero.Y, hero.Width, hero.Height - TimeBar * d);
+        CardBack(p, card, edge, top.Level, radius);
+        var clip = p.ClipEnds(card, radius, true, true);
+        Stripe(p, card, edge, 6 * d, top.Sticky ? Pulse(p, v, top) : 1);
+        p.Unclip(clip);
+        var bar = new RectangleF(hero.X, card.Bottom, hero.Width, TimeBar * d);
+        p.Fill(bar, F(HudPalette.Alpha(p.P.Heading, 18)));
+        if (Remaining(v, top) is { } left) p.Fill(new RectangleF(bar.X, bar.Y, bar.Width * (float)left, bar.Height), F(edge));
+        else p.Fill(bar, F(HudPalette.Alpha(edge, 150)));
+        if (p.P.Night) p.Outline(new RectangleF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1, card.Height - 1), F(HudPalette.Alpha(edge, 200)), 1, radius);
+        float x = card.X + 6 * d + 12 * d, w = Math.Max(0, card.Right - 12 * d - x);
         if (Repeats(top) is { } times)
         {
-            float tw = MathF.Ceiling(p.Measure(times, p.Bold) + 2);
-            if (w - tw - 8 * d >= 80 * d)
+            var size = p.DisplaySize(times, 26f);
+            if (w - size.Width - 10 * d >= 80 * d)
             {
-                p.Text(times, p.Bold, F(text), new RectangleF(hero.Right - 12 * d - tw, hero.Y, tw, hero.Height), HAlign.Right, VAlign.Center, false);
-                w -= tw + 8 * d;
+                p.Display(times, 26f, F(Level(p, top.Level).Text), new RectangleF(card.Right - 12 * d - size.Width - 1, card.Y, size.Width + 1, card.Height), HAlign.Right, VAlign.Center);
+                w -= size.Width + 10 * d;
             }
         }
         float cap = CapHeight(p, 26f), detailH = detail ? 7 * d + p.LineHeight(DetailFont(p)) : 0;
-        float y = hero.Y + (hero.Height - cap - detailH) / 2;
+        float y = card.Y + (card.Height - cap - detailH) / 2;
         float px = 26f;
         while (px > 18f && p.DisplaySize(top.Title, px).Width > w) px -= 2f;
         if (p.DisplaySize(top.Title, px).Width <= w) p.Display(top.Title, px, F(p.P.Heading), new RectangleF(x, y, w, cap), HAlign.Left, VAlign.Center);
         else p.Text(top.Title, p.Big, F(p.P.Heading), new RectangleF(x, y - 4 * d, w, cap + 8 * d), HAlign.Left, VAlign.Center);
-        if (detail) p.Text(top.Detail!, DetailFont(p), F(text), new RectangleF(x, y + cap + 4 * d, w, p.LineHeight(DetailFont(p))), HAlign.Left, VAlign.Top);
-        if (!chips) return used;
-        var chipFont = p.Font(12f, true);
-        float cx = area.X, cy = chipTop + 6 * d, ch = 24 * d;
+        if (detail) p.Text(top.Detail!, DetailFont(p), F(p.P.Muted), new RectangleF(x, y + cap + 4 * d, w, p.LineHeight(DetailFont(p))), HAlign.Left, VAlign.Top);
+        if (stack > 0) DrawStack(p, v, others, list, max);
+        else if (chips) DrawTags(p, v, others, list, max);
+        _fade = 1;
+        return used;
+    }
+
+    private void DrawTags(HudPainter p, HudView v, RectangleF r, IReadOnlyList<HudAlert> list, int max)
+    {
+        float d = p.Density;
+        var chipFont = p.Font(11.5f, true);
+        float cx = r.X, ch = 22 * d, cy = r.Y + (r.Height - ch) / 2;
         for (int i = 1; i < list.Count && i < max; i++)
         {
             var a = list[i];
             string title = Repeats(a) is { } more ? PooledText.Concat(a.Title, " ", more) : a.Title;
-            float cw = 8 * d + 7 * d + 6 * d + p.Measure(title, chipFont) + 10 * d;
-            if (cx + cw > area.Right + 0.5f) break;
+            float cw = 9 * d + 6 * d + 6 * d + p.Measure(title, chipFont) + 9 * d;
+            if (cx + cw > r.Right + 0.5f) break;
             var (c, _) = Level(p, a.Level);
             _fade = Entrance(p, v, a);
-            p.Fill(new RectangleF(cx, cy, cw, ch), F(HudPalette.Alpha(c, 41)), Round(p, 12));
-            p.Dot(cx + 8 * d + 3.5f * d, cy + ch / 2, 3.5f * d, F(c));
-            p.Text(title, chipFont, F(p.P.Text), new RectangleF(cx + 8 * d + 7 * d + 6 * d, cy, cw - 21 * d, ch), HAlign.Left, VAlign.Center, false);
-            cx += cw + 6 * d;
+            p.Fill(new RectangleF(cx, cy, cw, ch), F(HudPalette.Alpha(c, p.P.Dark ? 46 : 38)), Round(p, 5));
+            p.Dot(cx + 9 * d + 3 * d, cy + ch / 2, 3 * d, F(c));
+            p.Text(title, chipFont, F(HudPalette.Mix(c, p.P.Heading, 0.45)), new RectangleF(cx + 9 * d + 6 * d + 6 * d, cy, cw - 21 * d, ch), HAlign.Left, VAlign.Center, false);
+            cx += cw + 5 * d;
         }
         _fade = 1;
-        return used;
+    }
+
+    private void DrawStack(HudPainter p, HudView v, RectangleF r, IReadOnlyList<HudAlert> list, int max)
+    {
+        float d = p.Density, y = r.Y + 6 * d;
+        var titleFont = p.Font(15f, true);
+        var detailFont = p.Font(12f, false);
+        for (int i = 1; i < list.Count && i < max; i++)
+        {
+            var a = list[i];
+            float h = CardHeight(p, a);
+            if (y + h > r.Bottom + 1) break;
+            var card = new RectangleF(r.X, y, r.Width, h);
+            var (edge, text) = Level(p, a.Level);
+            _fade = Entrance(p, v, a);
+            float radius = Round(p, 6);
+            p.Fill(card, F(p.Solid(p.Raised(p.P.Dark ? 0.035 : 0.03))), radius);
+            var clip = p.ClipEnds(card, radius, true, true);
+            Stripe(p, card, edge, 4 * d, a.Sticky ? Pulse(p, v, a) : 1);
+            p.Unclip(clip);
+            float x = card.X + 4 * d + 10 * d, right = card.Right - 10 * d;
+            if (Repeats(a) is { } times)
+            {
+                float tw = p.Measure(times, p.Bold) + 2;
+                p.Text(times, p.Bold, F(text), new RectangleF(right - tw, card.Y, tw, h), HAlign.Right, VAlign.Center, false);
+                right -= tw + 8 * d;
+            }
+            bool detail = a.Detail is { Length: > 0 };
+            float block = p.LineHeight(titleFont) + (detail ? p.LineHeight(detailFont) : 0), ty = card.Y + (h - block) / 2;
+            p.Text(a.Title, titleFont, F(p.P.Heading), new RectangleF(x, ty, Math.Max(0, right - x), p.LineHeight(titleFont)), HAlign.Left, VAlign.Top);
+            if (detail) p.Text(a.Detail!, detailFont, F(p.P.Muted), new RectangleF(x, ty + p.LineHeight(titleFont), Math.Max(0, right - x), p.LineHeight(detailFont)), HAlign.Left, VAlign.Top);
+            y += h + 5 * d;
+        }
+        _fade = 1;
     }
 
     private float HeadlineQuiet(HudPainter p, HudView v, RectangleF area, bool measure)
@@ -238,34 +317,34 @@ internal sealed class AlertsWidget : HudWidget
     }
 
     private static float StripeRowHeight(HudPainter p) =>
-        Math.Max(30 * p.Density, p.LineHeight(p.Font(16f, true)) + p.LineHeight(p.Font(12f, false))) + 17 * p.Density;
+        Math.Max(30 * p.Density, p.LineHeight(p.Font(16f, true)) + p.LineHeight(p.Font(12f, false))) + 14 * p.Density;
 
     private float DrawStripes(HudPainter p, HudView v, RectangleF area, IReadOnlyList<HudAlert> list, int max, bool measure)
     {
-        float d = p.Density, rowH = StripeRowHeight(p);
-        int rows = Math.Max(1, Math.Min(Math.Min(max, list.Count), (int)(area.Height / rowH)));
-        if (measure) return Math.Min(area.Height, rows * rowH);
+        float d = p.Density, rowH = StripeRowHeight(p), gap = 5 * d;
+        int rows = Math.Max(1, Math.Min(Math.Min(max, list.Count), (int)((area.Height + gap) / (rowH + gap))));
+        if (measure) return Math.Min(area.Height, rows * rowH + (rows - 1) * gap);
         var titleFont = p.Font(16f, true);
         var detailFont = p.Font(12f, false);
         var sideFont = p.Font(11f, true);
         for (int i = 0; i < rows; i++)
         {
             var a = list[i];
-            var r = new RectangleF(area.X, area.Y + i * rowH, area.Width, Math.Min(rowH, area.Height - i * rowH));
-            var (edge, _) = Level(p, a.Level);
+            var r = new RectangleF(area.X, area.Y + i * (rowH + gap), area.Width, Math.Min(rowH, area.Bottom - area.Y - i * (rowH + gap)));
+            var (edge, text) = Level(p, a.Level);
             _fade = Entrance(p, v, a);
-            if (i > 0) p.Line(r.X, r.Y, r.Right, r.Y, p.P.Line);
-            float stripeAlpha = a.Sticky ? Pulse(p, v, a) : 1;
-            p.Fill(new RectangleF(r.X, r.Y + 6 * d, 3 * d, r.Height - 12 * d), F(HudPalette.Alpha(edge, (int)(255 * stripeAlpha))), Round(p, 1.5f));
-            float badge = 30 * d, bx = r.X + 14 * d, cy = r.Y + (r.Height - 1 * d) / 2;
-            p.Dot(bx + badge / 2, cy, badge / 2, F(HudPalette.Alpha(edge, 51)));
-            float icon = 18 * d;
-            AlertIcons.Level(p, a.Level, new RectangleF(bx + (badge - icon) / 2, cy - icon / 2, icon, icon), F(edge), 2f);
-            float x = bx + badge + 10 * d, right = r.Right - 10 * d;
+            float radius = Round(p, 6);
+            CardBack(p, r, edge, a.Level, radius);
+            var clip = p.ClipEnds(r, radius, true, true);
+            Stripe(p, r, edge, 5 * d, a.Sticky ? Pulse(p, v, a) : 1);
+            if (Remaining(v, a) is { } left)
+                p.Fill(new RectangleF(r.X, r.Bottom - 2 * d, r.Width * (float)left, 2 * d), F(HudPalette.Alpha(edge, 200)));
+            p.Unclip(clip);
+            float x = r.X + 5 * d + 12 * d, right = r.Right - 10 * d;
             if (Repeats(a) is { } times)
             {
-                float tw = p.Measure(times, sideFont);
-                p.Text(times, sideFont, F(p.P.Muted), new RectangleF(right - tw, r.Y, tw, r.Height), HAlign.Right, VAlign.Center, false);
+                float tw = p.Measure(times, p.Bold);
+                p.Text(times, p.Bold, F(text), new RectangleF(right - tw, r.Y, tw, r.Height), HAlign.Right, VAlign.Center, false);
                 right -= tw + 10 * d;
             }
             if (a.Sticky)
@@ -276,14 +355,12 @@ internal sealed class AlertsWidget : HudWidget
                 right -= hw + 10 * d;
             }
             bool detail = a.Detail is { Length: > 0 };
-            float block = p.LineHeight(titleFont) + (detail ? p.LineHeight(detailFont) : 0), ty = cy - block / 2;
+            float block = p.LineHeight(titleFont) + (detail ? p.LineHeight(detailFont) : 0), ty = r.Y + (r.Height - block) / 2;
             p.Text(a.Title, titleFont, F(p.P.Heading), new RectangleF(x, ty, Math.Max(0, right - x), p.LineHeight(titleFont)), HAlign.Left, VAlign.Top);
             if (detail) p.Text(a.Detail!, detailFont, F(p.P.Muted), new RectangleF(x, ty + p.LineHeight(titleFont), Math.Max(0, right - x), p.LineHeight(detailFont)), HAlign.Left, VAlign.Top);
-            if (Remaining(v, a) is { } left)
-                p.Fill(new RectangleF(r.X + 14 * d, r.Bottom - 4 * d, (r.Width - 24 * d) * (float)left, 2 * d), F(HudPalette.Alpha(edge, 179)), Round(p, 1));
         }
         _fade = 1;
-        return rows * rowH;
+        return rows * rowH + (rows - 1) * gap;
     }
 
     private static float StripesQuiet(HudPainter p, HudView v, RectangleF area, bool measure)

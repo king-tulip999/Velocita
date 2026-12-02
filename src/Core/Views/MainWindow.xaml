@@ -95,5 +95,6 @@
                 </Button>
             </StackPanel>
         </Grid>
+        <Border x:Name="WindowEdge" BorderThickness="{DynamicResource HairlineEdge}" BorderBrush="{DynamicResource InputEdge}" IsHitTestVisible="False" />
     </Grid>
 </Window>

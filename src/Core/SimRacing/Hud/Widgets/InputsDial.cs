@@ -1,20 +1,24 @@
 using System.Drawing;
 using System.Globalization;
+using Core.Config;
 using Core.SimRacing.Race;
+using Units = Core.Services.CapsUnits;
 
 namespace Core.SimRacing.Hud.Widgets;
 
 internal sealed partial class InputsWidget
 {
-    private const float DialRow = 96, DialStrip = 26, DialGap = 6, DialTraceW = 270, DialBarW = 14, DialBarGap = 6, DialNumbers = 14, DialRpmH = 10, DialRpmGap = 6, DialRpmMinW = 160;
-    private const float SteerMarkSweep = 30;
-    private const int DialLights = 15;
+    private const float DialRow = 96, DialStrip = 26, DialGap = 6, DialTraceW = 270, DialBarW = 14, DialBarGap = 10, DialNumbers = 15, DialLabels = 13, DialRpmH = 8, DialRpmGap = 6, DialRpmMinW = 160, Pad = 8;
+    private const float SteerMarkSweep = 26;
+    private const int DialLights = 12;
 
     private readonly List<(string Label, string Value, Color? Color)> _extras = new();
     private readonly List<string> _extraIds = new();
     private static readonly string[] DialParts = { "content", "dial" }, DialRowParts = { "trace", "pedals" }, DialColumnParts = { "rpm", "main", "extras" };
 
     internal static float DialPedalsW(Shows on) => on.AnyPedal ? on.Pedals * (DialBarW + DialBarGap) - DialBarGap : 0;
+
+    internal static SizeF Padded(SizeF size) => new(size.Width + Pad * 2, size.Height + Pad * 2);
 
     internal static SizeF DialSize(Shows on, bool extras)
     {
@@ -31,7 +35,10 @@ internal sealed partial class InputsWidget
     {
         var extras = traceOnly ? Array.Empty<string>() : v.Options.Columns("extras");
         var size = traceOnly ? BareSize(_on) : DialSize(_on, extras.Count > 0);
-        Fit(p, size.Width, size.Height);
+        Fit(p, size.Width + Pad * 2, size.Height + Pad * 2);
+        p.Panel();
+        _ox += S(Pad);
+        _oy += S(Pad);
         bool dial = _on.GearDial && !traceOnly;
         float contentW = dial ? Math.Max(0, size.Width - size.Height - 8) : size.Width;
         float shift = 0;
@@ -71,11 +78,7 @@ internal sealed partial class InputsWidget
             p.Arrange(v, "inputs.dial.column", At(0, 0, contentW, DialRow + (extras.Count > 0 ? DialGap + DialStrip : 0)), false, S(DialGap), DialColumnParts, heights, parts);
             main = parts[1];
             strip = parts[2];
-            if (rpmBar)
-            {
-                p.Panel(parts[0]);
-                ShiftLights(p, live, parts[0].Inflated(-S(2), -S(2)), DialLights, S(3));
-            }
+            if (rpmBar) ShiftLights(p, live, parts[0], DialLights, S(3));
         }
         float pedalsW = traceOnly ? 0 : DialPedalsW(_on);
         RectangleF trace = new(main.X, main.Y, S(DialTraceW), main.Height), pedals = new(main.X, main.Y, S(pedalsW), main.Height);
@@ -91,14 +94,15 @@ internal sealed partial class InputsWidget
         }
         if (_on.TraceGraph)
         {
-            p.Panel(trace);
-            var inner = trace.Inflated(-S(1), -S(1));
+            float radius = Round(p, S(6));
+            p.Fill(trace, p.Solid(HudPalette.Mix(p.P.TraceBack, p.P.Bg, 0.4), 150), radius);
+            var inner = trace.Inflated(-S(1), -S(3));
             for (int i = 1; i < 4; i++)
             {
-                float gy = MathF.Round(inner.Y + inner.Height * i / 4) + 0.5f;
-                p.Line(inner.X, gy, inner.Right, gy, HudPalette.Alpha(p.P.InputTicks, i == 2 ? 200 : 110), 1);
+                float gy = MathF.Round(trace.Y + trace.Height * i / 4) + 0.5f;
+                p.Line(trace.X + 1, gy, trace.Right - 1, gy, HudPalette.Alpha(p.P.InputTicks, i == 2 ? 120 : 70), 1);
             }
-            var rounded = p.ClipEnds(inner, Math.Max(0, p.Look.Corner - 1), true, true);
+            var rounded = p.ClipEnds(trace, radius, true, true);
             DialGraph(p, inner, live.Now);
             p.Unclip(rounded);
         }
@@ -126,67 +130,114 @@ internal sealed partial class InputsWidget
 
     private void DialGraph(HudPainter p, RectangleF r, double now)
     {
-        if (_throttle) Area(p, r, now, TraceSeconds, 0, HudPalette.Alpha(p.P.ThrottleInput, p.P.Night ? 28 : 55));
-        if (_brake) Area(p, r, now, TraceSeconds, 1, HudPalette.Alpha(p.P.BrakeInput, 80));
-        if (_steering) Lines(p, r, now, TraceSeconds, 3, HudPalette.Alpha(p.P.SteerInput, 200), null, S(1.4f));
+        bool glow = p.P.Dark && !p.ReducedGlow;
+        if (_throttle) Area(p, r, now, TraceSeconds, 0, HudPalette.Alpha(p.P.ThrottleInput, p.P.Night ? 28 : 50));
+        if (_brake) Area(p, r, now, TraceSeconds, 1, HudPalette.Alpha(p.P.BrakeInput, 60));
+        if (_steering) Lines(p, r, now, TraceSeconds, 3, HudPalette.Alpha(p.P.SteerInput, 210), null, S(2f));
         if (_clutch) Lines(p, r, now, TraceSeconds, 2, p.P.ClutchInput, null, S(1.6f));
-        if (_brake) Lines(p, r, now, TraceSeconds, 1, p.P.BrakeInput, _abs ? p.P.AbsInput : null, S(2.2f));
-        if (_throttle) Lines(p, r, now, TraceSeconds, 0, p.P.ThrottleInput, null, S(2.2f));
+        if (_brake)
+        {
+            if (glow) Lines(p, r, now, TraceSeconds, 1, HudPalette.Alpha(p.P.BrakeInput, 60), _abs ? HudPalette.Alpha(p.P.AbsInput, 60) : null, S(5f));
+            Lines(p, r, now, TraceSeconds, 1, p.P.BrakeInput, _abs ? p.P.AbsInput : null, S(2f));
+        }
+        if (_throttle)
+        {
+            if (glow) Lines(p, r, now, TraceSeconds, 0, HudPalette.Alpha(p.P.ThrottleInput, 60), null, S(5f));
+            Lines(p, r, now, TraceSeconds, 0, p.P.ThrottleInput, null, S(2f));
+        }
     }
 
     private void GearDial(HudPainter p, HudView v, in Live live, RectangleF r)
     {
-        p.G.FillEllipse(p.Brush(HudPalette.Alpha(p.PanelColor, Math.Max(150, p.PanelAlpha))), r);
-        p.G.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.LineStrong, 140), 1), r.Inflated(-0.5f, -0.5f));
-        var face = r.Inflated(-S(9), -S(9));
-        p.G.FillEllipse(p.Brush(p.P.TraceBack), face);
+        float d = r.Height, cx = r.X + d / 2, cy = r.Y + d / 2;
+        p.Dot(cx, cy, d / 2, p.Solid(p.Sunken(0.35), 200));
+        p.G.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.LineStrong, 120), 1), r.Inflated(-0.5f, -0.5f));
+        float ring = Math.Max(S(4), d * 0.07f);
+        var arc = r.Inflated(-S(5) - ring / 2, -S(5) - ring / 2);
+        if (_rpm)
+        {
+            p.G.DrawArc(p.Pen(HudPalette.Alpha(p.P.Muted, 40), ring), arc, 135, 270);
+            var sc = live.Scale;
+            double f = live.Rpm is { } rpm && sc.Max > sc.Min ? Math.Clamp((rpm - sc.Min) / (sc.Max - sc.Min), 0, 1) : 0;
+            if (f > 0.005)
+            {
+                var col = ArcColor(p, live);
+                if (p.P.Dark && !p.ReducedGlow) p.G.DrawArc(p.Pen(HudPalette.Alpha(col, 70), ring + S(5)), arc, 135, (float)(270 * f));
+                p.G.DrawArc(p.Pen(col, ring), arc, 135, (float)(270 * f));
+            }
+        }
         if (_steering && live.SteerDeg is { } steer)
-            p.G.DrawArc(p.Pen(p.P.Text, S(3)), r.Inflated(-S(4.5f), -S(4.5f)), 270 + (float)steer - SteerMarkSweep / 2, SteerMarkSweep);
-        float d = face.Height;
+            p.G.DrawArc(p.Pen(p.P.Heading, S(3)), r.Inflated(-S(1.5f), -S(1.5f)), 270 + (float)steer - SteerMarkSweep / 2, SteerMarkSweep);
+        var face = r.Inflated(-S(5) - ring, -S(5) - ring);
+        float fd = face.Height;
+        var unit = p.Font(S(7.5f), true);
+        float uh = p.LineHeight(unit);
+        string speedUnit = v.Units == HudUnits.Imperial ? Units.Mph : Units.Kmh;
+        string speed = v.Frame.Speed is { } ms ? PooledText.Number("", RaceFormat.SpeedValue(ms, v.Units), "0", CultureInfo.InvariantCulture) : RaceFormat.Missing;
         if (_gear)
         {
-            float px = S(_speed ? 40 : 48);
+            float px = S(_speed ? 34 : 42);
             float gh = p.DisplaySize("8", px).Height;
-            float gy = _speed ? face.Y + d * 0.44f - gh / 2 : face.Y + (d - gh) / 2;
+            float gy = _speed ? face.Y + fd * 0.40f - gh / 2 : face.Y + (fd - gh) / 2;
             p.Display(GearText(v.Frame.Gear), px, GearColor(p, live), new RectangleF(face.X, gy, face.Width, gh), HAlign.Center, VAlign.Center);
-            var (before, after) = NeighbourGears(v.Frame.Gear, v.Frame.Session.ForwardGears);
-            float sidePx = px * 0.4f, sideH = p.DisplaySize("8", sidePx).Height, sideW = d * 0.24f, sideY = gy + (gh - sideH) / 2;
-            var side = HudPalette.Alpha(p.P.Muted, 170);
-            if (before is not null) p.Display(before, sidePx, side, new RectangleF(face.X + d * 0.2f - sideW / 2, sideY, sideW, sideH), HAlign.Center, VAlign.Center);
-            if (after is not null) p.Display(after, sidePx, side, new RectangleF(face.X + d * 0.8f - sideW / 2, sideY, sideW, sideH), HAlign.Center, VAlign.Center);
+            if (_speed)
+            {
+                var font = p.Font(S(11), true);
+                float lh = p.LineHeight(font), sy = gy + gh + S(3);
+                p.Text(speed, font, p.P.Heading, new RectangleF(face.X, sy, face.Width, lh), HAlign.Center, VAlign.Center, false);
+                p.Text(speedUnit, unit, p.P.Faint, new RectangleF(face.X, sy + lh - S(2), face.Width, uh), HAlign.Center, VAlign.Center, false);
+            }
+            return;
         }
-        if (_speed)
+        if (!_speed) return;
+        float spx = S(26), sh = p.DisplaySize("8", spx).Height, top = face.Y + fd * 0.42f - sh / 2;
+        p.Display(speed, spx, p.P.Heading, new RectangleF(face.X, top, face.Width, sh), HAlign.Center, VAlign.Center);
+        p.Text(speedUnit, unit, p.P.Faint, new RectangleF(face.X, top + sh + S(2), face.Width, uh), HAlign.Center, VAlign.Center, false);
+        if (_rpm && live.Rpm is { } now)
         {
-            var font = p.Font(S(_gear ? 11 : 18), true);
-            float lh = p.LineHeight(font);
-            float sy = _gear ? face.Y + d * 0.70f : face.Y + (d - lh) / 2;
-            string value = v.Frame.Speed is { } ms ? PooledText.Number("", RaceFormat.SpeedValue(ms, v.Units), "0", CultureInfo.InvariantCulture) : RaceFormat.Missing;
-            p.Text(value, font, p.P.Text, new RectangleF(face.X, sy, face.Width, lh), HAlign.Center, VAlign.Center, false);
+            var small = p.Font(S(8.5f), true);
+            p.Text(PooledText.Number("", now / 1000, "0.0", CultureInfo.InvariantCulture, "k rpm"), small, p.P.Muted, new RectangleF(face.X, top + sh + S(2) + uh, face.Width, p.LineHeight(small)), HAlign.Center, VAlign.Center, false);
         }
     }
+
+    private Color ArcColor(HudPainter p, in Live live)
+    {
+        var sc = live.Scale;
+        double rpm = live.Rpm ?? 0;
+        if (live.Limiter) return FlashOn(p, live.Now, LimiterHz) ? p.P.Attack : p.P.Danger;
+        if (rpm >= sc.Shift) return p.P.Danger;
+        return rpm >= sc.First + (sc.Shift - sc.First) * 0.6 ? p.P.Warn : p.P.Good;
+    }
+
+    private static readonly string[] PedalWords = { "Clu", "Brk", "Thr" };
 
     private void DialPedals(HudPainter p, in Live live, RectangleF r)
     {
         var font = p.Font(S(11), true);
-        float numbers = S(DialNumbers);
+        var word = p.Font(S(8), true);
+        float numbers = S(DialNumbers), labels = S(DialLabels);
         float x = r.X;
-        if (_clutch) One(live.Clutch, p.P.ClutchInput);
-        if (_brake) One(live.Brake, BrakeColor(p, live));
-        if (_throttle) One(live.Throttle, p.P.ThrottleInput);
+        if (_clutch) One(live.Clutch, p.P.ClutchInput, 0);
+        if (_brake) One(live.Brake, BrakeColor(p, live), 1);
+        if (_throttle) One(live.Throttle, p.P.ThrottleInput, 2);
 
-        void One(double? value, Color color)
+        void One(double? value, Color color, int which)
         {
-            var label = new RectangleF(x - S(4), r.Y, S(DialBarW + 8), numbers);
-            var ink = value is > 0.02 ? HudPalette.Mix(color, p.P.Heading, 0.45) : p.P.Faint;
+            var label = new RectangleF(x - S(6), r.Y, S(DialBarW + 12), numbers);
+            var ink = value is > 0.02 ? p.P.Heading : p.P.Muted;
             p.Text(value is { } pv ? PooledText.Number("", (long)Math.Round(pv * 100)) : RaceFormat.Missing, font, ink, label, HAlign.Center, VAlign.Center, false);
-            var bar = new RectangleF(x, r.Y + numbers + S(2), S(DialBarW), r.Height - numbers - S(2));
-            p.Panel(bar);
-            if (value is { } fv && fv > 0)
+            var bar = new RectangleF(x, r.Y + numbers + S(2), S(DialBarW), r.Height - numbers - labels - S(4));
+            float radius = Round(p, S(4));
+            p.Fill(bar, HudPalette.Alpha(p.P.LineStrong, 90), radius);
+            if (value is { } fv && fv > 0.005)
             {
-                var inner = bar.Inflated(-S(2), -S(2));
-                p.Fill(RectangleF.FromLTRB(inner.Left, inner.Bottom - (float)fv * inner.Height, inner.Right, inner.Bottom), color, Round(p, S(3)));
+                var lit = RectangleF.FromLTRB(bar.Left, bar.Bottom - (float)fv * bar.Height, bar.Right, bar.Bottom);
+                p.Glow(lit, color, radius);
+                p.Fill(lit, color, radius);
             }
+            p.Text(p.LabelText(PedalWords[which]), word, p.P.Faint, new RectangleF(x - S(6), bar.Bottom + S(2), S(DialBarW + 12), labels), HAlign.Center, VAlign.Center, false);
             x += S(DialBarW + DialBarGap);
         }
     }
+
 }

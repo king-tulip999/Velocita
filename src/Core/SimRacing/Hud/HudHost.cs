@@ -281,9 +281,11 @@ internal sealed class HudHost : IDisposable
         Changed?.Invoke();
     }
 
+    private static bool Automated => ScreenshotRunner.Active || MonkeyRunner.Active || ControlSweep.Active || PerfProbe.File is not null;
+
     public void SyncWeb()
     {
-        bool automated = ScreenshotRunner.Active || MonkeyRunner.Active || ControlSweep.Active || PerfProbe.File is not null;
+        bool automated = Automated;
         if (!_active || !Settings.WebOverlays || automated)
         {
             _web?.Stop();
@@ -589,7 +591,7 @@ internal sealed class HudHost : IDisposable
         bool vrAll = _editor is { ShowAll: true };
         bool all = _showAll is not null;
         NextLooks();
-        bool show = (!_app.Demo || _showAll is not null) && (_editing || _preview || normal || vrAll);
+        bool show = (!_app.Demo || _showAll is not null || !Automated && (_editing || _preview)) && (_editing || _preview || normal || vrAll);
         int fastest = 0;
         bool anyShown = false;
         long now = Stopwatch.GetTimestamp();
@@ -1348,7 +1350,7 @@ internal sealed class HudHost : IDisposable
 
     public void BeginEdit(bool toolbar = true)
     {
-        if (_editing || _app.Demo) return;
+        if (_editing || _app.Demo && Automated) return;
         _editing = true;
         _editSimulated = _app.Telemetry.Status != SimStatus.Connected || _app.Telemetry.Simulated;
         _undo.Clear();
@@ -1573,7 +1575,7 @@ internal sealed class HudHost : IDisposable
 
     private void ShowGuides(HudMonitor monitor)
     {
-        if (_app.Demo || !_active) return;
+        if (_app.Demo && Automated || !_active) return;
         if (_guideMonitor == monitor.Id && _shownGuides.SequenceEqual(_guides)) return;
         _shownGuides.Clear();
         _shownGuides.AddRange(_guides);
@@ -1698,7 +1700,7 @@ internal sealed class HudHost : IDisposable
     private readonly List<HudWindow> _gridWindows = new();
     private System.Windows.Threading.DispatcherTimer? _gridTimer;
 
-    private bool GridHeld => _editing && Settings.GridShown && _active && !_app.Demo;
+    private bool GridHeld => _editing && Settings.GridShown && _active && !(_app.Demo && Automated);
 
     private void SyncGrid()
     {
@@ -1708,7 +1710,7 @@ internal sealed class HudHost : IDisposable
 
     public void ShowGrid()
     {
-        if (_app.Demo || !_active) return;
+        if (_app.Demo && Automated || !_active) return;
         DrawGridWindows(label: !GridHeld);
         foreach (var s in _slots.Values) if (s.Window?.Visible == true) Stack(s.Window);
         _toolbarDirty = true;

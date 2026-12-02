@@ -104,7 +104,7 @@ internal sealed partial class MapWidget : HudWidget
     {
         if (DrawWaiting(p, v, "Track map")) return;
         var f = v.Frame;
-        var area = p.Header("Track map", f.Session.TrackDisplayName);
+        var area = p.Header("Track map", HeaderRight(f));
         if (_maps.Get(p, f) is not { } map)
         {
             if (_maps.Loading)
@@ -124,6 +124,10 @@ internal sealed partial class MapWidget : HudWidget
             _angleSet = false;
         }
         float d = p.Density;
+        _now = v.Now;
+        _rivals = Rivals.Of(v);
+        _tagBoxes.Clear();
+        area = Parts(p, v, area);
         float side = Math.Min(area.Width, area.Height);
         float dot = Math.Clamp(side / 60, 4, 8) * d * (float)(v.Options.Number("dotSize") / 100);
         if (v.Options.Bool("positions") && v.Options.Value("dotStyle") is not ("pill" or "circle")) dot = Math.Max(dot, LabelDot(p, v));
@@ -159,6 +163,174 @@ internal sealed partial class MapWidget : HudWidget
         else Cars(p, v, map, dot, mine);
         if (v.Options.Bool("turns")) Turns(p, map, area);
         g.ResetClip();
+    }
+
+    private static readonly string[] MapParts = { "next", "map", "gaps", "sectors" };
+    private static readonly int[] PartDrop = { 0, 2, 3 };
+    private const float MinMap = 110;
+    private readonly float[] _partSizes = new float[4];
+    private readonly RectangleF[] _partBoxes = new RectangleF[4];
+    private double _now;
+    private (int Ahead, int Behind) _rivals = (-1, -1);
+    private object? _headerTrack;
+    private int? _headerLap;
+    private string _headerText = "";
+    private string? _nextName;
+    private long _nextBucket = long.MinValue;
+    private string _nextText = "";
+    private (int Count, double Gap) _closeKey = (-1, 0);
+    private string _closeText = "";
+    private static readonly string[] SectorNames = Enumerable.Range(1, 12).Select(i => "S" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
+
+    private string HeaderRight(TelemetryFrame f)
+    {
+        string track = f.Session.TrackDisplayName;
+        if (ReferenceEquals(track, _headerTrack) && f.Lap == _headerLap) return _headerText;
+        _headerTrack = track;
+        _headerLap = f.Lap;
+        return _headerText = f.Lap is { } lap and > 0 ? PooledText.Concat(track, " · lap ", lap.ToString(CultureInfo.InvariantCulture)) : track;
+    }
+
+    private RectangleF Parts(HudPainter p, HudView v, RectangleF area)
+    {
+        float d = p.Density, row = MapMarks.TagHeight(p) + 2 * d, gap = 6 * d;
+        var tracker = v.Race.Laps;
+        bool times = v.Options.Choice("sectors") == SectorTimes && tracker.SectorStarts.Count >= 2;
+        string? next = NextText(v);
+        bool close = v.Options.Number("closeGap") > 0;
+        bool gaps = close || _rivals.Ahead >= 0 || _rivals.Behind >= 0;
+        _partSizes[0] = next is null ? -1 : row;
+        _partSizes[1] = 0;
+        _partSizes[2] = gaps ? row : -1;
+        _partSizes[3] = times ? MathF.Round(30 * d) : -1;
+        foreach (int i in PartDrop)
+        {
+            float extra = 0;
+            for (int k = 0; k < 4; k++) if (k != 1 && _partSizes[k] > 0) extra += _partSizes[k] + gap;
+            if (area.Height - extra >= MinMap * d) break;
+            _partSizes[i] = -1;
+        }
+        p.Arrange(v, "map", area, false, gap, MapParts, _partSizes, _partBoxes);
+        if (_partSizes[0] > 0) MapMarks.Tag(p, _partBoxes[0].X, _partBoxes[0].Y + _partBoxes[0].Height / 2, next!, HudPalette.Alpha(p.P.Heading, 230));
+        if (_partSizes[2] > 0) Gaps(p, v, _partBoxes[2], close);
+        if (_partSizes[3] > 0) SectorTiles(p, v, _partBoxes[3]);
+        return _partBoxes[1];
+    }
+
+    private string? NextText(HudView v)
+    {
+        var f = v.Frame;
+        var turns = v.Race.Turns.All;
+        int me = f.PlayerCarIdx;
+        if (turns.Count == 0 || me < 0 || me >= TelemetryFrame.MaxCars || f.CarLapDistPct[me] < 0) return null;
+        double my = f.CarLapDistPct[me];
+        var (pct, name) = turns[0];
+        double ahead = pct + 1 - my;
+        foreach (var t in turns)
+            if (t.Pct > my) { (pct, name) = t; ahead = t.Pct - my; break; }
+        bool far = v.Options.Bool("rotate") || v.Options.Number("zoom") > 1;
+        long bucket = far && f.Session.TrackLengthKm is > 0 and var km ? (long)Math.Round(ahead * km * 100) : -1;
+        if (ReferenceEquals(name, _nextName) && bucket == _nextBucket) return _nextText;
+        _nextName = name;
+        _nextBucket = bucket;
+        return _nextText = bucket < 0 ? PooledText.Concat("Next ", name) : PooledText.Concat("Next: ", name, PooledText.Concat(" in ", RaceFormat.Distance(bucket * 10, v.Units)));
+    }
+
+    private void Gaps(HudPainter p, HudView v, RectangleF r, bool close)
+    {
+        var f = v.Frame;
+        float cy = r.Y + r.Height / 2;
+        if (close)
+        {
+            int n = 0;
+            double within = v.Options.Number("closeGap");
+            int me = f.PlayerCarIdx;
+            if (me >= 0 && me < TelemetryFrame.MaxCars)
+                for (int car = 0; car < TelemetryFrame.MaxCars; car++)
+                    if (car != me && f.CarLapDistPct[car] >= 0 && !f.CarOnPitRoad[car] && v.ClassShown(car)
+                        && FieldOrder.GapSeconds(f, me, car, v.Race.Profile) is { } g && Math.Abs(g) <= within) n++;
+            if (_closeKey != (n, within))
+            {
+                _closeKey = (n, within);
+                _closeText = PooledText.Concat(RaceFormat.Count(n, "car"), " within ", PooledText.Number("", within, "0.#", CultureInfo.InvariantCulture, " " + Units.S));
+            }
+            MapMarks.Tag(p, r.X, cy, _closeText, p.P.Warn);
+            return;
+        }
+        int mine = f.PlayerCarIdx;
+        if (_rivals.Ahead >= 0 && FieldOrder.GapSeconds(f, mine, _rivals.Ahead, v.Race.Profile) is { } a)
+            MapMarks.Tag(p, r.X, cy, PooledText.Number("Ahead ", Math.Abs(a), "0.0", CultureInfo.InvariantCulture, " " + Units.S), p.P.Attack);
+        if (_rivals.Behind >= 0 && FieldOrder.GapSeconds(f, mine, _rivals.Behind, v.Race.Profile) is { } b)
+            MapMarks.Tag(p, r.Right, cy, PooledText.Number("Behind ", Math.Abs(b), "0.0", CultureInfo.InvariantCulture, " " + Units.S), p.P.Defend, HAlign.Right);
+    }
+
+    private void RivalRing(HudPainter p, int car, float x, float y, float r)
+    {
+        if (_closeGap > 0 || car < 0) return;
+        if (car == _rivals.Ahead) MapMarks.Ring(p, x, y, r + 3.5f * p.Density, p.P.Attack, 2 * p.Density);
+        else if (car == _rivals.Behind) MapMarks.Ring(p, x, y, r + 3.5f * p.Density, p.P.Defend, 2 * p.Density);
+    }
+
+    private readonly List<RectangleF> _tagBoxes = new();
+
+    private void CloseTag(HudPainter p, float x, float y, float r, double gap)
+    {
+        string text = PooledText.Concat(RaceFormat.Gap(-gap, 1), " " + Units.S);
+        float w = MapMarks.TagWidth(p, text), h = MapMarks.TagHeight(p), cy = y - r - 11 * p.Density;
+        var box = new RectangleF(x - w / 2, cy - h / 2, w, h);
+        foreach (var other in _tagBoxes) if (other.IntersectsWith(box)) return;
+        _tagBoxes.Add(box);
+        MapMarks.Tag(p, x, cy, text, p.P.Warn, HAlign.Center);
+    }
+
+    private void BestSectors(LapTracker tracker)
+    {
+        var laps = tracker.Laps;
+        int n = tracker.SectorStarts.Count;
+        var key = (laps.Count, n, laps.Count > 0 ? laps[^1].Lap : -1);
+        if (key == _bestKey) return;
+        _bestKey = key;
+        _bestSectors = LapMath.BestSectors(laps, n);
+    }
+
+    private void SectorTiles(HudPainter p, HudView v, RectangleF r)
+    {
+        var tracker = v.Race.Laps;
+        int n = tracker.SectorStarts.Count;
+        BestSectors(tracker);
+        float d = p.Density, gap = 4 * d, w = (r.Width - gap * (n - 1)) / n;
+        if (w < 30 * d) return;
+        var laps = tracker.Laps;
+        var previous = laps.Count > 0 ? laps[^1].Sectors : null;
+        var current = tracker.CurrentSectors;
+        var font = p.SmallBold;
+        for (int i = 0; i < n; i++)
+        {
+            var box = new RectangleF(r.X + i * (w + gap), r.Y, w, r.Height);
+            p.Tile(box);
+            string value = RaceFormat.Missing;
+            Color ink = p.P.Muted, edge = Color.Empty;
+            if (i < current.Count && current[i] is { } time)
+            {
+                double? best = i < _bestSectors.Length ? _bestSectors[i] : null;
+                var grade = Grade(time, best, previous is not null && i < previous.Count ? previous[i] : null);
+                edge = grade switch { SectorGrade.Best => p.P.Fastest, SectorGrade.Faster => p.P.Good, _ => p.P.Warn };
+                ink = grade switch { SectorGrade.Best => p.P.Fastest, SectorGrade.Faster => p.P.GoodText, _ => p.P.WarnText };
+                value = best is { } b ? RaceFormat.Gap(time - b, 2) : RaceFormat.LapTime(time, 2);
+            }
+            else if (i == tracker.CurrentSector)
+            {
+                value = "now";
+                ink = p.P.Heading;
+                edge = p.P.Heading;
+            }
+            var inner = box.Inflated(-6 * d, 0);
+            string label = i < SectorNames.Length ? SectorNames[i] : "S";
+            float lw = p.Measure(label, p.Label) + 5 * d;
+            p.Text(label, p.Label, p.P.Muted, new RectangleF(inner.X, inner.Y, lw, inner.Height));
+            p.Text(value, font, ink, new RectangleF(inner.X + lw, inner.Y, Math.Max(0, inner.Width - lw), inner.Height));
+            if (edge != Color.Empty) p.Fill(new RectangleF(box.X, box.Bottom - 2 * d, box.Width, 2 * d), edge);
+        }
     }
 
     private readonly record struct TrackLook(Color Track, Color Edge, Color Pit, float Width, float EdgePx, bool PitLane);
@@ -317,6 +489,9 @@ internal sealed partial class MapWidget : HudWidget
     private void Me(HudPainter p, TrackMap map, double pct, double? trackKm, float x, float y, float r, Color color)
     {
         var dir = ScreenHeading(p, map, pct, trackKm);
+        float halo = MapMarker.Outer(r, p.Density);
+        MapMarks.Pulse(p, x, y, halo, p.P.AccentText, _now);
+        if (p.P.Dark && !p.ReducedGlow) p.Dot(x, y, halo + 3 * p.Density, HudPalette.Alpha(p.P.Accent, 50));
         _marker.Draw(p, x, y, r, dir.X, dir.Y, color);
         float outer = MapMarker.Outer(r, p.Density), shift = outer * (MapMarker.TipReach - 1) / 2;
         Avoid(x + dir.X * shift, y + dir.Y * shift, outer + shift, outer + shift);
@@ -357,11 +532,14 @@ internal sealed partial class MapWidget : HudWidget
                 if (mine) Me(p, map, pct, s.TrackLengthKm, x, y, r, color);
                 else
                 {
-                    if (Ring(p, v, car) is { } ring) p.Dot(x, y, r + 2.5f * d, ring);
+                    var ring = Ring(p, v, car);
+                    if (ring is { } rc) p.Dot(x, y, r + 2.5f * d, rc);
                     else if (laps != 0) p.Dot(x, y, r + 2 * d, laps > 0 ? p.P.Lapping : p.P.Lapped);
                     else p.Dot(x, y, r + Math.Max(1, d), p.P.Bg);
                     p.Dot(x, y, r, color);
                     Avoid(x, y, r + d, r + d);
+                    RivalRing(p, car, x, y, r);
+                    if (ring is not null && _ringGap[car] is { } close) CloseTag(p, x, y, r, close);
                 }
                 _dotX[n] = x;
                 _dotY[n] = y;
@@ -493,6 +671,7 @@ internal sealed partial class MapWidget : HudWidget
                 p.Fill(RectangleF.Inflate(box, edge, edge), b.Edge ?? p.P.Bg, size.Height / 2 + edge);
                 p.Fill(box, b.Color, size.Height / 2);
             }
+            RivalRing(p, b.Car, b.X, b.Y, circle ? size.Width / 2 + edge : b.HalfH);
             if (b.Label is not { Length: > 0 } label) continue;
             float tw = p.Measure(label, font) / 2 + d, th = p.LineHeight(font) * 0.45f;
             bool covered = hasMe && TextCovered(b.X, b.Y, tw, th, mineAt.X, mineAt.Y, myHalf * 2, myHalf * 2, d);
@@ -563,11 +742,16 @@ internal sealed partial class MapWidget : HudWidget
         }
     }
 
+    private readonly double?[] _ringGap = new double?[TelemetryFrame.MaxCars];
+
     private Color? Ring(HudPainter p, HudView v, int car)
     {
+        _ringGap[car] = null;
         if (_watching && v.Now - _incidentAt[car] <= IncidentHoldSeconds) return HudPalette.FlagYellow;
         if (_closeGap <= 0 || car == v.Frame.PlayerCarIdx || v.Frame.PlayerCarIdx < 0 || v.Frame.CarOnPitRoad[car]) return null;
-        return FieldOrder.GapSeconds(v.Frame, v.Frame.PlayerCarIdx, car, v.Race.Profile) is { } gap && Math.Abs(gap) <= _closeGap ? p.P.Heading : null;
+        if (FieldOrder.GapSeconds(v.Frame, v.Frame.PlayerCarIdx, car, v.Race.Profile) is not { } gap || Math.Abs(gap) > _closeGap) return null;
+        _ringGap[car] = gap;
+        return p.P.Warn;
     }
 
     private TrackMap? _sectorMap;
@@ -592,12 +776,7 @@ internal sealed partial class MapWidget : HudWidget
         {
             SectorPaths(map, starts);
             var laps = tracker.Laps;
-            var key = (laps.Count, n, laps.Count > 0 ? laps[^1].Lap : -1);
-            if (key != _bestKey)
-            {
-                _bestKey = key;
-                _bestSectors = LapMath.BestSectors(laps, n);
-            }
+            BestSectors(tracker);
             var previous = laps.Count > 0 ? laps[^1].Sectors : null;
             var current = tracker.CurrentSectors;
             float width = Math.Max(3 * d / _view.Scale, map.Width * widthScale * 0.45f);

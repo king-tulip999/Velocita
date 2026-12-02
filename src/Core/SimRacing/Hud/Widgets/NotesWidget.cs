@@ -37,7 +37,6 @@ internal sealed class NotesWidget : HudWidget
 
     private readonly List<(TrackNote Note, double Metres)> _corners = new();
     private readonly List<TrackNote> _general = new();
-    private readonly PointF[] _car = new PointF[3];
     private readonly Dictionary<(string, int, Font), (string Head, string Tail)> _splits = new();
     private (string? Turn, string? Distance, string Text) _stripRight = (null, null, "");
 
@@ -202,10 +201,33 @@ internal sealed class NotesWidget : HudWidget
         for (int i = 0; i < _general.Count; i++)
         {
             if (i > 0) y += 6 * s;
-            p.Text(_general[i].Text, p.Small, p.P.Text, new RectangleF(inner.X, y, inner.Width, lineH), HAlign.Left);
+            GeneralLine(p, _general[i].Text, new RectangleF(inner.X, y, inner.Width, lineH));
             y += lineH;
         }
         if (rule && ruleBelow) Rule(p, inner.X, inner.Right, box.Bottom - 1);
+    }
+
+    private static void GeneralLine(HudPainter p, string text, RectangleF r)
+    {
+        float s = K * p.Density, dot = 3 * s;
+        if (p.P.Dark && !p.ReducedGlow) p.Dot(r.X + dot, r.Y + r.Height / 2, dot + 2 * s, HudPalette.Alpha(p.P.Warn, 50));
+        p.Dot(r.X + dot, r.Y + r.Height / 2, dot, p.P.Warn);
+        float tx = r.X + dot * 2 + 8 * s;
+        p.Text(text, p.Small, p.P.Muted, new RectangleF(tx, r.Y, Math.Max(0, r.Right - tx), r.Height), HAlign.Left);
+    }
+
+    private static void Badge(HudPainter p, RectangleF box, string turn, bool lit, float px)
+    {
+        float s = K * p.Density, radius = Math.Min(6 * s, box.Height / 2);
+        if (lit)
+        {
+            p.Glow(box, p.P.Accent, radius);
+            p.Fill(box, p.P.Accent, radius);
+        }
+        else p.Fill(box, HudPalette.Alpha(p.P.Muted, 50), radius);
+        var ink = lit ? p.P.OnAccent : p.P.Muted;
+        if (p.DisplaySize(turn, px).Width <= box.Width - 6 * s) p.Display(turn, px, ink, box, HAlign.Center, VAlign.Center);
+        else p.Text(turn, p.SmallBold, ink, box.Inflated(-2 * s, 0), HAlign.Center);
     }
 
     private void DrawCountdown(HudPainter p, HudView v)
@@ -213,7 +235,7 @@ internal sealed class NotesWidget : HudWidget
         float s = K * p.Density;
         int ahead = v.Options.Int("ahead");
         bool any = _corners.Count > 0, general = _general.Count > 0;
-        float gap = 10 * s, tile = 44 * s, barH = 3 * s, lineH = 18 * s;
+        float gap = 10 * s, tile = 44 * s, barH = 5 * s, lineH = 18 * s;
         Span<float> sizes = stackalloc float[4];
         sizes[0] = any ? tile : -1;
         sizes[1] = any ? barH : -1;
@@ -221,7 +243,8 @@ internal sealed class NotesWidget : HudWidget
         sizes[3] = general ? GeneralHeight(s, any) : -1;
         float total = Total(sizes, gap), bodyH = total + 24 * s - 12 * p.Density;
         p.NeedBelow(p.HeaderBody(), bodyH);
-        var body = p.Header("Notes", null, null, bodyH).Inflated(8 * p.Density, 6 * p.Density);
+        bool near = any && _corners[0].Metres <= ahead;
+        var body = p.Header("Notes", any ? near ? "Coming up" : "Next note" : null, near ? p.P.AccentText : p.P.Muted, bodyH).Inflated(8 * p.Density, 6 * p.Density);
         var inner = body.Inflated(-12 * s, -12 * s);
         Span<RectangleF> parts = stackalloc RectangleF[4];
         p.Arrange(v, "notes.countdown", new RectangleF(inner.X, inner.Y, inner.Width, total), false, gap, CountdownParts, sizes, parts);
@@ -231,21 +254,18 @@ internal sealed class NotesWidget : HudWidget
             bool lit = metres <= ahead;
             string turn = Turn(note, v);
             string dist = Distance(metres, v);
-            var distFont = p.Font(16f, true);
+            var distFont = p.Font(20f, true);
             float distW = Math.Max(62 * s, p.Measure(dist, distFont));
             Span<RectangleF> cells = stackalloc RectangleF[3];
             p.Arrange(v, "notes.countdown.next", parts[0], true, 12 * s, RowParts, stackalloc float[] { tile, 0, distW }, cells);
             var tileBox = cells[0];
-            p.Fill(tileBox, lit ? p.P.Accent : p.P.SurfaceAlt, 8 * s);
-            var turnColor = lit ? p.P.OnAccent : p.P.Heading;
-            if (p.DisplaySize(turn, 20).Width <= tile - 6 * s) p.Display(turn, 20, turnColor, tileBox, HAlign.Center, VAlign.Center);
-            else p.Text(turn, p.SmallBold, turnColor, tileBox.Inflated(-2 * s, 0), HAlign.Center);
-            p.Text(dist, distFont, lit ? p.P.AccentText : p.P.Text, cells[2], HAlign.Right);
+            float badgeH = Math.Min(tileBox.Height, 32 * s);
+            Badge(p, new RectangleF(tileBox.X, tileBox.Y + (tileBox.Height - badgeH) / 2, tileBox.Width, badgeH), turn, lit, 18);
+            float dh = p.LineHeight(distFont), ch = p.LineHeight(p.Label), dy = cells[2].Y + (cells[2].Height - dh - ch) / 2;
+            p.Text(dist, distFont, lit ? p.P.Heading : p.P.Text, new RectangleF(cells[2].X, dy, cells[2].Width, dh), HAlign.Right);
+            p.Text(p.LabelText("To go"), p.Label, p.P.Muted, new RectangleF(cells[2].X, dy + dh, cells[2].Width, ch), HAlign.Right);
             TwoLines(p, note.Text, lit ? p.Bold : p.Body, lit ? p.P.Heading : p.P.Text, cells[1], 18.75f * s, true);
-            var track = parts[1];
-            p.Fill(track, p.P.InputTrack, barH / 2);
-            float done = Closing(metres, ahead);
-            if (done > 0) p.Fill(new RectangleF(track.X, track.Y, track.Width * done, barH), lit ? p.P.Accent : p.P.Highlight ?? p.P.Slate, barH / 2);
+            p.Bar(parts[1], Closing(metres, ahead), lit ? p.P.AccentText : HudPalette.Alpha(p.P.Muted, 160));
             if (sizes[2] > 0)
             {
                 var (next, nextMetres) = _corners[1];
@@ -290,15 +310,16 @@ internal sealed class NotesWidget : HudWidget
             Span<RectangleF> cells = stackalloc RectangleF[3];
             p.Arrange(v, "notes.ticker.next", RectangleF.FromLTRB(row.X + 8 * s, row.Y, row.Right - 12 * s, row.Bottom), true, 10 * s, RowParts, stackalloc float[] { chipW, 0, distW }, cells);
             var chip = new RectangleF(cells[0].X, row.Y + (row.Height - chipH) / 2, cells[0].Width, chipH);
-            p.Fill(chip, lit ? p.P.Accent : p.P.SurfaceAlt, chipH / 2);
-            p.Text(turn, p.SmallBold, lit ? p.P.OnAccent : p.P.Muted, chip, HAlign.Center);
-            p.Text(dist, distFont, lit ? p.P.AccentText : p.P.Text, cells[2], HAlign.Right);
+            Badge(p, chip, turn, lit, 13);
+            p.Text(dist, distFont, p.P.AccentText, cells[2], HAlign.Right);
             p.Text(note.Text, p.Font(12.5f, lit), lit ? p.P.Heading : p.P.Text, cells[1], HAlign.Left);
             float done = Closed(metres, ahead);
             if (done > 0)
             {
                 var clip = p.ClipEnds(row, p.Look.Corner, false, true);
-                p.Fill(new RectangleF(row.X, row.Bottom - 2 * s, w * done, 2 * s), p.P.Accent);
+                var fill = new RectangleF(row.X, row.Bottom - 2 * s, w * done, 2 * s);
+                p.Glow(fill, p.P.Accent);
+                p.Fill(fill, p.P.AccentText);
                 p.Unclip(clip);
             }
         }
@@ -307,9 +328,7 @@ internal sealed class NotesWidget : HudWidget
         {
             var row = new RectangleF(0, y, w, noteH);
             p.Panel(row);
-            p.Mark(12 * s, row.Y + row.Height / 2);
-            float tx = 12 * s + p.MarkSize + 10 * s;
-            p.Text(_general[i].Text, p.Small, p.P.Text, new RectangleF(tx, row.Y, Math.Max(0, w - 12 * s - tx), row.Height), HAlign.Left);
+            GeneralLine(p, _general[i].Text, new RectangleF(12 * s, row.Y, Math.Max(0, w - 24 * s), row.Height));
             y = row.Bottom + gap;
         }
         if (!squeezed) p.Need(w, total);
@@ -325,7 +344,7 @@ internal sealed class NotesWidget : HudWidget
         if (any)
         {
             string turn = Turn(_corners[0].Note, v), dist = Distance(_corners[0].Metres, v);
-            if (!ReferenceEquals(turn, _stripRight.Turn) || !ReferenceEquals(dist, _stripRight.Distance)) _stripRight = (turn, dist, turn + " · " + dist);
+            if (!ReferenceEquals(turn, _stripRight.Turn) || !ReferenceEquals(dist, _stripRight.Distance)) _stripRight = (turn, dist, PooledText.Concat(turn, " in ", dist));
             right = _stripRight.Text;
         }
         float gap = 10 * s;
@@ -353,14 +372,16 @@ internal sealed class NotesWidget : HudWidget
                 bool on = i == 0 && lit;
                 int alpha = StripAlpha(metres);
                 float x = left + (float)(metres / StripSpan) * span;
-                p.Text(Turn(note, v), p.SmallBold, HudPalette.Alpha(on ? p.P.AccentText : p.P.Muted, alpha), new RectangleF(x - 16 * s, strip.Y + 2 * s, 32 * s, 16 * s), HAlign.Center, VAlign.Top, false);
-                p.Fill(new RectangleF(x - 5 * s, strip.Y + 25 * s, 10 * s, 10 * s), HudPalette.Alpha(on ? p.P.Accent : p.P.Faint, alpha), 5 * s);
+                p.Text(Turn(note, v), p.SmallBold, HudPalette.Alpha(on ? p.P.Heading : p.P.Muted, alpha), new RectangleF(x - 16 * s, strip.Y + 2 * s, 32 * s, 16 * s), HAlign.Center, VAlign.Top, false);
+                var c = on ? p.P.AccentText : p.P.Warn;
+                if (p.P.Dark && !p.ReducedGlow) p.Dot(x, strip.Y + 30 * s, 8 * s, HudPalette.Alpha(on ? p.P.Accent : p.P.Warn, alpha / 5));
+                p.Dot(x, strip.Y + 30 * s, 5 * s, HudPalette.Alpha(c, alpha));
             }
-            _car[0] = new PointF(strip.X + 2 * s, strip.Y + 23 * s);
-            _car[1] = new PointF(strip.X + 2 * s, strip.Y + 37 * s);
-            _car[2] = new PointF(strip.X + 14 * s, strip.Y + 30 * s);
-            p.G.FillPolygon(p.Brush(p.P.Heading), _car);
-            TwoLines(p, _corners[0].Note.Text, lit ? p.Bold : p.Body, lit ? p.P.Heading : p.P.Text, parts[1], 18.75f * s, false);
+            MapMarks.NowDot(p, strip.X + 8 * s, strip.Y + 30 * s, 6 * s);
+            var noteRow = parts[1];
+            float bw = 36 * s, bh = Math.Min(26 * s, noteRow.Height);
+            Badge(p, new RectangleF(noteRow.X, noteRow.Y + Math.Min(4 * s, noteRow.Height - bh), bw, bh), Turn(_corners[0].Note, v), lit, 14);
+            TwoLines(p, _corners[0].Note.Text, lit ? p.Bold : p.Body, lit ? p.P.Heading : p.P.Text, RectangleF.FromLTRB(noteRow.X + bw + 10 * s, noteRow.Y, noteRow.Right, noteRow.Bottom), 18.75f * s, false);
         }
         if (_general.Count > 0) DrawGeneral(p, inner, parts[2], s, any, Leads(parts, 2));
     }
@@ -376,7 +397,7 @@ internal sealed class NotesWidget : HudWidget
         sizes[1] = count > 0 ? count * (lineH + gap) + (shown > 0 ? 6 * s + 1 : -gap) : -1;
         float total = Total(sizes, gap), bodyH = total + 14 * s - 12 * p.Density;
         p.NeedBelow(p.HeaderBody(), bodyH);
-        var body = p.Header("Notes", null, null, bodyH).Inflated(8 * p.Density, 6 * p.Density);
+        var body = p.Header("Notes", v.Frame.Session.TrackDisplayName, null, bodyH).Inflated(8 * p.Density, 6 * p.Density);
         var inner = RectangleF.FromLTRB(body.X + 8 * s, body.Y + 6 * s, body.Right - 8 * s, body.Bottom - 8 * s);
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "notes.list", new RectangleF(inner.X, inner.Y, inner.Width, total), false, gap, ListParts, sizes, parts);
@@ -395,8 +416,8 @@ internal sealed class NotesWidget : HudWidget
                 var row = new RectangleF(inner.X, y, inner.Width, rowH);
                 if (on)
                 {
-                    p.Fill(row, HudPalette.Alpha(p.P.Accent, 89), 5 * s);
-                    p.Fill(new RectangleF(row.X, row.Y, 3 * s, row.Height), p.P.Accent);
+                    p.Gradient(row, HudPalette.Alpha(p.P.Accent, 115), HudPalette.Alpha(p.P.Accent, 25));
+                    p.Fill(new RectangleF(row.X, row.Y, 3 * s, row.Height), p.P.AccentText);
                 }
                 p.Text(Turn(note, v), p.SmallBold, HudPalette.Alpha(on ? p.P.Heading : p.P.Muted, alpha), new RectangleF(cols[0].X, row.Y, cols[0].Width, rowH), HAlign.Left);
                 p.Text(Distance(metres, v), p.SmallBold, HudPalette.Alpha(on ? p.P.Heading : i == 0 ? p.P.Text : p.P.Muted, alpha), new RectangleF(cols[2].X, row.Y, cols[2].Width, rowH), HAlign.Right);
@@ -417,7 +438,7 @@ internal sealed class NotesWidget : HudWidget
             }
             for (int i = 0; i < count; i++)
             {
-                p.Text(_general[i].Text, p.Small, p.P.Text, new RectangleF(inner.X + 8 * s, y, Math.Max(0, inner.Width - 16 * s), lineH), HAlign.Left);
+                GeneralLine(p, _general[i].Text, new RectangleF(inner.X + 8 * s, y, Math.Max(0, inner.Width - 16 * s), lineH));
                 y += lineH + gap;
             }
             if (ruleBelow) Rule(p, inner.X + 2 * s, inner.Right - 2 * s, y + 3 * s);

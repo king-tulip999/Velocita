@@ -86,7 +86,7 @@ internal sealed class HudEditorDef
 
     public IEnumerable<HudSetting> Settings => Groups.SelectMany(g => g.Settings);
 
-    public string PageOf(HudGroup g) => g.Page ?? (g.Tab == HudTab.Content ? ContentTitle : "Display");
+    public string PageOf(HudGroup g) => g.Page is "Columns" or "Rows" ? "Columns and rows" : g.Page ?? (g.Tab == HudTab.Content ? ContentTitle : "Display");
 
     public IReadOnlyList<string> Pages =>
         Groups.Select((g, i) => (Page: PageOf(g), Rank: g.Page is null && g.Tab == HudTab.Content ? -1 : i))

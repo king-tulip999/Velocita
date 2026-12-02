@@ -11,8 +11,8 @@ internal sealed class OvertakeWidget : HudWidget
 {
     public const string Banner = "banner", Edge = "edge", Card = "card";
     public const string RightEdge = "right", LeftEdge = "left";
-    public const double W = 380, H = 44;
-    private const float BannerH = 44, EdgeW = 72, CardW = 352;
+    public const double W = 460, H = 44;
+    private const float BannerH = 54, EdgeW = 84, CardW = 352;
     private const double SampleGap = -0.6, SampleGainPerLap = 0.4;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private const string PerLap = "/lap";
@@ -154,7 +154,34 @@ internal sealed class OvertakeWidget : HudWidget
         g.SmoothingMode = old;
     }
 
-    private static readonly string[] BannerParts = { "side", "driver", "gap" };
+    private static readonly string[] BannerParts = { "side", "driver", "gap", "gain" };
+
+    private static string BannerWord(OvertakeThreat t) => !t.Alongside ? "Closing" : t.Side switch
+    {
+        OvertakeSide.Left => "Left",
+        OvertakeSide.Right => "Right",
+        OvertakeSide.Both => "Both sides",
+        _ => "Alongside",
+    };
+
+    private void SideIcon(HudPainter p, OvertakeThreat t, float cx, float cy, float size, Color c)
+    {
+        if (!t.Alongside) Arrow(p, cx, cy, size, c, true);
+        else if (t.Side == OvertakeSide.Left) Chevron(p, cx, cy, size, c, 2);
+        else if (t.Side == OvertakeSide.Right) Chevron(p, cx, cy, size, c, 1);
+        else Arrow(p, cx, cy, size, c, false);
+    }
+
+    private static void Figure(HudPainter p, RectangleF r, string value, string? unit, Color color, string label)
+    {
+        float d = p.Density;
+        var font = p.Font(18f, true);
+        float vh = p.LineHeight(font) - 2 * d, lh = p.LineHeight(p.Label), top = r.Y + (r.Height - vh - lh) / 2;
+        var valueBox = new RectangleF(r.X, top, r.Width - 4 * d, vh);
+        if (unit is null) p.Text(value, font, color, valueBox, HAlign.Right, VAlign.Center, false);
+        else p.Number(value, unit, font, color, valueBox, HAlign.Right, VAlign.Center);
+        p.Text(p.LabelText(label), p.Label, p.LabelColor, new RectangleF(r.X, top + vh, r.Width - 4 * d, lh), HAlign.Right, VAlign.Center, false);
+    }
 
     private void DrawBanner(HudPainter p, HudView v, OvertakeThreat? threat)
     {
@@ -168,53 +195,70 @@ internal sealed class OvertakeWidget : HudWidget
             p.Text(WhenText(v), p.Small, p.P.Faint, inner, HAlign.Center, VAlign.Center);
             return;
         }
-        var font = p.Font(14f, true);
+        var font = p.Font(16f, true);
         var alarm = t.Alongside ? p.P.Danger : p.P.Warn;
         var ink = HudPalette.On(alarm);
-        string word = p.LabelText(SideWord(t.Side));
-        float icon = 14 * d;
-        float chipW = MathF.Ceiling(10 * d + icon + 6 * d + p.Measure(word, font) + 10 * d);
-        string gapNum = GapText(t);
-        var gapFont = p.Font(16f, true);
-        float gapW = MathF.Ceiling(p.Measure("0.0", gapFont) + p.Measure(Units.S, p.SmallBold) + 22 * d);
-        float minName = 70 * d;
-        bool showWord = inner.Width >= chipW + gap + gapW + gap + minName;
+        string word = p.LabelText(BannerWord(t));
+        float icon = 16 * d;
+        float chipW = MathF.Ceiling(12 * d + icon + 7 * d + p.Measure(word, font) + 14 * d);
+        var figFont = p.Font(18f, true);
+        float figW = MathF.Ceiling(Math.Max(p.Measure("00.0", figFont) + p.Measure(Units.S, p.SmallBold) + 4 * d, p.Measure(p.LabelText("Gaining a lap"), p.Label)) + 14 * d);
+        double? lap = FieldOrder.LapTimeOf(f, f.PlayerCarIdx);
+        double? gain = t.Alongside ? null : t.GainPerLap(lap);
+        float minName = 90 * d;
+        bool showWord = inner.Width >= chipW + gap + figW + gap + minName;
         if (!showWord) chipW = MathF.Ceiling(icon + 20 * d);
-        bool showName = inner.Width >= chipW + gap + gapW + gap + minName;
-        if (inner.Width < chipW + gap + gapW)
+        bool showName = inner.Width >= chipW + gap + figW + gap + minName;
+        bool showGain = gain is not null && inner.Width >= chipW + gap + figW * 2 + gap * 2 + minName * 2.2f;
+        string gapNum = GapText(t);
+        if (inner.Width < chipW + gap + figW)
         {
             p.Fill(inner, p.Solid(alarm, 235), p.CornerRadius(4));
-            p.Number(gapNum, Units.S, gapFont, ink, inner, HAlign.Center, VAlign.Center);
+            p.Number(gapNum, Units.S, font, ink, inner, HAlign.Center, VAlign.Center);
             return;
         }
-        Span<RectangleF> parts = stackalloc RectangleF[3];
-        float between = showName ? gap : Math.Min(gap, (inner.Width - chipW - gapW) / 2);
-        p.Arrange(v, "overtake.banner", inner, true, between, BannerParts, stackalloc float[] { chipW, 0, gapW }, parts);
+        Span<RectangleF> parts = stackalloc RectangleF[4];
+        p.Arrange(v, "overtake.banner", inner, true, gap, BannerParts, stackalloc float[] { chipW, showName ? 0 : -1, figW, showGain ? figW : -1 }, parts);
         var chip = new RectangleF(parts[0].X, inner.Y, chipW, inner.Height);
-        p.Fill(chip, p.Solid(alarm, 235), p.CornerRadius(4));
+        p.Glow(chip, alarm, p.CornerRadius(5));
+        p.Gradient(chip, p.Solid(alarm, 240), p.Solid(HudPalette.Mix(alarm, Color.White, 0.25), 240), p.CornerRadius(5));
         if (showWord)
         {
-            Arrow(p, chip.X + 10 * d + icon / 2, chip.Y + chip.Height / 2, icon, ink, !t.Alongside);
-            p.Text(word, font, ink, new RectangleF(chip.X + 10 * d + icon + 6 * d, chip.Y, chip.Width - 10 * d - icon - 6 * d, chip.Height), HAlign.Left, VAlign.Center, false);
+            SideIcon(p, t, chip.X + 12 * d + icon / 2, chip.Y + chip.Height / 2, icon, ink);
+            p.Text(word, font, ink, new RectangleF(chip.X + 12 * d + icon + 7 * d, chip.Y, chip.Width - 12 * d - icon - 7 * d, chip.Height), HAlign.Left, VAlign.Center, false);
         }
-        else Arrow(p, chip.X + chip.Width / 2, chip.Y + chip.Height / 2, icon, ink, !t.Alongside);
-        var gapBox = new RectangleF(parts[2].X, inner.Y, gapW, inner.Height);
-        p.Tile(gapBox);
-        p.Number(gapNum, Units.S, gapFont, t.Alongside ? p.P.DangerText : p.P.Defend, gapBox, HAlign.Center, VAlign.Center);
+        else SideIcon(p, t, chip.X + chip.Width / 2, chip.Y + chip.Height / 2, icon, ink);
+        var gapBox = new RectangleF(parts[2].X, inner.Y, figW, inner.Height);
+        if (t.Alongside) Figure(p, gapBox, p.LabelText("Side"), null, p.P.DangerText, "Behind you");
+        else Figure(p, gapBox, gapNum, Units.S, p.P.WarnText, "Behind you");
+        if (showGain) Figure(p, new RectangleF(parts[3].X, inner.Y, figW, inner.Height), PooledText.Number("", gain!.Value, "0.0", Inv), Units.S, p.P.Heading, "Gaining a lap");
+        for (int i = 2; i < 4; i++)
+            if ((i == 2 || showGain) && parts[i].X > inner.X + 1) p.Divider(parts[i].X - gap / 2, inner.Y + 4 * d, inner.Bottom - 4 * d);
         if (!showName) return;
-        var nameBox = parts[1];
-        p.Tile(nameBox);
-        var line = nameBox.Inflated(-8 * d, 0);
-        if (!t.Alongside && t.GainPerLap(FieldOrder.LapTimeOf(f, f.PlayerCarIdx)) is { } gain)
+        var line = parts[1].Inflated(-6 * d, 0);
+        string note = t.Alongside ? "" : CatchAt(v, t, lap);
+        float noteW = 0;
+        if (t.Alongside)
         {
-            string trend = PooledText.Number("−", gain, "0.0", Inv, PerLap);
-            float tw = MathF.Ceiling(p.Measure(trend, p.SmallBold) + 2);
-            if (line.Width - tw - 8 * d >= minName)
+            string pill = p.LabelText("Alongside");
+            float pw = MathF.Ceiling(p.Measure(pill, p.Label) + 12 * d), ph = MathF.Ceiling(p.LineHeight(p.Label) + 4 * d);
+            if (line.Width - pw - 8 * d >= minName * 0.6f)
             {
-                p.Text(trend, p.SmallBold, p.P.Defend, new RectangleF(line.Right - tw, line.Y, tw, line.Height), HAlign.Right, VAlign.Center, false);
-                line.Width -= tw + 8 * d;
+                p.Pill(new RectangleF(line.Right - pw, line.Y + (line.Height - ph) / 2, pw, ph), pill, p.Solid(p.P.DangerSoft, 240), p.Label, p.P.DangerText);
+                noteW = pw + 8 * d;
             }
         }
+        else if (note.Length > 0 && !ReferenceEquals(note, RaceFormat.Missing))
+        {
+            string likely = PooledText.Concat("likely at ", note);
+            float lw = MathF.Ceiling(p.Measure(likely, p.Small) + 2);
+            if (line.Width - lw - 8 * d >= minName * 1.8f)
+            {
+                p.Text(likely, p.Small, p.P.Muted, new RectangleF(line.Right - lw, line.Y, lw, line.Height), HAlign.Right, VAlign.Center, false);
+                noteW = lw + 8 * d;
+            }
+        }
+        line.Width -= noteW;
         DriverLine(p, f, t.Car, line, font, false);
     }
 
@@ -251,6 +295,8 @@ internal sealed class OvertakeWidget : HudWidget
         return x;
     }
 
+    private static readonly string[] EdgeParts = { "arrows", "tile" };
+
     private void DrawEdge(HudPainter p, HudView v, OvertakeThreat? threat)
     {
         var f = v.Frame;
@@ -258,49 +304,58 @@ internal sealed class OvertakeWidget : HudWidget
         p.Need(w, h);
         bool right = v.Options.Choice("edge") != LeftEdge;
         var r = new RectangleF(p.Bounds.X, p.Bounds.Y, Math.Min(w, p.Bounds.Width), Math.Min(h, p.Bounds.Height));
-        float barW = 12 * d;
+        float barW = 5 * d, glowW = 36 * d;
         var bar = right ? new RectangleF(r.Right - barW, r.Y, barW, r.Height) : new RectangleF(r.X, r.Y, barW, r.Height);
+        float lineH = p.LineHeight(p.Label), numH = p.LineHeight(p.SmallBold), valH = p.LineHeight(p.Big);
+        float tileH = numH + valH + lineH * 2 + 12 * d;
+        var column = right ? RectangleF.FromLTRB(r.X + 2 * d, r.Y + 6 * d, bar.X - 6 * d, r.Bottom - 6 * d) : RectangleF.FromLTRB(bar.Right + 6 * d, r.Y + 6 * d, r.Right - 2 * d, r.Bottom - 6 * d);
+        bool tileFits = column.Height >= tileH + 40 * d && column.Width >= 44 * d;
+        Span<RectangleF> parts = stackalloc RectangleF[2];
+        p.Arrange(v, "overtake.edge", column, false, 6 * d, EdgeParts, stackalloc float[] { 0, tileFits ? tileH : -1 }, parts);
         if (threat is not { } t)
         {
             p.Fill(bar, HudPalette.Alpha(p.P.Faint, 50));
-            var note = new RectangleF(r.X + 4 * d, r.Y, r.Width - barW - 8 * d, r.Height);
-            if (!right) note.X = bar.Right + 4 * d;
-            p.Text("Overtake alert", p.Tiny, p.P.Faint, note, HAlign.Center, VAlign.Center);
+            p.Text("Overtake alert", p.Tiny, p.P.Faint, column, HAlign.Center, VAlign.Center);
             return;
         }
         bool mySide = t.Alongside && (t.Side == OvertakeSide.Both || (t.Side == OvertakeSide.Right) == right);
         if (t.Alongside && !mySide) return;
-        var color = mySide ? p.P.Danger : p.P.Defend;
-        int glow = mySide ? 255 : 110;
+        var color = mySide ? p.P.Danger : p.P.Warn;
+        double within = Math.Max(0.1, v.Options.Number("within"));
+        double k = mySide ? 1 : Math.Clamp(1 - t.Behind / within, 0.15, 1);
+        int glowA = (int)(255 * (0.25 + 0.65 * k));
+        var glow = right ? new RectangleF(bar.X - glowW, r.Y, glowW, r.Height) : new RectangleF(bar.Right, r.Y, glowW, r.Height);
+        p.Gradient(glow, right ? HudPalette.Alpha(color, 0) : HudPalette.Alpha(color, glowA / 2), right ? HudPalette.Alpha(color, glowA / 2) : HudPalette.Alpha(color, 0));
+        p.Fill(bar, color);
+        var arrows = parts[0];
+        float cx = right ? bar.X - 20 * d : bar.Right + 20 * d, size = 20 * d, step = 30 * d;
+        double phase = p.ReducedMotion ? 0 : v.Now * 2 % 1;
         for (int i = 0; i < 4; i++)
         {
-            float gw = (6 + i * 6) * d;
-            var halo = right ? new RectangleF(bar.X - gw, bar.Y, gw, bar.Height) : new RectangleF(bar.Right, bar.Y, gw, bar.Height);
-            p.Fill(halo, HudPalette.Alpha(color, (mySide ? 34 : 16) - i * (mySide ? 7 : 3)));
+            float cy = mySide ? arrows.Y + size + i * step : arrows.Bottom - size - (float)((i + phase) * step);
+            if (cy < arrows.Y + size / 2 || cy > arrows.Bottom - size / 2) continue;
+            double fade = mySide ? 1 - i * 0.25 : Math.Clamp((cy - arrows.Y) / Math.Max(1, arrows.Height), 0, 1);
+            int alpha = (int)(255 * Math.Clamp(fade * (0.4 + 0.6 * k), 0.15, 1));
+            Chevron(p, cx, cy, size, HudPalette.Alpha(color, alpha), mySide ? right ? 1 : 2 : 0);
         }
-        p.Fill(bar, HudPalette.Alpha(color, glow));
-        float cx = right ? bar.X - 18 * d : bar.Right + 18 * d, size = 20 * d, step = 30 * d;
-        float top = r.Y + 18 * d;
-        for (int i = 0; i < 3; i++)
-        {
-            int alpha = mySide ? 255 - i * 75 : 200 - i * 60;
-            float cy = mySide ? top + i * step : r.Bottom - 18 * d - (i + 1) * step - 60 * d;
-            if (cy < r.Y + 4 * d || cy > r.Bottom - 4 * d) continue;
-            Chevron(p, cx, cy + size / 2, size, HudPalette.Alpha(color, alpha), mySide ? right ? 1 : 2 : 0);
-        }
-        float tileW = r.Width - barW - 10 * d, numH = p.LineHeight(p.SmallBold), valH = p.LineHeight(p.Bold);
-        float tileH = numH + valH + 8 * d;
-        var tile = new RectangleF(right ? r.X + 2 * d : bar.Right + 8 * d, r.Bottom - tileH - 8 * d, tileW, tileH);
-        if (tile.Y < r.Y + 3 * step) return;
-        p.Fill(tile, p.Solid(mySide ? p.P.Danger : p.PanelColor, 235), p.CornerRadius(4));
-        var ink = mySide ? HudPalette.On(p.P.Danger) : p.P.Heading;
-        p.Text(CarNumber(f, t.Car), p.SmallBold, ink, new RectangleF(tile.X, tile.Y + 4 * d, tile.Width, numH), HAlign.Center, VAlign.Center, false);
-        var valBox = new RectangleF(tile.X, tile.Y + 4 * d + numH, tile.Width, valH);
-        if (mySide) p.Text(p.LabelText(t.Side == OvertakeSide.Both ? "Both" : right ? "Right" : "Left"), p.SmallBold, ink, valBox, HAlign.Center, VAlign.Center, false);
-        else p.Number(GapText(t), Units.S, p.Bold, p.P.Defend, valBox, HAlign.Center, VAlign.Center);
+        if (!tileFits) return;
+        var tile = parts[1];
+        p.Fill(tile, p.Solid(p.PanelColor, 235), p.CornerRadius(6));
+        p.Outline(new RectangleF(tile.X + 0.5f, tile.Y + 0.5f, tile.Width - 1, tile.Height - 1), HudPalette.Alpha(p.P.LineStrong, 170), 1, p.CornerRadius(6));
+        float y = tile.Y + 5 * d;
+        p.Text(CarNumber(f, t.Car), p.SmallBold, p.P.Heading, new RectangleF(tile.X, y, tile.Width, numH), HAlign.Center, VAlign.Center, false);
+        y += numH;
+        var valBox = new RectangleF(tile.X, y, tile.Width, valH);
+        if (mySide) p.Text(p.LabelText("Side"), p.Big, p.P.DangerText, valBox, HAlign.Center, VAlign.Center, false);
+        else p.Text(GapText(t), p.Big, p.P.WarnText, valBox, HAlign.Center, VAlign.Center, false);
+        y += valH;
+        string unit = mySide ? p.LabelText(t.Side == OvertakeSide.Both ? "Both" : right ? "Right" : "Left") : p.LabelText(Units.S + " behind");
+        p.Text(unit, p.Label, p.LabelColor, new RectangleF(tile.X, y, tile.Width, lineH), HAlign.Center, VAlign.Center, false);
+        y += lineH;
+        p.Text(p.LabelText(mySide ? "Hold line" : "Closing"), p.Label, mySide ? p.P.DangerText : p.P.WarnText, new RectangleF(tile.X, y, tile.Width, lineH), HAlign.Center, VAlign.Center, false);
     }
 
-    private static readonly string[] Tiles = { "Behind", "Gaining per lap", "Likely at" };
+    private static readonly string[] Tiles = { "Behind you", "Gaining a lap", "Likely reaches you" };
     private static readonly string[] CardParts = { "driver", "stats", "trend", "sectors" };
     private static readonly string[] CardTileParts = { "behind", "gain", "at" };
 
@@ -313,8 +368,8 @@ internal sealed class OvertakeWidget : HudWidget
         p.NeedWidth(260 * d);
         p.NeedBelow(p.HeaderBody(), body);
         string? stake = null;
-        if (threat is { } st && Overtake.AtStake(f, st.Car) is var (from, to)) stake = PooledText.Number("P", from, " → P", to);
-        var area = p.Header("Catching you", stake, p.P.Defend, body);
+        if (threat is { } st && Overtake.AtStake(f, st.Car) is var (from, to)) stake = PooledText.Number("P", from, " → P", to, " if they pass");
+        var area = p.Header("Catching you", stake, p.P.WarnText, body);
         if (threat is not { } t)
         {
             p.Text(WhenText(v), p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center);
@@ -333,8 +388,8 @@ internal sealed class OvertakeWidget : HudWidget
         string at = CatchAt(v, t, lap);
         Span<RectangleF> tiles = stackalloc RectangleF[3];
         p.Arrange(v, "overtake.card.tiles", new RectangleF(area.X, parts[1].Y, area.Width, tileH), true, gap, CardTileParts, stackalloc float[] { 0, 0, 0 }, tiles);
-        p.BoxedStat(tiles[0], Tiles[0], behind, t.Alongside ? p.P.DangerText : p.P.Defend, p.Big);
-        p.BoxedStat(tiles[1], Tiles[1], gain, t.GainPerLap(lap) is null ? p.P.Faint : p.P.Defend, p.Big);
+        p.BoxedStat(tiles[0], Tiles[0], behind, t.Alongside ? p.P.DangerText : p.P.WarnText, p.Big);
+        p.BoxedStat(tiles[1], Tiles[1], gain, t.GainPerLap(lap) is null ? p.P.Faint : p.P.Heading, p.Big);
         p.BoxedStat(tiles[2], Tiles[2], at, p.P.Heading, p.Big);
 
         FillDuel(v, t.Car);
@@ -344,13 +399,37 @@ internal sealed class OvertakeWidget : HudWidget
         var foot = new RectangleF(area.X, parts[3].Y, area.Width, footH);
         if (foot.Y > area.Y) p.Line(foot.X, MathF.Round(foot.Y) + 0.5f, foot.Right, MathF.Round(foot.Y) + 0.5f, p.P.Line, 1);
         var text = new RectangleF(foot.X, foot.Y + 4 * d, foot.Width, footH - 4 * d);
-        int best = -1;
-        double most = 0;
-        if (_duel.HasLastSectors)
-            for (int i = 0; i < _duel.Sectors; i++)
-                if (_duel.LastSector[i] > most) { most = _duel.LastSector[i]; best = i; }
-        if (best >= 0) p.Text(PooledText.Concat(PooledText.Number("", most, "0.00", Inv, " s faster than you in S"), PooledText.Number("", best + 1)), p.SmallBold, p.P.WarnText, text, HAlign.Left, VAlign.Center);
-        else p.Text("Not faster than you in any sector last lap", p.Small, p.P.Muted, text, HAlign.Left, VAlign.Center);
+        if (t.Alongside)
+        {
+            string side = t.Side switch { OvertakeSide.Left => "Alongside on your left", OvertakeSide.Right => "Alongside on your right", OvertakeSide.Both => "Alongside on both sides", _ => "Alongside" };
+            float sw = MathF.Ceiling(p.Measure(side, p.SmallBold) + 2);
+            p.Text(side, p.SmallBold, p.P.DangerText, new RectangleF(text.X, text.Y, Math.Min(sw, text.Width), text.Height), HAlign.Left, VAlign.Center, false);
+            p.Text("· hold your line", p.Small, p.P.Muted, RectangleF.FromLTRB(text.X + sw + 4 * d, text.Y, text.Right, text.Bottom), HAlign.Left, VAlign.Center);
+        }
+        else if (QuickerIn() is { } where)
+        {
+            const string lead = "Quicker than you in ";
+            float lw = MathF.Ceiling(p.Measure(lead, p.Small)), ww = MathF.Ceiling(p.Measure(where, p.SmallBold) + 2);
+            p.Text(lead, p.Small, p.P.Muted, new RectangleF(text.X, text.Y, Math.Min(lw + 2, text.Width), text.Height), HAlign.Left, VAlign.Center, false);
+            p.Text(where, p.SmallBold, p.P.Heading, new RectangleF(text.X + lw, text.Y, Math.Max(0, Math.Min(ww, text.Right - text.X - lw)), text.Height), HAlign.Left, VAlign.Center, false);
+            p.Text("last lap", p.Small, p.P.Muted, RectangleF.FromLTRB(text.X + lw + ww + 3 * d, text.Y, text.Right, text.Bottom), HAlign.Left, VAlign.Center);
+        }
+        else p.Text("Not quicker than you in any sector last lap", p.Small, p.P.Muted, text, HAlign.Left, VAlign.Center);
+    }
+
+    private string? QuickerIn()
+    {
+        if (!_duel.HasLastSectors) return null;
+        string? list = null, last = null;
+        for (int i = 0; i < _duel.Sectors; i++)
+        {
+            if (_duel.LastSector[i] <= 0.02) continue;
+            string name = PooledText.Number("S", i + 1);
+            if (last is not null) list = list is null ? last : PooledText.Concat(list, ", ", last);
+            last = name;
+        }
+        if (last is null) return null;
+        return list is null ? last : PooledText.Concat(list, " and ", last);
     }
 
     private static string CatchAt(HudView v, OvertakeThreat t, double? lap)
@@ -378,7 +457,7 @@ internal sealed class OvertakeWidget : HudWidget
         p.Tile(r);
         int n = _duel.HistoryCount;
         var labelBox = new RectangleF(r.X + 8 * d, r.Y + 3 * d, r.Width - 16 * d, p.LineHeight(p.Label));
-        p.Text(p.LabelText(n >= 2 ? "Gap at the line" : "Gap at the line shows after a lap"), p.Label, p.LabelColor, labelBox, HAlign.Left, VAlign.Center);
+        p.Text(p.LabelText(n >= 2 ? PooledText.Number("Gap at the line, last ", n, " laps") : "Gap at the line shows after a lap"), p.Label, p.LabelColor, labelBox, HAlign.Left, VAlign.Center);
         if (n < 2) return;
         double lo = double.PositiveInfinity, hi = double.NegativeInfinity;
         for (int i = 0; i < n; i++)
@@ -403,14 +482,16 @@ internal sealed class OvertakeWidget : HudWidget
         var g = p.G;
         var old = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var pen = p.Pen(p.P.Defend, 2.5f * d);
+        var pen = p.Pen(p.P.Warn, 2.2f * d);
+        if (p.P.Dark) for (int i = 1; i < n; i++) g.DrawLine(p.Pen(HudPalette.Alpha(p.P.Warn, 50), 5 * d), _spark[i - 1], _spark[i]);
         for (int i = 1; i < n; i++) g.DrawLine(pen, _spark[i - 1], _spark[i]);
         g.SmoothingMode = old;
         var last = _spark[n - 1];
-        p.Dot(last.X, last.Y, 4 * d, p.P.Defend);
+        p.Dot(last.X, last.Y, 4.5f * d, p.P.Bg);
+        p.Dot(last.X, last.Y, 3.5f * d, p.P.Warn);
         float th = p.LineHeight(tagFont);
         p.Text(first, tagFont, p.P.Muted, new RectangleF(r.X + 4 * d, _spark[0].Y - th / 2, labelW, th), HAlign.Right, VAlign.Center, false);
         string now = PooledText.Number("", Math.Abs(_duel.HistoryGap[n - 1]), "0.0", Inv, " " + Units.S);
-        p.Text(now, tagFont, p.P.Defend, new RectangleF(last.X + 6 * d, last.Y - th / 2, labelW, th), HAlign.Left, VAlign.Center, false);
+        p.Text(now, tagFont, p.P.WarnText, new RectangleF(last.X + 6 * d, last.Y - th / 2, labelW, th), HAlign.Left, VAlign.Center, false);
     }
 }

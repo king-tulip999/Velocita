@@ -63,7 +63,7 @@ internal sealed partial class InputsWidget : HudWidget
     public static SizeF Natural(HudOptions o)
     {
         var on = Parse(o);
-        return o.Choice("style") == Bare ? BareSize(on) : DialSize(on, o.Columns("extras").Count > 0);
+        return Padded(o.Choice("style") == Bare ? BareSize(on) : DialSize(on, o.Columns("extras").Count > 0));
     }
 
     private struct Sample
@@ -289,12 +289,19 @@ internal sealed partial class InputsWidget : HudWidget
     {
         var sc = live.Scale;
         int lit = LitLights(live.Rpm, sc.First, sc.Shift, count);
-        bool shifting = live.Rpm is { } rpm && rpm >= sc.Shift;
-        bool dark = live.Limiter && !FlashOn(p, live.Now, LimiterHz);
-        var on = shifting ? ShiftColor(p) : p.P.Text;
-        var off = HudPalette.Alpha(p.P.Muted, 46);
-        float w = (r.Width - gap * (count - 1)) / count;
+        bool flash = live.Limiter && FlashOn(p, live.Now, LimiterHz);
+        bool glow = p.P.Dark && !p.ReducedGlow;
+        var off = HudPalette.Alpha(p.P.Muted, 40);
+        float w = (r.Width - gap * (count - 1)) / count, radius = Round(p, Math.Min(S(2), Math.Min(w, r.Height) / 2));
+        int green = (int)Math.Round(count * 5 / 12.0), amber = (int)Math.Round(count * 9 / 12.0);
         for (int i = 0; i < count; i++)
-            p.Fill(new RectangleF(r.X + i * (w + gap), r.Y, w, r.Height), i < lit && !dark ? on : off, Round(p, Math.Min(S(3), Math.Min(w, r.Height) / 2)));
+        {
+            var box = new RectangleF(r.X + i * (w + gap), r.Y, w, r.Height);
+            if (!live.Limiter && i >= lit) { p.Fill(box, off, radius); continue; }
+            var c = flash ? p.P.Attack : i < green ? p.P.Good : i < amber ? p.P.Warn : p.P.Danger;
+            if (glow) p.Glow(box, c, radius);
+            p.Fill(box, c, radius);
+        }
     }
+
 }

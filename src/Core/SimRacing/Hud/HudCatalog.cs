@@ -57,7 +57,7 @@ internal static class HudCatalog
         new("events", "Race events", "A timeline of flags, pit stops, places gained or lost, incidents and best laps.", 320, 200, () => new EventsWidget())
             { MinW = 300, MinH = 130, DefaultHz = 2, Options = EventsWidget.Options, Editor = Editors.EventsEditor.Def },
         new("incidents", "Incident log", "Your incidents against the limit: as a budget bar with the latest ones, chips, a single line or a timeline of the race.", 400, 220, () => new IncidentsWidget())
-            { MinW = 240, MinH = 90, DefaultHz = 10, Options = IncidentsWidget.Options, Editor = Editors.IncidentsEditor.Def,
+            { MinW = 240, MinH = 40, DefaultHz = 10, Options = IncidentsWidget.Options, Editor = Editors.IncidentsEditor.Def,
               Limits = "Light contact gives no points, so iRacing doesn't report it. Incidents are named from their points; the log starts when the overlay first sees the session." },
         new("inputs", "Inputs", "Throttle, brake, clutch and steering with gear, speed and RPM: a gear dial with pedal bars, a trace and an RPM bar, or the gear dial and trace alone, with extra fields to pick.", 436, 96, () => new InputsWidget())
             { MinW = 225, MinH = 50, DefaultHz = 30, Options = InputsWidget.Options, Editor = Editors.InputsEditor.Def, Natural = InputsWidget.Natural,

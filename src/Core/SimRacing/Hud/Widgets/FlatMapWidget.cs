@@ -46,8 +46,14 @@ internal sealed class FlatMapWidget : HudWidget
 
     private const float StripDot = 7, AroundDot = 6.5f, LaneDot = 6.5f, ProfileDot = 6, BarDot = 5;
     private const float TrackWidth = 6, PitWidth = 3;
-    private const float StripTrackY = 36, StripPitY = 22, StripHeight = 79, LabelAbove = 17;
-    private const float AroundTrackY = 38, AroundGapY = 20, AroundHeight = 79;
+    private const float StripTrackY = 26, StripPitY = 20, StripRow = 13, StripBand = 54, LabelAbove = 17;
+    private const float AroundRow = 14, AroundBand = 52, AroundTagY = 19;
+    private static readonly string[] StripParts = { "turns", "track", "sectors" }, AroundParts = { "turns", "track", "legend" }, ProfileParts = { "track", "sectors" };
+    private readonly float[] _sizes = new float[3];
+    private readonly RectangleF[] _boxes = new RectangleF[3];
+    private readonly MapMarks _marks = new();
+    private (int Ahead, int Behind) _rivals = (-1, -1);
+    private readonly List<RectangleF> _tags = new();
     private const float LaneLabel = 40, LaneGap = 6, LanePad = 4, LaneHeight = 107f / 3;
     private const float ProfileHeight = 101, ProfileAmp = 0.3f, ProfileDrop = 4, ProfileLabel = 15;
     private const float BarHeight = 34, UprightWidth = 64, UprightEnd = 16;
@@ -87,8 +93,10 @@ internal sealed class FlatMapWidget : HudWidget
     private readonly MapMarker _me = new();
     private readonly List<(int Turn, RectangleF Box)> _turnQueue = new();
     private float _lanesTop;
+    private int _myClass = -1;
 
     private string _style = Strip;
+    private double _now;
     private bool _upright;
     private float _x0, _x1, _y, _pitY, _cx, _halfW, _mid, _amp, _top, _bottom;
     private double _myPct, _range;
@@ -100,6 +108,7 @@ internal sealed class FlatMapWidget : HudWidget
     {
         _dash?.Dispose();
         _dash = null;
+        _marks.Dispose();
     }
 
     public override void Draw(HudPainter p, HudView v)
@@ -119,6 +128,8 @@ internal sealed class FlatMapWidget : HudWidget
         _edgeW = (float)v.Options.Number("edgeWidth") * d;
         (_trackColor, _edgeColor) = MapTrackLook.Colors(p, v.Options);
         _startLine = v.Options.Bool("startLine");
+        _rivals = bar ? (-1, -1) : Rivals.Of(v);
+        _now = v.Now;
         _labels.Clear();
         _turnQueue.Clear();
         RectangleF area;
@@ -141,7 +152,8 @@ internal sealed class FlatMapWidget : HudWidget
         if (_style == Lanes) MyLaneLine(p);
         Cars(p, v, dot);
         TurnTexts(p);
-        if (_style == Around) AroundMarks(p, v, dot);
+        if (_style == Around) AroundMarks(p, v);
+        else if (_style == Strip) StripTags(p, v);
     }
 
     private static float Centred(RectangleF area, float content) => area.Y + Math.Max(0, (area.Height - content) / 2);
@@ -236,34 +248,54 @@ internal sealed class FlatMapWidget : HudWidget
     private void LayoutStrip(HudPainter p, HudView v, RectangleF area)
     {
         float d = p.Density;
-        p.NeedBelow(area, StripHeight * d);
+        bool turns = v.Options.Bool("turns") && _turnPct.Length > 0, marks = v.Options.Bool("sectors");
+        var sectors = v.Frame.Session.Sectors;
+        _sizes[0] = turns ? StripRow * d : -1;
+        _sizes[1] = StripBand * d;
+        _sizes[2] = marks && sectors.Count > 1 ? StripRow * d : -1;
+        float total = 0;
+        for (int i = 0; i < 3; i++) if (_sizes[i] > 0) total += _sizes[i] + 2 * d;
+        p.NeedBelow(area, total);
+        float top = Centred(area, total);
+        p.Arrange(v, "flatmap.strip", new RectangleF(area.X, top, area.Width, total), false, 2 * d, StripParts, _sizes.AsSpan(0, 3), _boxes.AsSpan(0, 3));
+        var band = _boxes[1];
         _x0 = area.X + 14 * d;
         _x1 = area.Right - 14 * d;
-        _y = Centred(area, StripHeight * d) + StripTrackY * d;
+        _y = band.Y + StripTrackY * d;
         _pitY = _y + StripPitY * d;
-        if (v.Options.Bool("turns"))
-            for (int i = 0; i < _turnPct.Length; i++) TurnText(p, i, X(_turnPct[i]), _y - LabelAbove * d);
+        if (turns)
+            for (int i = 0; i < _turnPct.Length; i++) TurnText(p, i, X(_turnPct[i]), _boxes[0].Y + _boxes[0].Height / 2);
         bool pitShown = v.Options.Bool("pit") && _pitSpan is not null;
         if (pitShown) PitLane(p, _pitSpan!.Value);
         Track(p, _x0, _y, _x1, _y);
-        var sectors = v.Frame.Session.Sectors;
-        bool marks = v.Options.Bool("sectors");
+        Driven(p, _x0, X(_myPct), _y);
         if (marks)
             foreach (var s in sectors)
                 if (s.StartPct is > 0 and < 1) Tick(p, MathF.Round(X(s.StartPct)) + 0.5f, _y, 8);
         StartLine(p, _x0, _y, 9);
-        if (marks && sectors.Count > 1)
+        if (_sizes[2] > 0) SectorLabels(p, sectors, _boxes[2]);
+    }
+
+    private void SectorLabels(HudPainter p, IReadOnlyList<SectorEntry> sectors, RectangleF row)
+    {
+        var font = p.Tiny;
+        float d = p.Density, h = p.LineHeight(font);
+        for (int i = 0; i < sectors.Count; i++)
         {
-            var font = p.Tiny;
-            float h = p.LineHeight(font);
-            float ly = pitShown ? _pitY + PitWidth * d / 2 + 2 * d : _pitY + d - h / 2;
-            for (int i = 0; i < sectors.Count; i++)
-            {
-                string label = SectorLabel(i);
-                float x = X(Math.Clamp(sectors[i].StartPct, 0, 0.999999)) + 4 * d;
-                p.Text(label, font, p.P.Faint, new RectangleF(x, ly, p.Measure(label, font) + 2, h), HAlign.Left, VAlign.Top, false);
-            }
+            string label = SectorLabel(i);
+            float x = X(Math.Clamp(sectors[i].StartPct, 0, 0.999999)) + 4 * d;
+            p.Text(label, font, p.P.Faint, new RectangleF(x, row.Y + (row.Height - h) / 2, p.Measure(label, font) + 2, h), HAlign.Left, VAlign.Top, false);
         }
+    }
+
+    private void Driven(HudPainter p, float from, float to, float y)
+    {
+        float w = MathF.Round(to - from);
+        if (w < 2) return;
+        var r = new RectangleF(from, y - _trackW / 2, w, _trackW);
+        float radius = _trackW / 2;
+        p.Glow(r, p.P.Accent, radius);
+        p.Gradient(r, HudPalette.Alpha(p.P.Accent, 20), HudPalette.Alpha(p.P.Accent, 170), radius);
     }
 
     private static readonly string[] SectorNames = Enumerable.Range(1, 12).Select(i => "S" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
@@ -301,65 +333,103 @@ internal sealed class FlatMapWidget : HudWidget
     {
         float d = p.Density;
         _range = v.Options.Choice("range") switch { "quarter" => 0.25, "eighth" => 0.125, _ => 0.5 };
-        p.NeedBelow(area, AroundHeight * d);
+        bool turns = v.Options.Bool("turns") && _turnPct.Length > 0;
+        _sizes[0] = turns ? AroundRow * d : -1;
+        _sizes[1] = AroundBand * d;
+        _sizes[2] = AroundRow * d;
+        float total = 0;
+        for (int i = 0; i < 3; i++) if (_sizes[i] > 0) total += _sizes[i] + 2 * d;
+        p.NeedBelow(area, total);
+        float top = Centred(area, total);
+        p.Arrange(v, "flatmap.around", new RectangleF(area.X, top, area.Width, total), false, 2 * d, AroundParts, _sizes.AsSpan(0, 3), _boxes.AsSpan(0, 3));
         _cx = area.X + area.Width / 2;
         _halfW = Math.Max(1, area.Width / 2 - 14 * d);
-        _y = Centred(area, AroundHeight * d) + AroundTrackY * d;
+        _y = _boxes[1].Y + _boxes[1].Height / 2;
         Track(p, _cx - _halfW, _y, _cx + _halfW, _y);
-        if (v.Options.Bool("turns"))
+        if (turns)
             for (int i = 0; i < _turnPct.Length; i++)
             {
                 double dd = FieldOrder.Wrap(_turnPct[i], _myPct);
-                if (Math.Abs(dd) < _range * 0.96) TurnText(p, i, AroundX(dd), _y - LabelAbove * d);
+                if (Math.Abs(dd) < _range * 0.96) TurnText(p, i, AroundX(dd), _boxes[0].Y + _boxes[0].Height / 2);
             }
         double sf = FieldOrder.Wrap(0, _myPct);
         if (Math.Abs(sf) < _range * 0.98) StartLine(p, AroundX(sf), _y, 9);
+        var legend = _boxes[2];
+        var font = p.Tiny;
+        float h = p.LineHeight(font), cy = legend.Y + legend.Height / 2, tri = 3.5f * d, x0 = _cx - _halfW, x1 = _cx + _halfW;
+        string behind = p.LabelText("Behind"), ahead = p.LabelText("Ahead");
+        float aw = p.Measure(ahead, font) + 2;
+        Arrow(p, x0 + tri, cy, -tri);
+        p.Text(behind, font, p.P.Faint, new RectangleF(x0 + tri * 2 + 4 * d, cy - h / 2, p.Measure(behind, font) + 2, h), HAlign.Left, VAlign.Center, false);
+        Arrow(p, x1 - tri, cy, tri);
+        p.Text(ahead, font, p.P.Faint, new RectangleF(x1 - tri * 2 - 4 * d - aw, cy - h / 2, aw, h), HAlign.Left, VAlign.Center, false);
+    }
+
+    private void Arrow(HudPainter p, float x, float y, float size)
+    {
+        _marker[0] = new PointF(x + size, y);
+        _marker[1] = new PointF(x - size, y - Math.Abs(size));
+        _marker[2] = new PointF(x - size, y + Math.Abs(size));
+        p.G.FillPolygon(p.Brush(p.P.Faint), _marker);
     }
 
     private float AroundX(double dd) => _cx + (float)(dd / _range) * _halfW;
 
-    private void AroundMarks(HudPainter p, HudView v, float dot)
+    private void AroundMarks(HudPainter p, HudView v)
     {
         var f = v.Frame;
         float d = p.Density;
+        var youFont = p.Font(10f, true);
+        string you = p.LabelText("You");
+        float yh = p.LineHeight(youFont), yw = p.Measure(you, youFont) + 4;
+        var youBox = new RectangleF(_cx - yw / 2, _y - AroundTagY * d - yh / 2, yw, yh);
+        p.Text(you, youFont, p.P.AccentText, youBox, HAlign.Center, VAlign.Center, false);
         int me = f.PlayerCarIdx;
-        if (v.Options.Bool("gaps") && me >= 0 && me < TelemetryFrame.MaxCars)
-        {
-            int ahead = -1, behind = -1;
-            double aheadD = double.MaxValue, behindD = double.MaxValue;
+        if (!v.Options.Bool("gaps") || me < 0 || me >= TelemetryFrame.MaxCars) return;
+        _tags.Clear();
+        _tags.Add(youBox.Inflated(6 * d, 2 * d));
+        for (int pass = 0; pass < 2; pass++)
             for (int car = 0; car < TelemetryFrame.MaxCars; car++)
             {
-                if (car == me || f.CarLapDistPct[car] < 0 || !f.Session.ByCar.TryGetValue(car, out var driver) || !driver.Races || !v.ClassShown(car)) continue;
+                bool rival = car == _rivals.Ahead || car == _rivals.Behind;
+                if (rival != (pass == 0) || car == me || f.CarLapDistPct[car] < 0 || !f.Session.ByCar.TryGetValue(car, out var driver) || !driver.Races || !v.ClassShown(car)) continue;
                 double dd = FieldOrder.Wrap(f.CarLapDistPct[car], _myPct);
-                if (Math.Abs(dd) > _range) continue;
-                if (dd > 0 && dd < aheadD) { aheadD = dd; ahead = car; }
-                if (dd < 0 && -dd < behindD) { behindD = -dd; behind = car; }
+                if (Math.Abs(dd) > _range * 0.98 || FieldOrder.GapSeconds(f, me, car, v.Race.Profile) is not { } gap) continue;
+                if (!rival && Math.Abs(gap) >= TagWithin) continue;
+                string text = PooledText.Concat(PooledText.Concat("#", driver.CarNumber, " "), RaceFormat.Gap(-gap, 1));
+                float x = AroundX(dd), w = MapMarks.TagWidth(p, text), th = MapMarks.TagHeight(p);
+                bool placed = false;
+                for (int side = 0; side < 2 && !placed; side++)
+                {
+                    float cy = _y + (side == 0 ? AroundTagY : -AroundTagY) * d;
+                    var box = new RectangleF(x - w / 2, cy - th / 2, w, th);
+                    bool hit = false;
+                    foreach (var t in _tags) if (t.IntersectsWith(box)) { hit = true; break; }
+                    if (hit) continue;
+                    _tags.Add(box);
+                    var bg = car == _rivals.Ahead ? p.P.Attack : car == _rivals.Behind ? p.P.Defend : HudPalette.Alpha(p.P.Heading, 215);
+                    MapMarks.Tag(p, x, cy, text, bg, HAlign.Center);
+                    placed = true;
+                }
             }
-            var font = p.SmallBold;
-            string? front = Gap(v, ahead), back = Gap(v, behind);
-            float fw = front is null ? 0 : p.Measure(front, font) + 4, bw = back is null ? 0 : p.Measure(back, font) + 4;
-            float fx = AroundX(aheadD) - fw / 2, bx = AroundX(-behindD) - bw / 2;
-            float clash = front is not null && back is not null ? bx + bw + 4 * d - fx : 0;
-            if (clash > 0)
-            {
-                fx += clash / 2;
-                bx -= clash / 2;
-            }
-            float h = p.LineHeight(font), gy = _y + AroundGapY * d - h / 2;
-            if (front is not null) p.Text(front, font, p.P.Text, new RectangleF(fx, gy, fw, h), HAlign.Center, VAlign.Center, false);
-            if (back is not null) p.Text(back, font, p.P.Muted, new RectangleF(bx, gy, bw, h), HAlign.Center, VAlign.Center, false);
-        }
-        float tip = _y + 28 * d;
-        _marker[0] = new PointF(_cx - 5 * d, tip + 6 * d);
-        _marker[1] = new PointF(_cx + 5 * d, tip + 6 * d);
-        _marker[2] = new PointF(_cx, tip);
-        p.G.FillPolygon(p.Brush(p.P.Accent), _marker);
     }
 
-    private static string? Gap(HudView v, int car)
+    private const double TagWithin = 4;
+
+    private void StripTags(HudPainter p, HudView v)
     {
         var f = v.Frame;
-        return car >= 0 && FieldOrder.GapSeconds(f, f.PlayerCarIdx, car, v.Race.Profile) is { } gap ? RaceFormat.Gap(gap, 1) : null;
+        int me = f.PlayerCarIdx;
+        if (!v.Options.Bool("gaps") || me < 0 || me >= TelemetryFrame.MaxCars) return;
+        float d = p.Density;
+        for (int k = 0; k < 2; k++)
+        {
+            int car = k == 0 ? _rivals.Ahead : _rivals.Behind;
+            if (car < 0 || f.CarLapDistPct[car] < 0 || f.CarOnPitRoad[car] || FieldOrder.GapSeconds(f, me, car, v.Race.Profile) is not { } gap) continue;
+            float x = X(f.CarLapDistPct[car]), w = MapMarks.TagWidth(p, RaceFormat.Gap(-gap, 1)) + 12 * d;
+            x = Math.Clamp(x, _x0 + w / 2 - 10 * d, _x1 - w / 2 + 10 * d);
+            MapMarks.Tag(p, x, _y + (k == 0 ? 18 : -18) * d, PooledText.Concat(RaceFormat.Gap(-gap, 1), " " + Services.CapsUnits.S), k == 0 ? p.P.Attack : p.P.Defend, HAlign.Center);
+        }
     }
 
     private void LayoutLanes(HudPainter p, HudView v, RectangleF area)
@@ -367,11 +437,11 @@ internal sealed class FlatMapWidget : HudWidget
         float d = p.Density;
         var s = v.Frame.Session;
         BuildLanes(v, s);
+        _myClass = FieldOrder.ClassOf(v.Frame, v.Frame.PlayerCarIdx < 0 ? 0 : v.Frame.PlayerCarIdx);
         int count = Math.Max(1, _laneName.Count);
         float laneH = LaneHeight * d;
         p.NeedBelow(area, laneH * count + LanePad * d);
         _lanesTop = Centred(area, laneH * count + LanePad * d);
-        var font = p.Font(10.5f, true);
         Span<RectangleF> cols = stackalloc RectangleF[2];
         p.Arrange(v, "flatmap.lanes", RectangleF.FromLTRB(area.X + 4 * d, area.Y, area.Right - 12 * d, area.Bottom), true, LaneGap * d, LaneParts, stackalloc float[] { LaneLabel * d, 0 }, cols);
         float labelX = cols[0].X;
@@ -382,8 +452,15 @@ internal sealed class FlatMapWidget : HudWidget
             float y = _lanesTop + laneH * i + laneH / 2;
             _laneY[i] = y;
             if (i < _laneName.Count)
-                p.Text(_laneName[i], font, p.ClassColor(s, _laneClass[i]), new RectangleF(labelX, y - laneH / 2, cols[0].Width, laneH));
+            {
+                var cc = p.ClassColor(s, _laneClass[i]);
+                float tw = Math.Min(cols[0].Width, MapMarks.TagWidth(p, _laneName[i]));
+                var tag = new RectangleF(labelX, y - MapMarks.TagHeight(p) / 2, tw, MapMarks.TagHeight(p));
+                p.Fill(tag, cc, Math.Min(4 * d, tag.Height / 2));
+                p.Text(_laneName[i], MapMarks.TagFont(p), HudPalette.On(cc), tag, HAlign.Center, VAlign.Center);
+            }
             Track(p, _x0, y, _x1, y);
+            if (i < _laneClass.Count && _laneClass[i] == _myClass) Driven(p, _x0, X(_myPct), y);
             StartLine(p, _x0, y, 7);
         }
     }
@@ -429,8 +506,14 @@ internal sealed class FlatMapWidget : HudWidget
         float strength = (float)(v.Options.Number("bend") / 100);
         _amp = ProfileHeight * ProfileAmp * d * strength;
         float height = ProfileHeight * d + Math.Max(0, _amp - ProfileHeight * ProfileAmp * d) * 2;
+        var sectors = v.Frame.Session.Sectors;
+        bool marks = v.Options.Bool("sectors") && sectors.Count > 1;
+        _sizes[0] = marks ? height - StripRow * d : height;
+        _sizes[1] = marks ? StripRow * d : -1;
         p.NeedBelow(area, height);
-        _mid = Centred(area, height) + height / 2 + ProfileDrop * d;
+        p.Arrange(v, "flatmap.profile", new RectangleF(area.X, Centred(area, height), area.Width, height), false, 0, ProfileParts, _sizes.AsSpan(0, 2), _boxes.AsSpan(0, 2));
+        _mid = _boxes[0].Y + _boxes[0].Height / 2 + ProfileDrop * d;
+        if (marks) _amp = Math.Min(_amp, _boxes[0].Height / 2 - 6 * d);
         _x0 = area.X + 14 * d;
         _x1 = area.Right - 14 * d;
         var key = (_x0, _x1, _mid, _amp, (float[]?)_bends);
@@ -448,6 +531,12 @@ internal sealed class FlatMapWidget : HudWidget
         if (_edgeW > 0) p.G.DrawLines(p.Pen(_edgeColor, _trackW + 2 * _edgeW), _profile);
         p.G.DrawLines(p.Pen(_trackColor, _trackW), _profile);
         StartLine(p, _x0, ProfileY(0), 9);
+        if (marks)
+        {
+            foreach (var sec in sectors)
+                if (sec.StartPct is > 0 and < 1) Tick(p, MathF.Round(X(sec.StartPct)) + 0.5f, ProfileY(sec.StartPct), 7);
+            SectorLabels(p, sectors, _boxes[1]);
+        }
         if (v.Options.Bool("turns"))
             for (int i = 0; i < _turnPct.Length; i++)
             {
@@ -469,6 +558,7 @@ internal sealed class FlatMapWidget : HudWidget
             _x0 = area.X + 16 * d;
             _x1 = area.Right - 16 * d;
             Track(p, _x0, _y, _x1, _y);
+            Driven(p, _x0, X(_myPct), _y);
             foreach (var s in v.Frame.Session.Sectors)
                 if (s.StartPct is > 0 and < 1) Tick(p, MathF.Round(X(s.StartPct)) + 0.5f, _y, 6);
             StartLine(p, _x0, _y, 7);
@@ -483,6 +573,8 @@ internal sealed class FlatMapWidget : HudWidget
         _bottom = area.Bottom - UprightEnd * d;
         _top = area.Y + UprightEnd * d;
         Track(p, _cx, _bottom, _cx, _top);
+        float done = UprightY(_myPct);
+        if (_bottom - done > 2) p.Fill(new RectangleF(_cx - _trackW / 2, done, _trackW, _bottom - done), HudPalette.Alpha(p.P.Accent, 140), _trackW / 2);
         if (_startLine)
         {
             float r = Reach(p, 9, 3);
@@ -570,14 +662,19 @@ internal sealed class FlatMapWidget : HudWidget
                 int laps = lapColors && !mine ? MapWidget.LapDiff(f, car, pct, _myPct, myDist) : 0;
                 if (mine)
                 {
+                    float halo = MapMarker.Outer(r, d);
+                    MapMarks.Pulse(p, x, y, halo, p.P.AccentText, _now);
+                    if (p.P.Dark && !p.ReducedGlow) p.Dot(x, y, halo + 3 * d, HudPalette.Alpha(p.P.Accent, 50));
                     _me.Draw(p, x, y, r, _upright ? 0 : 1, _upright ? -1 : 0, color);
-                    r = MapMarker.Outer(r, d);
+                    r = halo;
                 }
                 else
                 {
                     if (laps != 0) p.Dot(x, y, r + 2 * d, laps > 0 ? p.P.Lapping : p.P.Lapped);
                     else p.Dot(x, y, r + d, p.P.Bg);
                     p.Dot(x, y, r, color);
+                    if (car == _rivals.Ahead) MapMarks.Ring(p, x, y, r + 3.5f * d, p.P.Attack, 2 * d);
+                    else if (car == _rivals.Behind) MapMarks.Ring(p, x, y, r + 3.5f * d, p.P.Defend, 2 * d);
                 }
                 _dotX[n] = x;
                 _dotY[n] = y;

@@ -511,19 +511,49 @@ internal sealed class HudPainter : IDisposable
             r = RectangleF.FromLTRB(r.Left, r.Top, r.Right, Bounds.Bottom);
         if (radius <= 0.5f)
         {
-            if (alpha > 0) FillFresh(Brush(HudPalette.Alpha(PanelColor, alpha)), r);
+            if (alpha > 0) FillFresh(PanelBrush(r.Y, r.Height, alpha), r);
             if (Look.Outline) _panels.Add((new RectangleF(r.X + _inset.X, r.Y + _inset.Y, r.Width, r.Height), HudPalette.Alpha(P.LineStrong, Math.Max(60, alpha * 2 / 3))));
+            PanelSheen(r, alpha, 0);
             return;
         }
         var path = Shape(new SizeF(r.Width - 1, r.Height - 1), radius);
         float ox = r.X + 0.5f, oy = r.Y + 0.5f;
         G.TranslateTransform(ox, oy);
-        if (alpha > 0) G.FillPath(Brush(HudPalette.Alpha(PanelColor, alpha)), path);
+        if (alpha > 0) G.FillPath(PanelBrush(0, r.Height - 1, alpha), path);
         if (Look.Outline)
         {
             G.DrawPath(Pen(HudPalette.Alpha(P.LineStrong, Math.Max(60, alpha * 2 / 3)), 1), path);
         }
         G.TranslateTransform(-ox, -oy);
+        PanelSheen(r, alpha, radius);
+    }
+
+    private readonly Dictionary<(float, float, int, int), LinearGradientBrush> _panelBrushes = new();
+
+    public Color PanelTop => HudPalette.Mix(PanelColor, P.Dark ? Color.White : Color.Black, P.Dark ? 0.065 : 0.02);
+
+    private Brush PanelBrush(float y, float height, int alpha)
+    {
+        var top = HudPalette.Alpha(PanelTop, alpha);
+        var bottom = HudPalette.Alpha(PanelColor, alpha);
+        var key = (MathF.Round(y, 1), MathF.Round(height, 1), top.ToArgb(), bottom.ToArgb());
+        if (_panelBrushes.TryGetValue(key, out var brush)) return brush;
+        if (_panelBrushes.Count >= 64) { foreach (var b in _panelBrushes.Values) b.Dispose(); _panelBrushes.Clear(); }
+        brush = new LinearGradientBrush(new PointF(0, key.Item1 - 0.5f), new PointF(0, key.Item1 + Math.Max(1, key.Item2) + 0.5f), top, bottom) { WrapMode = WrapMode.TileFlipY };
+        return _panelBrushes[key] = brush;
+    }
+
+    private void PanelSheen(RectangleF r, int alpha, float radius)
+    {
+        if (!P.Dark || alpha < 40 || r.Width < 24) return;
+        float inset = Math.Max(radius, 6);
+        var line = new RectangleF(r.X + inset, r.Y + 0.5f, r.Width - inset * 2, 1 / _scale);
+        if (line.Width <= 0) return;
+        var c = HudPalette.Alpha(Color.White, Math.Min(34, alpha / 7));
+        float fade = Math.Min(line.Width / 3, 40);
+        Gradient(new RectangleF(line.X, line.Y, fade, line.Height), HudPalette.Alpha(c, 0), c);
+        Fill(new RectangleF(line.X + fade, line.Y, line.Width - fade * 2, line.Height), c);
+        Gradient(new RectangleF(line.Right - fade, line.Y, fade, line.Height), c, HudPalette.Alpha(c, 0));
     }
 
     private const int MaxLoose = 16;
@@ -541,7 +571,7 @@ internal sealed class HudPainter : IDisposable
         _loose.Add(placed);
     }
 
-    private void FillFresh(SolidBrush brush, RectangleF r)
+    private void FillFresh(Brush brush, RectangleF r)
     {
         var placed = new RectangleF(r.X + _inset.X, r.Y + _inset.Y, r.Width, r.Height);
         bool untouched = !_paintedAnywhere;
@@ -593,19 +623,22 @@ internal sealed class HudPainter : IDisposable
         _g.TranslateTransform(-r.X, -r.Y);
     }
 
-    private readonly Dictionary<(int, int, float), LinearGradientBrush> _gradients = new();
+    private readonly Dictionary<(int, int), LinearGradientBrush> _gradients = new();
 
-    public void Gradient(RectangleF r, Color from, Color to)
+    public void Gradient(RectangleF r, Color from, Color to, float radius = 0)
     {
         if (r.Width <= 0 || r.Height <= 0) return;
-        var key = (from.ToArgb(), to.ToArgb(), MathF.Round(r.Width, 1));
+        var key = (from.ToArgb(), to.ToArgb());
         if (!_gradients.TryGetValue(key, out var brush))
         {
             if (_gradients.Count >= 64) { foreach (var x in _gradients.Values) x.Dispose(); _gradients.Clear(); }
-            brush = _gradients[key] = new LinearGradientBrush(new PointF(0, 0), new PointF(key.Item3, 0), from, to) { WrapMode = WrapMode.TileFlipX };
+            brush = _gradients[key] = new LinearGradientBrush(new PointF(0, 0), new PointF(1, 0), from, to) { WrapMode = WrapMode.TileFlipX };
         }
+        brush.ResetTransform();
+        brush.ScaleTransform(r.Width, 1);
         G.TranslateTransform(r.X, r.Y);
-        G.FillRectangle(brush, 0, 0, r.Width, r.Height);
+        if (radius > 0.5f) G.FillPath(brush, Shape(r.Size, radius));
+        else G.FillRectangle(brush, 0, 0, r.Width, r.Height);
         G.TranslateTransform(-r.X, -r.Y);
     }
 
@@ -696,9 +729,36 @@ internal sealed class HudPainter : IDisposable
 
     public void Bar(RectangleF r, double value, Color fill, Color? track = null)
     {
-        Fill(r, track ?? HudPalette.Alpha(P.LineStrong, 110), Corner(Math.Min(3, r.Height / 2)));
+        float radius = Corner(Math.Min(3, r.Height / 2));
+        Fill(r, track ?? HudPalette.Alpha(P.LineStrong, 110), radius);
         float w = (float)(Math.Clamp(value, 0, 1) * r.Width);
-        if (w > 0.5f) Fill(new RectangleF(r.X, r.Y, w, r.Height), fill, Corner(Math.Min(3, r.Height / 2)));
+        if (w <= 0.5f) return;
+        var lit = new RectangleF(r.X, r.Y, w, r.Height);
+        Glow(lit, fill, radius);
+        LitFill(lit, fill, radius);
+    }
+
+    public void Glow(RectangleF r, Color c, float radius = 0)
+    {
+        if (!P.Dark || ReducedGlow) return;
+        Fill(r.Inflated(2, 2), HudPalette.Alpha(c, 26), radius + 2);
+        Fill(r.Inflated(1, 1), HudPalette.Alpha(c, 46), radius + 1);
+    }
+
+    public void YouRow(RectangleF row)
+    {
+        var deep = HudPalette.Deep(P.RowTint, 0.25f, 0.8f);
+        var left = Solid(HudPalette.Mix(deep, P.Player, 0.45), 240);
+        var right = Solid(HudPalette.Mix(deep, PanelColor, 0.3), 240);
+        Gradient(Snap(row), left, right);
+    }
+
+    public bool ReducedGlow { get; set; }
+
+    public void LitFill(RectangleF r, Color c, float radius = 0)
+    {
+        if (r.Width < 6) { Fill(r, c, radius); return; }
+        Gradient(r, HudPalette.Mix(c, Color.Black, 0.32), c, radius);
     }
 
     public void Pill(RectangleF r, string text, Color bg, Font font, Color? fg = null)
@@ -933,8 +993,12 @@ internal sealed class HudPainter : IDisposable
 
     public void Mark(float x, float centerY, Color? color = null)
     {
-        float s = MarkSize;
-        Fill(new RectangleF(x, centerY - s / 2, s, s), color ?? P.Accent);
+        var c = color ?? P.Accent;
+        float w = MathF.Max(2.5f, MathF.Round(3 * Density)), h = MathF.Round(MarkSize * 1.85f);
+        var bar = new RectangleF(x + (MarkSize - w) / 2, centerY - h / 2, w, h);
+        Fill(bar.Inflated(2.5f, 2.5f), HudPalette.Alpha(c, 34), 4);
+        Fill(bar.Inflated(1.2f, 1.2f), HudPalette.Alpha(c, 70), 3);
+        Fill(bar, c, w / 2);
     }
 
     public void TitleBar(RectangleF r, string title, string? right = null, Color? rightColor = null)
@@ -949,6 +1013,7 @@ internal sealed class HudPainter : IDisposable
 
     private void TitleRow(RectangleF r, string title, string? right, Color? rightColor)
     {
+        TitleBand(r);
         var inner = r.Inflated(-8 * Density, 0);
         var font = LabelFont(11f);
         Mark(inner.X, r.Y + r.Height / 2);
@@ -956,8 +1021,17 @@ internal sealed class HudPainter : IDisposable
         string text = Caps(title);
         float room = Math.Max(0, inner.Right - x);
         float titleW = Math.Min(Measure(text, font) + 4, room * (right is null ? 1 : 0.62f));
-        Text(text, font, TitleColor, new RectangleF(x, inner.Y, titleW, inner.Height), HAlign.Left, VAlign.Center);
+        Text(text, font, P.Heading, new RectangleF(x, inner.Y, titleW, inner.Height), HAlign.Left, VAlign.Center);
         if (right is not null) Text(right, Small, rightColor ?? P.Muted, new RectangleF(x + titleW + 6, inner.Y, Math.Max(0, inner.Right - x - titleW - 6), inner.Height), HAlign.Right, VAlign.Center);
+    }
+
+    public void TitleBand(RectangleF r)
+    {
+        if (PanelAlpha < 40 || r.Width < 40) return;
+        var state = ClipEnds(r, Look.Corner, true, false);
+        float w = MathF.Round(r.Width * 0.5f);
+        Gradient(new RectangleF(r.X, r.Y, w, r.Height), HudPalette.Alpha(P.Accent, P.Dark ? 44 : 30), HudPalette.Alpha(P.Accent, 0));
+        Unclip(state);
     }
 
     public bool TitleRowShown { get; set; } = true;

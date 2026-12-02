@@ -149,16 +149,14 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         bool simulating = h?.Preview == true;
         var simulate = Ui.LabeledButton("I.Play", simulating ? "Stop simulating" : "Simulate data", () => { Host?.SetPreview(!(Host?.Preview ?? false)); RefreshStatus(); RefreshArrange(); },
             simulating ? "SelectedButton" : "GhostButton");
-        simulate.IsEnabled = !_app.Demo && h is not null;
-        simulate.ToolTip = _app.Demo ? "Not with demo data (no widgets are put on screen)"
-            : "Puts the widgets on screen with a made-up race (marked SIMULATED), to try layouts without iRacing (not while a session runs). Not saved.";
+        simulate.IsEnabled = h is not null;
+        simulate.ToolTip = "Puts the widgets on screen with a made-up race (marked SIMULATED), to try layouts without iRacing (not while a session runs). Not saved.";
         ToolTipService.SetShowOnDisabled(simulate, true);
         simulate.Margin = Ui.AfterButton;
         _arrange.Children.Add(simulate);
         var arrange = Ui.LabeledButton("I.Move", "Arrange on screen", () => { Host?.BeginEdit(); RefreshArrange(); });
-        arrange.IsEnabled = !_app.Demo && h is not null;
-        arrange.ToolTip = _app.Demo ? "Not with demo data (no widgets are put on screen)"
-            : "Drag widgets to move them, drag a corner to scale them (Alt = no snapping). The bar at the top of the screen has Undo, Snap and Done.";
+        arrange.IsEnabled = h is not null;
+        arrange.ToolTip = "Drag widgets to move them, drag a corner to scale them (Alt = no snapping). The bar at the top of the screen has Undo, Snap and Done.";
         ToolTipService.SetShowOnDisabled(arrange, true);
         _arrange.Children.Add(arrange);
     }
@@ -964,7 +962,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         root.Children.Add(Group("Widget positioning", null,
             Ui.SettingRow("Snap while positioning", "Edges and centers line up with other widgets and the screen, and gaps match the gaps already between widgets; else a grid. Hold Alt to place freely.", Ui.Switch(S.Snap, on => { if (Host() is { } host) host.SetSnap(on); else S.Snap = on; changed(); })),
             Ui.SettingRow("Show the grid while positioning", "Snapping works with the grid hidden.", Ui.Switch(S.GridShown, on => { if (Host() is { } host) host.SetGridShown(on); else S.GridShown = on; changed(); })),
-            Ui.SettingRow("Grid spacing", app.Demo ? "The grid is shown over your screens while you adjust it (not with demo data)." : "Shown over your screens while you adjust it.", grid),
+            Ui.SettingRow("Grid spacing", "Shown over your screens while you adjust it.", grid),
             Ui.SettingRow("Arrange on screen keybind", "Starts and ends arranging, like the Arrange on screen button at the top.",
                 KeyBox(app, "hud.edit", () => S.EditHotkey, k => S.EditHotkey = k, "Arrange on screen keybind")),
             Ui.SettingRow("Edit layout keybind", "Opens the overlay editor over the game.",
@@ -1499,6 +1497,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         yield return ("hud-standings-click-class-heading", () => { _widgets?.Reveal("standings", "classInfo"); return Task.CompletedTask; });
         yield return ("hud-standings-hover-title-row", () => { _widgets?.Reveal("standings", "titleRow"); return Task.CompletedTask; });
         yield return ("hud-standings-column-ticks", async () => { _widgets?.Reveal("standings", "columns"); await Task.Delay(300); });
+        yield return ("hud-standings-info-bars", async () => { _widgets?.Reveal("standings", "infobars"); await Task.Delay(300); });
         yield return ("hud-relative-panels", async () =>
         {
             _widgets?.Select("relative");

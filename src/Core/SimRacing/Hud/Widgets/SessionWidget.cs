@@ -13,15 +13,15 @@ internal sealed class SessionWidget : HudWidget
     private readonly List<(string Id, string Label, string Value)> _cells = new();
     private readonly List<int> _rest = new();
     private readonly List<Color> _tones = new();
-    private string _status = "";
-    private Color _statusColor;
+    private readonly List<float> _inline = new();
+    private string _status = "", _className = "";
+    private Color _statusColor, _statusDot;
     private readonly Dictionary<string, string> _eights = new(StringComparer.Ordinal);
-    private readonly float[] _miniWidths = new float[3];
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
         HudOption.Choice("style", "Style", Tall,
-            new HudChoice(Tall, "Tall", "A narrow column: the first value big, the rest in rows under it"),
+            new HudChoice(Tall, "Tall", "The first value big with the second beside it, a progress bar and the rest in a line under it"),
             new HudChoice(StripStyle, "Strip", "One low row for the top or bottom edge of the screen"),
             new HudChoice(PositionFirst, "Position first", "Your position big, with time and laps left beside it"),
             new HudChoice(Grid, "Grid", "The first value big beside a grid of the rest")),
@@ -51,7 +51,7 @@ internal sealed class SessionWidget : HudWidget
         string title = session?.Name is { Length: > 0 } n ? n : v.Race.SessionLabel;
         string track = f.Session.TrackDisplayName;
         Collect(p, v);
-        (_status, _statusColor) = Status(p, f);
+        (_status, _statusColor, _statusDot) = Status(p, f);
         bool bar = v.Options.Bool("progress");
         double? done = session?.Laps is > 0 and var total && f.LapCompleted is { } lc ? (lc + (f.LapDistPct ?? 0)) / total
             : f.SessionTimeTotal is > 0 && f.SessionTimeRemain is { } rem ? 1 - rem / f.SessionTimeTotal.Value : null;
@@ -72,41 +72,42 @@ internal sealed class SessionWidget : HudWidget
         var cells = _cells;
         cells.Clear();
         _tones.Clear();
+        _className = f.Session.Player?.ClassLabel is { Length: > 0 } cls ? cls : "class";
         foreach (var id in v.Options.Columns("fields"))
         {
             switch (id)
             {
-                case "remain": cells.Add((id, "TIME LEFT", Strips.TimeLeft(v) ?? RaceFormat.Missing)); break;
-                case "lapsleft": cells.Add((id, "LAPS LEFT", Strips.LapsLeft(v) ?? RaceFormat.Missing)); break;
-                case "elapsed": cells.Add((id, "ELAPSED", RaceFormat.Clock(f.SessionTime))); break;
-                case "lap": cells.Add((id, "LAP", f.Lap is { } l ? (session?.Laps is > 0 and var total ? PooledText.Number("", l, " / ", total) : PooledText.Number("", l)) : RaceFormat.Missing)); break;
-                case "pos": cells.Add((id, "POSITION", (uint)me < TelemetryFrame.MaxCars && f.CarPosition[me] > 0 ? RaceFormat.Pos(f.CarPosition[me]) : RaceFormat.Missing)); break;
+                case "remain": cells.Add((id, "Time left", Strips.TimeLeft(v) ?? RaceFormat.Missing)); break;
+                case "lapsleft": cells.Add((id, "Laps left", Strips.LapsLeft(v) ?? RaceFormat.Missing)); break;
+                case "elapsed": cells.Add((id, "Elapsed", RaceFormat.Clock(f.SessionTime))); break;
+                case "lap": cells.Add((id, "Lap", f.Lap is { } l ? (session?.Laps is > 0 and var total ? PooledText.Number("", l, " / ", total) : PooledText.Number("", l)) : RaceFormat.Missing)); break;
+                case "pos": cells.Add((id, "Overall", (uint)me < TelemetryFrame.MaxCars && f.CarPosition[me] > 0 ? RaceFormat.Pos(f.CarPosition[me]) : RaceFormat.Missing)); break;
                 case "cpos":
-                    cells.Add((id, PooledText.Concat("In ", f.Session.Player?.ClassLabel is { Length: > 0 } cn ? cn : "class"),
+                    cells.Add((id, PooledText.Concat("In ", _className),
                         v.Race.StandingOf(me)?.ClassPosition is > 0 and var cp ? RaceFormat.Pos(cp) : RaceFormat.Missing));
                     break;
-                case "phase": cells.Add((id, "PHASE", RaceControl.SessionPhaseLabel(f.Phase) is { Length: > 0 } ph ? ph : RaceFormat.Missing)); break;
-                case "track": cells.Add((id, "TRACK", f.Session.TrackConfig.Length > 0 ? f.Session.TrackConfig : f.Session.TrackDisplayName)); break;
-                case "temps": cells.Add((id, "AIR / TRACK", PooledText.Concat(RaceFormat.Temp(f.AirTemp, v.Units), " / ", RaceFormat.Temp(f.TrackTemp, v.Units)))); break;
-                case "inc": cells.Add((id, "INCIDENTS", f.Incidents is { } i ? (f.Session.NextIncidentLimit(i) is { } lim ? PooledText.Number("", i, "x / ", lim, "x") : PooledText.Number("", i, "x")) : RaceFormat.Missing)); break;
-                case "clock": cells.Add((id, "TIME", RaceFormat.TimeOfDay(DateTime.Now, v.Settings.Clock24h))); break;
+                case "phase": cells.Add((id, "Phase", RaceControl.SessionPhaseLabel(f.Phase) is { Length: > 0 } ph ? ph : RaceFormat.Missing)); break;
+                case "track": cells.Add((id, "Track", f.Session.TrackConfig.Length > 0 ? f.Session.TrackConfig : f.Session.TrackDisplayName)); break;
+                case "temps": cells.Add((id, "Air / track", PooledText.Concat(RaceFormat.Temp(f.AirTemp, v.Units), " / ", RaceFormat.Temp(f.TrackTemp, v.Units)))); break;
+                case "inc": cells.Add((id, "Incidents", f.Incidents is { } i ? (f.Session.NextIncidentLimit(i) is { } lim ? PooledText.Number("", i, "x / ", lim, "x") : PooledText.Number("", i, "x")) : RaceFormat.Missing)); break;
+                case "clock": cells.Add((id, "Time", RaceFormat.TimeOfDay(DateTime.Now, v.Settings.Clock24h))); break;
                 case "finish":
                     double? togo = v.Race.Fuel?.LapsToGo ?? (f.SessionKind == SessionKind.Race ? v.Race.LapsToGo(f) : null);
                     double? left = session?.Laps is > 0 ? (togo is { } lt && LapMath.Stats(v.Race.Laps.Laps, 5)?.Average is { } avg ? lt * avg : null) : f.SessionTimeRemain;
-                    cells.Add((id, "FINISH ~", left is { } s ? RaceFormat.TimeOfDay(DateTime.Now.AddSeconds(s), v.Settings.Clock24h) : RaceFormat.Missing));
+                    cells.Add((id, "Finish at", left is { } s ? RaceFormat.TimeOfDay(DateTime.Now.AddSeconds(s), v.Settings.Clock24h) : RaceFormat.Missing));
                     break;
                 case "irchange":
-                    cells.Add((id, "IR ± EST.", v.Race.IRatingChangeOf(me) is { } ir ? RaceFormat.Signed(Math.Round(ir), "0") : RaceFormat.Missing));
+                    cells.Add((id, "iRating ± est.", v.Race.IRatingChangeOf(me) is { } ir ? RaceFormat.Signed(Math.Round(ir), "0") : RaceFormat.Missing));
                     break;
                 case "offtracks":
                     var limits = v.Race.TrackLimits;
-                    cells.Add((id, "OFF-TRACKS", limits.Count == 0 ? "0" : limits.Offs[^1].Pct >= 0 ? PooledText.Concat(PooledText.Number("", limits.Count, " · "), v.Race.Turns.Where(limits.Offs[^1].Pct, caps: true)) : PooledText.Number("", limits.Count)));
+                    cells.Add((id, "Off-tracks", limits.Count == 0 ? "0" : limits.Offs[^1].Pct >= 0 ? PooledText.Concat(PooledText.Number("", limits.Count, " · "), v.Race.Turns.Where(limits.Offs[^1].Pct, caps: true)) : PooledText.Number("", limits.Count)));
                     break;
                 case "consistency":
-                    cells.Add((id, "CONSISTENCY", RaceFormat.Spread(LapMath.Stats(v.Race.Laps.Laps, 5) is { Count: >= 3 } cs ? cs.Spread : null)));
+                    cells.Add((id, "Consistency", RaceFormat.Spread(LapMath.Stats(v.Race.Laps.Laps, 5) is { Count: >= 3 } cs ? cs.Spread : null)));
                     break;
                 case "trend":
-                    cells.Add((id, "TRACK 10 MIN", v.Race.Weather.TrackPerWindow is { } tr ? PooledText.Concat(tr < 0 ? "−" : "+", RaceFormat.TempDelta(Math.Abs(tr), v.Units)) : RaceFormat.Missing));
+                    cells.Add((id, "Track 10 min", v.Race.Weather.TrackPerWindow is { } tr ? PooledText.Concat(tr < 0 ? "−" : "+", RaceFormat.TempDelta(Math.Abs(tr), v.Units)) : RaceFormat.Missing));
                     break;
             }
             while (_tones.Count < cells.Count) _tones.Add(Tone(p, v, id));
@@ -125,14 +126,15 @@ internal sealed class SessionWidget : HudWidget
         _ => p.P.Heading,
     };
 
-    private static (string Text, Color Color) Status(HudPainter p, TelemetryFrame f)
+    private static (string Text, Color Color, Color Dot) Status(HudPainter p, TelemetryFrame f)
     {
         var flags = f.Flags;
-        if (f.Phase == SessionPhase.Checkered || (flags & RaceFlags.Checkered) != 0) return ("Checkered", p.P.Heading);
-        if ((flags & RaceFlags.Red) != 0) return ("Red flag", p.P.DangerText);
-        if ((flags & (RaceFlags.Caution | RaceFlags.CautionWaving)) != 0) return ("Caution", p.P.WarnText);
-        if ((flags & RaceFlags.White) != 0) return ("Final lap", p.P.Heading);
-        return f.Phase is SessionPhase.Racing or SessionPhase.Invalid ? ("", p.P.Muted) : (RaceControl.SessionPhaseLabel(f.Phase), p.P.Muted);
+        if (f.Phase == SessionPhase.Checkered || (flags & RaceFlags.Checkered) != 0) return ("Checkered", p.P.Heading, p.P.Heading);
+        if ((flags & RaceFlags.Red) != 0) return ("Red flag", p.P.DangerText, p.P.Danger);
+        if ((flags & (RaceFlags.Caution | RaceFlags.CautionWaving)) != 0) return ("Caution", p.P.WarnText, p.P.Warn);
+        if ((flags & RaceFlags.White) != 0) return ("Final lap", p.P.Heading, p.P.Heading);
+        if (f.Phase is SessionPhase.Racing or SessionPhase.Invalid) return ("Racing", p.P.Heading, p.P.Good);
+        return (RaceControl.SessionPhaseLabel(f.Phase), p.P.Muted, p.P.Muted);
     }
 
     internal static string LongestOf(string id, string value) => id switch
@@ -183,182 +185,226 @@ internal sealed class SessionWidget : HudWidget
 
     private static float DisplayCap(HudPainter p, float px) => p.DisplaySize("8", px).Height;
 
-    private static Color Rule(HudPainter p) => HudPalette.Alpha(p.P.LineStrong, 110);
-
     private static void Ink(HudPainter p, string text, Font font, Color color, float x, float capTop, float width, HAlign align = HAlign.Left, bool ellipsis = true) =>
         p.Text(text, font, color, new RectangleF(x, capTop + Cap(font) - p.Ascent(font), width, p.LineHeight(font)), align, VAlign.Top, ellipsis);
 
     private static void Label(HudPainter p, string label, float x, float capTop, float width, HAlign align = HAlign.Left) =>
         Ink(p, p.LabelText(label), p.Label, p.LabelColor, x, capTop, width, align);
 
-    private static float TitleWidth(HudPainter p, string title) => p.MarkSize + 6 * p.Density + p.Measure(p.LabelText(title), p.Label);
-
-    private static void Title(HudPainter p, string title, float x, float capTop, float width, HAlign align)
-    {
-        float tw = Math.Min(width, TitleWidth(p, title));
-        float left = align == HAlign.Right ? x + width - tw : x;
-        p.Mark(left, capTop + Cap(p.Label) / 2);
-        float textX = left + p.MarkSize + 6 * p.Density;
-        Ink(p, p.LabelText(title), p.Label, p.TitleColor, textX, capTop, Math.Max(0, x + width - textX));
-    }
-
     private static void Progress(HudPainter p, RectangleF r, double? done)
     {
         p.Region("progress", r);
-        if (done is { } d) p.Bar(r, d, p.P.Accent, p.Solid(p.Raised(0.10), 130));
+        p.Bar(r, done ?? 0, p.P.Accent, HudPalette.Alpha(p.P.LineStrong, 90));
     }
 
-    private static readonly string[] TallParts = { "title", "hero", "progress", "rows" };
+    private float PhaseWidth(HudPainter p, string lead) =>
+        _status.Length == 0 ? 0 : 8 * p.Density + 6 * p.Density + p.Measure(PhaseText(lead), p.SmallBold);
+
+    private string PhaseText(string lead) => lead.Length > 0 ? PooledText.Concat(lead, " · ", _status) : _status;
+
+    private void Phase(HudPainter p, float x, float centerY, string lead, float width)
+    {
+        if (_status.Length == 0) return;
+        float k = p.Density, r = 4 * k;
+        if (p.P.Dark) p.Dot(x + r, centerY, r + 2.5f * k, HudPalette.Alpha(_statusDot, 60));
+        p.Dot(x + r, centerY, r, _statusDot);
+        float lh = p.LineHeight(p.SmallBold);
+        p.Text(PhaseText(lead), p.SmallBold, _statusColor, new RectangleF(x + r * 2 + 6 * k, centerY - lh / 2, Math.Max(0, width - r * 2 - 6 * k), lh), HAlign.Left, VAlign.Center);
+    }
+
+    private (string Lead, string Bold, string Tail) Inline(int i)
+    {
+        var (id, label, value) = _cells[i];
+        if (id == "cpos") return ("", value, PooledText.Concat(" in ", _className));
+        return (PooledText.Concat(label, " "), value, "");
+    }
+
+    private float InlineWidth(HudPainter p, int i)
+    {
+        var (lead, bold, tail) = Inline(i);
+        return p.Measure(lead, p.Small) + p.Measure(bold, p.SmallBold) + p.Measure(tail, p.Small);
+    }
+
+    private void DrawInline(HudPainter p, int i, float x, RectangleF row)
+    {
+        var (lead, bold, tail) = Inline(i);
+        float lw = p.Measure(lead, p.Small), bw = p.Measure(bold, p.SmallBold), tw = p.Measure(tail, p.Small);
+        p.Text(lead, p.Small, p.LabelColor, new RectangleF(x, row.Y, lw + 1, row.Height), HAlign.Left, VAlign.Center, false);
+        p.Text(bold, p.SmallBold, _tones[i], new RectangleF(x + lw, row.Y, bw + 1, row.Height), HAlign.Left, VAlign.Center, false);
+        p.Text(tail, p.Small, p.LabelColor, new RectangleF(x + lw + bw, row.Y, tw + 1, row.Height), HAlign.Left, VAlign.Center, false);
+        p.Item("fields", _cells[i].Id, new RectangleF(x - 2, row.Y, lw + bw + tw + 4, row.Height));
+    }
+
+    private int InlineRows(HudPainter p, float width, bool phaseFirst, float gap)
+    {
+        _inline.Clear();
+        if (phaseFirst && _status.Length > 0) _inline.Add(PhaseWidth(p, ""));
+        foreach (int i in _rest) _inline.Add(InlineWidth(p, i));
+        if (_inline.Count == 0) return 0;
+        int rows = 1;
+        float x = 0;
+        foreach (float w in _inline)
+        {
+            if (x > 0 && x + gap + w > width) { rows++; x = 0; }
+            x += (x > 0 ? gap : 0) + w;
+        }
+        return rows;
+    }
+
+    private void DrawInlineRows(HudPainter p, RectangleF area, bool phaseFirst, bool phaseLast, float gap, string lead)
+    {
+        float lh = p.LineHeight(p.SmallBold) + 4 * p.Density;
+        float x = area.X, y = area.Y;
+        int n = _rest.Count + (_status.Length > 0 && (phaseFirst || phaseLast) ? 1 : 0);
+        float spread = 0;
+        if (n > 1)
+        {
+            float total = 0;
+            if (_status.Length > 0 && (phaseFirst || phaseLast)) total += PhaseWidth(p, lead);
+            foreach (int i in _rest) total += InlineWidth(p, i);
+            float room = area.Width - total;
+            if (room >= gap * (n - 1)) spread = phaseFirst ? room / (n - 1) : gap;
+        }
+        float step = spread > 0 ? spread : gap;
+        if (phaseFirst && _status.Length > 0)
+        {
+            float w = PhaseWidth(p, lead);
+            Phase(p, x, y + lh / 2, lead, w + 2);
+            x += w + step;
+        }
+        foreach (int i in _rest)
+        {
+            float w = InlineWidth(p, i);
+            if (x > area.X && x + w > area.Right + 0.5f) { x = area.X; y += lh; }
+            DrawInline(p, i, x, new RectangleF(x, y, w, lh));
+            x += w + step;
+        }
+        if (phaseLast && _status.Length > 0)
+        {
+            float w = PhaseWidth(p, lead);
+            if (x > area.X && x + w > area.Right + 0.5f) { x = area.X; y += lh; }
+            Phase(p, x, y + lh / 2, lead, w + 2);
+        }
+    }
+
+    private static readonly string[] TallParts = { "hero", "progress", "rows" };
     private static readonly string[] StripParts = { "fields", "title" };
     private static readonly string[] StripStackParts = { "body", "progress" };
-    private static readonly string[] GridParts = { "fields", "progress" };
+    private static readonly string[] GridParts = { "hero", "fields" };
     private static readonly string[] PositionRightParts = { "main", "progress", "more" };
+    private static readonly string[] PositionParts = { "position", "details" };
 
     internal static bool Paired(string hero, string side) => hero is "remain" && side is "lapsleft" || hero is "lapsleft" && side is "remain";
 
     private void DrawTall(HudPainter p, HudView v, string title, string track, bool bar, double? done)
     {
         const float HeroPx = 46, SidePx = 28;
-        float d = p.Density, pad = 12 * d, gap = 10 * d, rowPad = 7 * d, barH = 3 * d, pairGap = 16 * d;
-        var lf = p.Label;
-        var vf = p.Font(15, true);
-        bool titled = p.TitleRowShown;
-        float lcap = Cap(lf), hcap = DisplayCap(p, HeroPx), scap = Cap(p.Small), rowH = Cap(vf) + rowPad * 2;
+        float d = p.Density, gap = 10 * d, barH = 5 * d, pairGap = 16 * d, inlineGap = 18 * d;
         var cells = _cells;
         bool pair = cells.Count >= 2 && Paired(cells[0].Id, cells[1].Id);
-        int heroAt = 0, sideAt = pair ? 1 : -1;
         int first = pair ? 2 : 1;
-        int rows = Math.Max(0, cells.Count - first);
-
-        float inner = titled ? TitleWidth(p, title) : 0;
+        _rest.Clear();
+        for (int i = first; i < cells.Count; i++) _rest.Add(i);
+        float lcap = Cap(p.Label), hcap = DisplayCap(p, HeroPx);
         float heroW = 0, sideW = 0;
         if (cells.Count > 0)
         {
-            heroW = Math.Max(DisplayWidth(p, cells[heroAt].Id, cells[heroAt].Value, HeroPx), LabelWidth(p, cells[heroAt].Label));
-            if (pair) sideW = Math.Max(DisplayWidth(p, cells[sideAt].Id, cells[sideAt].Value, SidePx), LabelWidth(p, cells[sideAt].Label));
-            inner = Math.Max(inner, heroW + (pair ? pairGap + sideW : 0));
+            heroW = Math.Max(DisplayWidth(p, cells[0].Id, cells[0].Value, HeroPx), LabelWidth(p, cells[0].Label));
+            if (pair) sideW = Math.Max(DisplayWidth(p, cells[1].Id, cells[1].Value, SidePx), LabelWidth(p, cells[1].Label));
         }
-        for (int i = first; i < cells.Count; i++)
-            inner = Math.Max(inner, LabelWidth(p, cells[i].Label) + 14 * d + ValueWidth(p, cells[i].Id, cells[i].Value, vf));
-        float w = MathF.Ceiling(Math.Max(216 * d, inner + pad * 2));
-
-        float h = pad;
-        if (titled) h += lcap + 6 * d + scap + gap + 2 * d;
-        if (cells.Count > 0) h += hcap + 8 * d + lcap + gap;
-        if (bar) h += barH + gap;
-        h += rows > 0 ? rows * rowH - rowPad : -gap;
-        h += pad;
-        p.Need(w, h);
-        p.Panel();
-
-        float x = pad, cw = w - pad * 2, y;
-        Span<RectangleF> parts = stackalloc RectangleF[4];
-        p.Arrange(v, "session.tall", new RectangleF(x, pad, cw, h - pad * 2), false, gap, TallParts,
-            stackalloc float[] { titled ? lcap + 6 * d + scap + 2 * d : -1, cells.Count > 0 ? hcap + 8 * d + lcap : -1, bar ? barH : -1, rows > 0 ? rows * rowH - rowPad : -1 }, parts);
-        if (titled)
-        {
-            y = parts[0].Y;
-            Title(p, title, x, y, cw, HAlign.Left);
-            string status = _status.Length > 0 ? p.LabelText(_status) : "";
-            float sw = status.Length > 0 ? p.Measure(status, lf) + 2 : 0;
-            bool beside = sw > 0 && TitleWidth(p, title) + 10 * d + sw <= cw;
-            if (beside) Ink(p, status, lf, _statusColor, x, y, cw, HAlign.Right, false);
-            if (sw > 0 && !beside) Ink(p, _status, p.Small, _statusColor, x, y + lcap + 6 * d, cw);
-            else Ink(p, track, p.Small, p.P.Muted, x, y + lcap + 6 * d, cw);
-        }
+        float w = MathF.Ceiling(Math.Max(340 * d, heroW + (pair ? pairGap + sideW : 0) + 24 * d));
+        float bodyW = w - 16 * d;
+        int lines = InlineRows(p, bodyW, true, inlineGap);
+        float lineH = p.LineHeight(p.SmallBold) + 4 * d;
+        float heroH = cells.Count > 0 ? lcap + 8 * d + hcap : -1;
+        float rowsH = lines > 0 ? lines * lineH : -1;
+        float bodyH = 4 * d + Math.Max(0, heroH) + (bar ? gap + barH : 0) + (lines > 0 ? gap + rowsH : 0) + 2 * d;
+        float top = p.TitleRowShown ? p.PillHeight + 1 : 0;
+        p.Need(w, top + bodyH + 12 * d);
+        var body = p.Header(title, track, null, bodyH);
+        Span<RectangleF> parts = stackalloc RectangleF[3];
+        p.Arrange(v, "session.tall", RectangleF.FromLTRB(body.X, body.Y + 4 * d, body.Right, body.Bottom - 2 * d), false, gap, TallParts,
+            stackalloc float[] { heroH, bar ? barH : -1, rowsH }, parts);
+        float x = body.X, cw = body.Width;
         if (cells.Count > 0)
         {
-            y = parts[1].Y;
-            var (id, label, value) = cells[heroAt];
+            float y = parts[0].Y;
+            var (id, label, value) = cells[0];
             float heroBox = pair ? cw - pairGap - sideW : cw;
-            p.Display(value, HeroPx, _tones[heroAt], new RectangleF(x, y, heroBox, hcap), HAlign.Left, VAlign.Bottom);
-            Label(p, label, x, y + hcap + 8 * d, heroBox);
-            p.Item("fields", id, new RectangleF(x, y, heroBox, hcap + 8 * d + lcap));
+            Label(p, label, x, y, heroBox);
+            p.Display(value, HeroPx, _tones[0], new RectangleF(x, y + lcap + 8 * d, heroBox, hcap), HAlign.Left, VAlign.Bottom);
+            p.Item("fields", id, new RectangleF(x, y, heroBox, heroH));
             if (pair)
             {
-                var (sid, slabel, svalue) = cells[sideAt];
+                var (sid, slabel, svalue) = cells[1];
                 float sx = x + cw - sideW;
-                p.Display(svalue, SidePx, _tones[sideAt], new RectangleF(sx, y, sideW, hcap), HAlign.Right, VAlign.Bottom);
-                Label(p, slabel, sx, y + hcap + 8 * d, sideW, HAlign.Right);
-                p.Item("fields", sid, new RectangleF(sx, y, sideW, hcap + 8 * d + lcap));
+                Label(p, slabel, sx, y, sideW, HAlign.Right);
+                p.Display(svalue, SidePx, _tones[1], new RectangleF(sx, y + lcap + 8 * d, sideW, hcap), HAlign.Right, VAlign.Bottom);
+                p.Item("fields", sid, new RectangleF(sx, y, sideW, heroH));
             }
         }
-        if (bar) Progress(p, parts[2], done);
-        y = parts[3].Y;
-        for (int i = first; i < cells.Count; i++)
-        {
-            var (id, label, value) = cells[i];
-            p.Line(x, y, x + cw, y, Rule(p));
-            float capTop = y + rowPad;
-            Label(p, label, x, capTop + (Cap(vf) - lcap) / 2, cw);
-            Ink(p, value, vf, _tones[i], x, capTop, cw, HAlign.Right, false);
-            p.Item("fields", id, new RectangleF(x, y, cw, rowH));
-            y += rowH;
-        }
+        if (bar) Progress(p, parts[1], done);
+        if (lines > 0) DrawInlineRows(p, parts[2], true, false, inlineGap, "");
     }
 
     private void DrawStrip(HudPainter p, HudView v, string title, string track, bool bar, double? done)
     {
-        const float HeroPx = 30;
-        float d = p.Density, pad = 12 * d, side = 14 * d, top = 12 * d, labelGap = 7 * d, barH = 3 * d;
+        const float HeroPx = 28;
+        float d = p.Density, side = 14 * d, top = 9 * d, labelGap = 6 * d, barH = 3 * d;
         var lf = p.Label;
-        var vf = p.Font(18, true);
+        var vf = p.Font(22, true);
         bool titled = p.TitleRowShown;
         var cells = _cells;
         float lcap = Cap(lf), vcap = Math.Max(DisplayCap(p, HeroPx), Cap(vf));
-        float scap = Cap(p.Small);
-
         float fieldsW = 0;
-        for (int i = 0; i < cells.Count; i++)
-            fieldsW += Column(p, i, vf, HeroPx) + (i > 0 ? side * 2 : 0);
-        float w = pad * 2 + fieldsW;
-        float place = titled ? Math.Max(TitleWidth(p, title), Math.Min(p.Measure(track, p.Small), 200 * d)) : 0;
-        if (titled) w += place + (cells.Count > 0 ? side * 2 : 0);
-        w = MathF.Ceiling(w);
-        float body = top + vcap + labelGap + Math.Max(lcap, titled && cells.Count == 0 ? scap : lcap) + top;
+        for (int i = 0; i < cells.Count; i++) fieldsW += Column(p, i, vf, HeroPx) + side * 2;
+        float place = titled ? Math.Max(PhaseWidth(p, title), Math.Min(p.Measure(track, p.Small), 200 * d)) + side * 2 : 0;
+        float w = MathF.Ceiling(Math.Max(fieldsW + place, 120 * d));
+        float body = top + vcap + labelGap + lcap + top;
         float h = body + (bar ? barH : 0);
         p.Need(w, h);
         p.Panel();
-
         Span<RectangleF> stack = stackalloc RectangleF[2];
-        p.Arrange(v, "session.stripStack", new RectangleF(0, 0, w, h), false, 0, StripStackParts, stackalloc float[] { body, bar ? barH : -1 }, stack);
+        p.Arrange(v, "session.stripStack", new RectangleF(0, 0, p.Bounds.Width, h), false, 0, StripStackParts, stackalloc float[] { body, bar ? barH : -1 }, stack);
         float y0 = stack[0].Y;
         Span<RectangleF> parts = stackalloc RectangleF[2];
-        p.Arrange(v, "session.strip", new RectangleF(pad, y0, w - pad * 2, body), true, side * 2, StripParts,
-            stackalloc float[] { cells.Count > 0 ? fieldsW : -1, titled ? place : -1 }, parts);
+        p.Arrange(v, "session.strip", new RectangleF(0, y0, p.Bounds.Width, body), true, 0, StripParts,
+            stackalloc float[] { cells.Count > 0 ? fieldsW : -1, titled ? 0 : -1 }, parts);
         bool fieldsFirst = !titled || cells.Count == 0 || parts[0].X <= parts[1].X;
-        if (cells.Count > 0 && titled) p.Divider(Math.Min(parts[0].Right, parts[1].Right) + side, y0, y0 + body);
-
         float x = parts[0].X, baseline = y0 + top + vcap;
+        var clip = p.ClipEnds(p.Bounds, p.Look.Corner, true, true);
         for (int i = 0; i < cells.Count; i++)
         {
             var (id, label, value) = cells[i];
-            float cw = Column(p, i, vf, HeroPx);
-            if (i > 0)
-            {
-                p.Divider(x + side, y0, y0 + body);
-                x += side * 2;
-            }
-            float lead = i > 0 || !fieldsFirst ? side : pad;
-            if (i == 0) p.Display(value, HeroPx, _tones[i], new RectangleF(x, y0 + top, cw, vcap), HAlign.Left, VAlign.Bottom);
-            else Ink(p, value, vf, _tones[i], x, baseline - Cap(vf), cw, HAlign.Left, false);
-            Label(p, label, x, baseline + labelGap, cw);
-            p.Item("fields", id, new RectangleF(x - lead, y0, cw + lead + side, body));
+            float cw = Column(p, i, vf, HeroPx) + side * 2;
+            var cell = new RectangleF(x, y0, cw, body);
+            if (i == 0) p.Gradient(cell, HudPalette.Alpha(p.P.Accent, p.P.Dark ? 95 : 70), HudPalette.Alpha(p.P.Accent, p.P.Dark ? 22 : 16));
+            else p.Divider(x, y0, y0 + body);
+            if (i == 0) p.Display(value, HeroPx, _tones[i], new RectangleF(x + side, y0 + top, cw - side * 2, vcap), HAlign.Left, VAlign.Bottom);
+            else Ink(p, value, vf, _tones[i], x + side, baseline - Cap(vf), cw - side * 2, HAlign.Left, false);
+            Ink(p, p.LabelText(label), lf, i == 0 ? p.P.Heading : p.LabelColor, x + side, baseline + labelGap, cw - side * 2);
+            p.Item("fields", id, cell);
             x += cw;
         }
+        if (cells.Count > 0 && titled) p.Divider(fieldsFirst ? parts[0].Right : parts[1].Right, y0, y0 + body);
+        p.Unclip(clip);
         if (titled)
         {
-            var titleAlign = fieldsFirst ? HAlign.Right : HAlign.Left;
-            Title(p, title, parts[1].X, baseline - lcap, place, titleAlign);
-            if (_status.Length > 0) Ink(p, _status, p.Small, _statusColor, parts[1].X, baseline + labelGap, place, titleAlign);
-            else Ink(p, track, p.Small, p.P.Muted, parts[1].X, baseline + labelGap, place, titleAlign);
+            var box = parts[1];
+            var align = fieldsFirst ? HAlign.Right : HAlign.Left;
+            float inner = box.Width - side * 2;
+            float pw = PhaseWidth(p, title);
+            float px = align == HAlign.Right ? box.Right - side - Math.Min(inner, pw) : box.X + side;
+            if (_status.Length > 0) Phase(p, px, baseline - vcap / 2, title, Math.Min(inner, pw) + 2);
+            else Ink(p, p.LabelText(title), lf, p.TitleColor, box.X + side, baseline - vcap / 2 - lcap / 2, inner, align);
+            Ink(p, track, p.Small, p.P.Muted, box.X + side, baseline + labelGap, inner, align);
         }
         if (bar)
         {
             bool barTop = stack[1].Y < stack[0].Y;
-            var clip = p.ClipEnds(p.Bounds, p.Look.Corner, barTop, !barTop);
+            var c = p.ClipEnds(p.Bounds, p.Look.Corner, barTop, !barTop);
             Progress(p, stack[1], done);
-            p.Unclip(clip);
+            p.Unclip(c);
         }
     }
 
@@ -370,176 +416,144 @@ internal sealed class SessionWidget : HudWidget
 
     private void DrawGrid(HudPainter p, HudView v, string title, string track, bool bar, double? done)
     {
-        float d = p.Density, pad = 12 * d, side = 14 * d, cellPad = 9 * d, labelGap = 6 * d, barH = 3 * d;
+        const float HeroPx = 42;
+        float d = p.Density, cellGapX = 14 * d, cellGapY = 10 * d, labelGap = 6 * d, barH = 5 * d, split = 18 * d;
         var lf = p.Label;
         var vf = p.Font(18, true);
-        var hf = p.Font(38, true);
         var cells = _cells;
-        bool titled = p.TitleRowShown;
-        float top = titled ? p.PillHeight + 1 : 0;
-        float lcap = Cap(lf), vcap = Cap(vf), hcap = Cap(hf);
+        float lcap = Cap(lf), vcap = Cap(vf), hcap = DisplayCap(p, HeroPx);
         int others = Math.Max(0, cells.Count - 1);
         int cols = Math.Min(3, others), rows = cols == 0 ? 0 : (others + cols - 1) / cols;
-        float cellH = cellPad * 2 + lcap + labelGap + vcap;
-        float heroInk = lcap + labelGap + hcap;
-        float gridH = cells.Count == 0 ? 0 : Math.Max(rows * cellH, heroInk + cellPad * 2);
-
-        float hw = cells.Count > 0 ? Math.Max(LabelWidth(p, cells[0].Label), ValueWidth(p, cells[0].Id, cells[0].Value, hf)) + pad + side : 0;
+        float cellH = lcap + labelGap + vcap;
+        float heroH = lcap + labelGap + hcap + (bar ? 8 * d + barH : 0);
+        float gridH = rows == 0 ? 0 : rows * cellH + (rows - 1) * cellGapY;
+        float bodyH = Math.Max(cells.Count > 0 ? heroH : 0, gridH) + 8 * d;
+        float hw = cells.Count > 0 ? Math.Max(LabelWidth(p, cells[0].Label), DisplayWidth(p, cells[0].Id, cells[0].Value, HeroPx)) : 0;
         float cw = 0;
         for (int i = 1; i < cells.Count; i++) cw = Math.Max(cw, Math.Max(LabelWidth(p, cells[i].Label), ValueWidth(p, cells[i].Id, cells[i].Value, vf)));
-        cw += side * 2;
-        float w = hw + cols * cw;
-        if (titled) w = Math.Max(w, 8 * d + TitleWidth(p, title) + 16 * d + Math.Min(p.Measure(track, p.Small), 160 * d) + 8 * d);
-        if (cells.Count > 0) hw = w - cols * cw;
-        w = MathF.Ceiling(w);
-        float h = top + gridH + (bar ? pad + barH + pad : pad);
-        p.Need(w, h);
-        if (_status.Length > 0) p.Header(title, _status, _statusColor); else p.Header(title, track);
-
-        float barBlock = pad + barH + pad;
+        cw += cellGapX;
+        float w = MathF.Ceiling(Math.Max(460 * d, 16 * d + hw + split + cols * cw));
+        float top = p.TitleRowShown ? p.PillHeight + 1 : 0;
+        p.Need(w, top + bodyH + 12 * d);
+        var body = p.Header(title, _status.Length > 0 && _status != "Racing" ? _status : track, _status.Length > 0 && _status != "Racing" ? _statusColor : null, bodyH);
         Span<RectangleF> parts = stackalloc RectangleF[2];
-        p.Arrange(v, "session.grid", new RectangleF(0, top, w, gridH + (bar ? barBlock : 0)), false, 0, GridParts,
-            stackalloc float[] { gridH > 0 ? gridH : -1, bar ? barBlock : -1 }, parts);
-        float gridTop = gridH > 0 ? parts[0].Y : top;
+        p.Arrange(v, "session.grid", body, true, split, GridParts, stackalloc float[] { cells.Count > 0 ? hw : -1, others > 0 ? 0 : -1 }, parts);
         if (cells.Count > 0)
         {
+            var hb = parts[0];
+            float hy = hb.Y + Math.Max(0, (hb.Height - heroH) / 2);
             var (id, label, value) = cells[0];
-            float capTop = gridTop + (gridH - heroInk) / 2;
-            Label(p, label, pad, capTop, hw - pad - side);
-            Ink(p, value, hf, _tones[0], pad, capTop + lcap + labelGap, hw - pad - side, HAlign.Left, false);
-            p.Item("fields", id, new RectangleF(0, gridTop, hw, gridH));
+            Label(p, label, hb.X, hy, hb.Width);
+            p.Display(value, HeroPx, _tones[0], new RectangleF(hb.X, hy + lcap + labelGap, hb.Width, hcap), HAlign.Left, VAlign.Bottom);
+            p.Item("fields", id, new RectangleF(hb.X, hy, hb.Width, lcap + labelGap + hcap));
+            if (bar) Progress(p, new RectangleF(hb.X, hy + lcap + labelGap + hcap + 8 * d, hb.Width, barH), done);
         }
-        for (int k = 0; k < others; k++)
+        if (others > 0)
         {
-            var (id, label, value) = cells[k + 1];
-            int r = k / cols, c = k % cols;
-            float x0 = hw + c * cw, y0 = gridTop + r * cellH;
-            p.Divider(x0, y0 + (r == 0 ? cellPad / 2 : 0), y0 + cellH - (r == rows - 1 ? cellPad / 2 : 0));
-            if (r > 0) p.Line(x0, y0, x0 + cw - (c == cols - 1 ? 1 : 0), y0, Rule(p));
-            Label(p, label, x0 + side, y0 + cellPad, cw - side * 2);
-            Ink(p, value, vf, _tones[k + 1], x0 + side, y0 + cellPad + lcap + labelGap, cw - side * 2, HAlign.Left, false);
-            p.Item("fields", id, new RectangleF(x0, y0, cw, cellH));
+            var gb = parts[1];
+            float colW = gb.Width / cols, gy = gb.Y + Math.Max(0, (gb.Height - gridH) / 2);
+            for (int k = 0; k < others; k++)
+            {
+                var (id, label, value) = cells[k + 1];
+                int r = k / cols, c = k % cols;
+                float x0 = gb.X + c * colW, y0 = gy + r * (cellH + cellGapY);
+                Label(p, label, x0, y0, colW - 6 * d);
+                Ink(p, value, vf, _tones[k + 1], x0, y0 + lcap + labelGap, colW - 6 * d, HAlign.Left, false);
+                p.Item("fields", id, new RectangleF(x0, y0, colW, cellH));
+            }
         }
-        if (bar) Progress(p, new RectangleF(pad, parts[1].Y + pad, w - pad * 2, barH), done);
     }
-
-    private static readonly string[] PositionParts = { "position", "details" };
 
     private void DrawPosition(HudPainter p, HudView v, string title, string track, bool bar, double? done)
     {
-        const float PosPx = 54;
-        float d = p.Density, pad = 12 * d, gap = 10 * d, split = 16 * d, barH = 3 * d, miniGap = 14 * d;
+        const float PosPx = 48;
+        float d = p.Density, gap = 9 * d, split = 16 * d, barH = 5 * d, inlineGap = 16 * d;
         var lf = p.Label;
-        var bf = p.Body;
-        var bb = p.Bold;
         var clock = p.Font(26, true);
-        var mf = p.Font(15, true);
-        bool titled = p.TitleRowShown;
-        float top = titled ? p.PillHeight + 1 : 0;
-        float lcap = Cap(lf), ccap = Cap(clock), mcap = Cap(mf), bcap = Cap(bf), pcap = DisplayCap(p, PosPx);
+        var mf = p.Font(20, true);
+        float lcap = Cap(lf), ccap = Cap(clock), mcap = Cap(mf), pcap = DisplayCap(p, PosPx);
 
         var f = v.Frame;
         int me = f.PlayerCarIdx;
         string overall = (uint)me < TelemetryFrame.MaxCars && f.CarPosition[me] > 0 ? RaceFormat.Pos(f.CarPosition[me]) : RaceFormat.Missing;
         bool multiclass = f.Session.NumCarClasses > 1;
         string big = multiclass && v.Race.StandingOf(me)?.ClassPosition is > 0 and var cp ? RaceFormat.Pos(cp) : overall;
-        string subLead = multiclass ? PooledText.Concat(f.Session.Player?.ClassLabel is { Length: > 0 } cn ? cn : "Class", " · ") : "";
-        string subBold = multiclass ? overall : v.Race.LastStandingsCount > 0 ? PooledText.Number("of ", v.Race.LastStandingsCount, "") : "";
-        string subTail = multiclass ? " overall" : "";
+        string sub = multiclass ? PooledText.Concat("in ", _className) : v.Race.LastStandingsCount > 0 ? PooledText.Number("of ", v.Race.LastStandingsCount, "") : "";
 
-        var rest = _rest;
-        rest.Clear();
+        _rest.Clear();
         int hero = -1, second = -1;
         for (int i = 0; i < _cells.Count; i++)
         {
-            if (_cells[i].Id is "pos" or "cpos") continue;
-            if (hero < 0) hero = i;
-            else if (second < 0) second = i;
-            else rest.Add(i);
+            if (_cells[i].Id is "cpos" || _cells[i].Id is "pos" && !multiclass) continue;
+            if (_cells[i].Id is not "pos" && hero < 0) hero = i;
+            else if (_cells[i].Id is not "pos" && second < 0) second = i;
+            else _rest.Add(i);
         }
 
-        float leftW = Math.Max(DisplayWidth(p, "pos", big, PosPx), p.Measure(subLead, bf) + p.Measure(subBold, bb) + p.Measure(subTail, bf));
+        float blockPad = 14 * d;
+        float leftW = Math.Max(p.DisplaySize(Widest(big), PosPx).Width, p.Measure(sub, p.Small)) + blockPad * 2;
         float heroValW = hero >= 0 ? ValueWidth(p, _cells[hero].Id, _cells[hero].Value, clock) : 0;
-        float line1 = hero >= 0 ? heroValW + 8 * d + LabelWidth(p, _cells[hero].Label) : 0;
+        float line1 = hero >= 0 ? heroValW + 6 * d + LabelWidth(p, LeftWord(_cells[hero])) : 0;
         if (second >= 0) line1 += (line1 > 0 ? 18 * d : 0) + ValueWidth(p, _cells[second].Id, _cells[second].Value, mf) + 6 * d + LabelWidth(p, _cells[second].Label);
-        int miniCols = Math.Min(3, rest.Count), miniRows = miniCols == 0 ? 0 : (rest.Count + miniCols - 1) / miniCols;
-        Array.Clear(_miniWidths);
-        for (int k = 0; k < rest.Count; k++)
-        {
-            var (id, label, value) = _cells[rest[k]];
-            _miniWidths[k % miniCols] = Math.Max(_miniWidths[k % miniCols], Math.Max(LabelWidth(p, label), ValueWidth(p, id, value, mf)));
-        }
-        float miniW = 0;
-        for (int c = 0; c < miniCols; c++) miniW += _miniWidths[c] + (c > 0 ? miniGap : 0);
-        float rightW = Math.Max(Math.Max(line1, miniW), 150 * d);
-        float w = pad + leftW + split * 2 + rightW + pad;
-        if (titled) w = Math.Max(w, 8 * d + TitleWidth(p, title) + 16 * d + Math.Min(p.Measure(track, p.Small), 200 * d) + 8 * d);
-        rightW = w - pad - leftW - split * 2 - pad;
-        w = MathF.Ceiling(w);
-
-        float miniRowH = mcap + 6 * d + lcap;
-        float minisH = miniRows > 0 ? miniRows * miniRowH + (miniRows - 1) * gap : 0;
+        float rightW = Math.Max(line1, 200 * d);
+        float w = MathF.Ceiling(Math.Max(420 * d, 16 * d + leftW + split + rightW));
+        rightW = w - 16 * d - leftW - split;
+        int lines = InlineRows(p, rightW, true, inlineGap);
+        float lineH = p.LineHeight(p.SmallBold) + 4 * d;
         float rightH = (line1 > 0 ? ccap : 0);
         if (bar) rightH += (rightH > 0 ? gap : 0) + barH;
-        if (miniRows > 0) rightH += (rightH > 0 ? gap + 2 * d : 0) + minisH;
-        float leftH = pcap + 9 * d + bcap;
-        float bodyH = Math.Max(leftH, rightH);
-        float bodyTop = top + gap + 2 * d;
-        float h = bodyTop + bodyH + pad + 2 * d;
-        p.Need(w, h);
-        if (_status.Length > 0) p.Header(title, _status, _statusColor); else p.Header(title, track);
+        if (lines > 0) rightH += (rightH > 0 ? gap : 0) + lines * lineH;
+        float leftH = pcap + 8 * d + p.LineHeight(p.Small) + blockPad;
+        float bodyH = Math.Max(leftH, rightH) + 4 * d;
+        float top = p.TitleRowShown ? p.PillHeight + 1 : 0;
+        p.Need(w, top + bodyH + 12 * d);
+        var body = p.Header(title, track, null, bodyH);
 
         Span<RectangleF> boxes = stackalloc RectangleF[2];
-        p.Arrange(v, "session.position", new RectangleF(pad, bodyTop, leftW + split * 2 + rightW, bodyH), true, split * 2, PositionParts, stackalloc float[] { leftW, rightW }, boxes);
-        float lx = boxes[0].X;
-        float ly = bodyTop + (bodyH - leftH) / 2;
-        p.Display(big, PosPx, p.P.Heading, new RectangleF(lx, ly, leftW, pcap), HAlign.Left, VAlign.Bottom);
-        float sx = lx, sy = ly + pcap + 9 * d;
-        if (subLead.Length > 0) { Ink(p, subLead, bf, p.P.Muted, sx, sy, leftW, HAlign.Left, false); sx += p.Measure(subLead, bf); }
-        if (subBold.Length > 0) { Ink(p, subBold, bb, p.P.Heading, sx, sy, leftW, HAlign.Left, false); sx += p.Measure(subBold, bb); }
-        if (subTail.Length > 0) Ink(p, subTail, bf, p.P.Muted, sx, sy, Math.Max(0, lx + leftW - sx), HAlign.Left, false);
-        p.Divider(Math.Min(boxes[0].Right, boxes[1].Right) + split, bodyTop, bodyTop + bodyH);
+        p.Arrange(v, "session.position", body, true, split, PositionParts, stackalloc float[] { leftW, 0 }, boxes);
+        var block = new RectangleF(boxes[0].X, body.Y + (body.Height - leftH) / 2, leftW, leftH);
+        p.Gradient(block, HudPalette.Alpha(p.P.Accent, p.P.Dark ? 150 : 120), HudPalette.Alpha(p.P.Accent, p.P.Dark ? 45 : 35), p.CornerRadius(8));
+        p.Outline(block.Inflated(-0.5f, -0.5f), HudPalette.Alpha(p.P.AccentText, 130), 1, p.CornerRadius(8));
+        var onAccent = HudPalette.On(p.P.Accent);
+        p.Display(big, PosPx, onAccent, new RectangleF(block.X + blockPad, block.Y + blockPad / 2, block.Width - blockPad * 2, pcap), HAlign.Left, VAlign.Bottom);
+        if (sub.Length > 0) p.Text(sub, p.Small, HudPalette.Alpha(onAccent, 220), new RectangleF(block.X + blockPad, block.Y + blockPad / 2 + pcap + 6 * d, block.Width - blockPad * 2, p.LineHeight(p.Small)), HAlign.Left, VAlign.Top);
+        p.Region("position", block);
 
-        float rx = boxes[1].X, ry = bodyTop + (bodyH - rightH) / 2;
+        var right = boxes[1];
+        float rx = right.X, ry = body.Y + (body.Height - rightH) / 2;
         Span<RectangleF> rightParts = stackalloc RectangleF[3];
-        p.Arrange(v, "session.positionRight", new RectangleF(rx, ry, rightW, rightH), false, gap, PositionRightParts,
-            stackalloc float[] { line1 > 0 ? ccap : -1, bar ? barH : -1, miniRows > 0 ? minisH + (line1 > 0 || bar ? 2 * d : 0) : -1 }, rightParts);
+        p.Arrange(v, "session.positionRight", new RectangleF(rx, ry, right.Width, rightH), false, gap, PositionRightParts,
+            stackalloc float[] { line1 > 0 ? ccap : -1, bar ? barH : -1, lines > 0 ? lines * lineH : -1 }, rightParts);
         if (line1 > 0)
         {
-            ry = rightParts[0].Y;
+            float y = rightParts[0].Y, x = rx;
             if (hero >= 0)
             {
-                var (id, label, value) = _cells[hero];
-                float shown = p.Measure(value, clock);
-                Ink(p, value, clock, _tones[hero], rx, ry, shown + 2, HAlign.Left, false);
-                Label(p, label, rx + shown + 8 * d, ry + ccap - lcap, LabelWidth(p, label) + 1);
-                p.Item("fields", id, new RectangleF(rx, ry, shown + 8 * d + LabelWidth(p, label), ccap));
+                var (id, _, value) = _cells[hero];
+                string word = LeftWord(_cells[hero]);
+                float shown = p.Measure(value, clock), lw = LabelWidth(p, word);
+                Ink(p, value, clock, _tones[hero], x, y, shown + 2, HAlign.Left, false);
+                Label(p, word, x + shown + 6 * d, y + ccap - lcap, lw + 1);
+                p.Item("fields", id, new RectangleF(x, y, shown + 6 * d + lw, ccap));
+                x += shown + 6 * d + lw + 18 * d;
             }
             if (second >= 0)
             {
                 var (id, label, value) = _cells[second];
                 float lw = LabelWidth(p, label), vw = p.Measure(value, mf);
-                float right = rx + rightW;
-                Label(p, label, right - lw - 1, ry + ccap - lcap, lw + 1);
-                Ink(p, value, mf, _tones[second], right - lw - 6 * d - vw - 1, ry + ccap - mcap, vw + 1, HAlign.Left, false);
-                p.Item("fields", id, new RectangleF(right - lw - 6 * d - vw, ry, lw + 6 * d + vw, ccap));
+                Ink(p, value, mf, _tones[second], x, y + ccap - mcap, vw + 1, HAlign.Left, false);
+                Label(p, label, x + vw + 6 * d, y + ccap - lcap, lw + 1);
+                p.Item("fields", id, new RectangleF(x, y, lw + 6 * d + vw, ccap));
             }
         }
         if (bar) Progress(p, rightParts[1], done);
-        if (miniRows > 0)
-        {
-            ry = rightParts[2].Bottom - minisH;
-            for (int k = 0; k < rest.Count; k++)
-            {
-                var (id, label, value) = _cells[rest[k]];
-                int r = k / miniCols, c = k % miniCols;
-                float x0 = rx;
-                for (int j = 0; j < c; j++) x0 += _miniWidths[j] + miniGap;
-                float y0 = ry + r * (miniRowH + gap);
-                Ink(p, value, mf, _tones[rest[k]], x0, y0, _miniWidths[c] + 1, HAlign.Left, false);
-                Label(p, label, x0, y0 + mcap + 6 * d, _miniWidths[c] + 1);
-                p.Item("fields", id, new RectangleF(x0, y0, _miniWidths[c], miniRowH));
-            }
-        }
+        if (lines > 0) DrawInlineRows(p, rightParts[2], false, true, inlineGap, "");
     }
+
+    private static string LeftWord((string Id, string Label, string Value) cell) => cell.Id switch
+    {
+        "remain" => "left",
+        "lapsleft" => "laps left",
+        _ => cell.Label,
+    };
 }

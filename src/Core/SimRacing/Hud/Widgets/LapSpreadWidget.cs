@@ -60,7 +60,7 @@ internal sealed class LapSpreadWidget : HudWidget
 
     private static bool UsesBest(HudView v) => v.Options.Choice("basis") == Best;
 
-    private static string BasisText(HudView v) => UsesBest(v) ? "Best laps" : PooledText.Number("Avg of last ", v.Options.Int("laps"), " laps");
+    private static string BasisText(HudView v) => UsesBest(v) ? "Best laps" : PooledText.Number("Average of last ", v.Options.Int("laps"), " laps");
 
     private void Gather(HudView v)
     {
@@ -182,8 +182,6 @@ internal sealed class LapSpreadWidget : HudWidget
     private static RectangleF TilesIn(RectangleF box, RectangleF area, float tileH) =>
         new(box.X, box.Y <= area.Y ? box.Y : box.Bottom - tileH, box.Width, tileH);
 
-    private static string Signed(double? s) => s is { } x ? RaceFormat.Gap(x, 2) : RaceFormat.Missing;
-
     private void DrawDots(HudPainter p, HudView v)
     {
         float d = p.Density;
@@ -254,12 +252,17 @@ internal sealed class LapSpreadWidget : HudWidget
                 if (_sortedCar[i] == me) { mine = i; continue; }
                 if (_lanes[i] < 0 || _sorted[i] - fastest > span + 1e-6) { hidden++; continue; }
                 float y = cy + LapSpread.LaneOffset(_lanes[i]) * (r * 2 + d);
-                if (i == 0) p.Dot(_xs[i], y, r + d, p.P.Fastest);
+                if (i == 0)
+                {
+                    if (p.P.Dark) p.Dot(_xs[i], y, r + 3.5f * d, HudPalette.Alpha(p.P.Fastest, 60));
+                    p.Dot(_xs[i], y, r + d, p.P.Fastest);
+                }
                 else p.Dot(_xs[i], y, r, dotColor);
             }
             if (mine >= 0)
             {
                 float x = _xs[mine], y = cy + LapSpread.LaneOffset(Math.Max(0, _lanes[mine])) * (r * 2 + d);
+                if (p.P.Dark) p.Dot(x, y, meR + 4 * d, HudPalette.Alpha(p.P.Player, 60));
                 p.Dot(x, y, meR + 1.5f * d, p.P.Heading);
                 p.Dot(x, y, meR, mine == 0 ? p.P.Fastest : p.P.Player);
                 myPace = _sorted[mine];
@@ -273,11 +276,13 @@ internal sealed class LapSpreadWidget : HudWidget
 
         if (showAxis) DrawAxis(p, area, axis, x0, x1, span);
         if (!showTiles) return;
-        string rank = myRank > 0 ? PooledText.Number("P", myRank) : RaceFormat.Missing;
+        string rank = myRank > 0 ? PooledText.Number("P", myRank, " of ", myCount) : RaceFormat.Missing;
         double? toFastest = myPace - myFastest, toMedian = myPace - myMedian;
+        bool quickest = toFastest is < 0.005;
+        string medianLabel = toMedian is < -0.005 ? "Quicker than median" : toMedian is > 0.005 ? "Slower than median" : "Same as median";
         Tiles(p, v, "spread.dots.tiles", DotsTiles, tiles, rank, "Your pace rank", myRank > 0 ? p.P.AccentText : p.P.Muted,
-            toFastest is { } tf ? RaceFormat.Plus(tf, 2) : RaceFormat.Missing, "To fastest", toFastest is < 0.005 ? p.P.Fastest : null,
-            Signed(toMedian), "To median", Tone(p, toMedian));
+            toFastest is { } tf ? quickest ? p.LabelText("Fastest") : PooledText.Number("+", tf, "0.00", Inv, " " + Units.S) : RaceFormat.Missing, quickest ? "In your class" : "Slower than fastest", quickest ? p.P.Fastest : null,
+            toMedian is { } tm ? PooledText.Number("", Math.Abs(tm), "0.00", Inv, " " + Units.S) : RaceFormat.Missing, medianLabel, Tone(p, toMedian));
     }
 
     private static void DrawAxis(HudPainter p, RectangleF area, RectangleF axis, float x0, float x1, double span)
@@ -291,7 +296,7 @@ internal sealed class LapSpreadWidget : HudWidget
             float x = X(t);
             p.Line(x, axis.Y, x, axis.Y + 3 * d, p.P.LineStrong, 1);
             bool last = t + step > span + 1e-6;
-            string label = t < 1e-6 ? "0" : PooledText.Number("+", t, step < 1 ? "0.0#" : "0", Inv, last ? " " + Units.S : "");
+            string label = t < 1e-6 ? "fastest" : PooledText.Number("+", t, step < 1 ? "0.0#" : "0", Inv, last ? " " + Units.S : "");
             float lw = p.Measure(label, p.Tiny) + 2;
             float lx = Math.Clamp(x - lw / 2, area.X, area.Right - lw);
             p.Text(label, p.Tiny, p.P.Muted, new RectangleF(lx, axis.Y + 3 * d, lw, axisH - 3 * d), HAlign.Center, VAlign.Center, false);
@@ -350,14 +355,24 @@ internal sealed class LapSpreadWidget : HudWidget
             int car = _sortedCar[i];
             bool isMe = car == me;
             var r = new RectangleF(area.X - 8 * d, y, area.Width + 16 * d, rowH);
-            if (isMe) p.Fill(r, p.Solid(p.P.Player, 200));
+            if (isMe)
+            {
+                p.YouRow(r);
+                p.Fill(new RectangleF(r.X, r.Y, 3 * d, r.Height), p.P.Player);
+            }
             else if (row > 0) p.Line(area.X, y, area.Right, y, p.P.Line, 1);
             var ink = isMe ? p.P.PlayerText : p.P.Text;
             var dim = isMe ? p.P.PlayerText : p.P.Muted;
             int rank = LapSpread.RankOf(_sorted.AsSpan(0, n), _sorted[i]);
             p.Text(PooledText.Number("", rank), font, dim, new RectangleF(xRank, y, rankW, rowH), HAlign.Left, VAlign.Center, false);
             p.Text(Number(f, car), font, ink, new RectangleF(xNum, y, numW, rowH), HAlign.Left, VAlign.Center, false);
-            p.Text(isMe ? "You" : NameOf(f, car), isMe ? p.Font(13f, true) : font, ink, new RectangleF(xName, y, xRoad - xName - 4 * d, rowH), HAlign.Left, VAlign.Center);
+            if (isMe)
+            {
+                var youFont = p.Font(13f, true);
+                float yw = p.Measure("You", youFont) + 2;
+                p.Text("You", youFont, ink, new RectangleF(xName, y, Math.Min(yw, xRoad - xName - 4 * d), rowH), HAlign.Left, VAlign.Center, false);
+            }
+            else p.Text(NameOf(f, car), font, ink, new RectangleF(xName, y, xRoad - xName - 4 * d, rowH), HAlign.Left, VAlign.Center);
             if (roadCol && RoadPosition(f, car) is > 0 and var road)
             {
                 bool stuck = road - rank >= 3;
@@ -367,7 +382,7 @@ internal sealed class LapSpreadWidget : HudWidget
                 p.Pill(chip, PooledText.Number("P", road), bg, p.Tiny, isMe ? p.P.PlayerText : stuck ? p.P.WarnText : p.P.Text);
             }
             p.Text(RaceFormat.LapTime(_sorted[i], 2), font, isMe ? ink : i == 0 ? p.P.Fastest : ink, new RectangleF(xAvg, y, avgW, rowH), HAlign.Right, VAlign.Center, false);
-            p.Text(i == 0 ? RaceFormat.Missing : RaceFormat.Plus(_sorted[i] - _sorted[0], 2), font, dim, new RectangleF(xGap, y, gapW, rowH), HAlign.Right, VAlign.Center, false);
+            p.Text(i == 0 ? "fastest" : RaceFormat.Plus(_sorted[i] - _sorted[0], 2), i == 0 ? p.Small : font, dim, new RectangleF(xGap, y, gapW, rowH), HAlign.Right, VAlign.Center, false);
             y += rowH;
         }
 
@@ -429,8 +444,6 @@ internal sealed class LapSpreadWidget : HudWidget
         float mx = chart.X + (float)((median - start) / total) * chart.Width;
         mx = Math.Clamp(mx, chart.X + 1, chart.Right - 1);
         float gap = 4 * d, bw = (chart.Width - gap * (count - 1)) / count;
-        int medianBucket = LapSpread.BucketOf(median, start, width, count);
-        float medianTop = chart.Bottom - 8 * d;
         var barColor = HudPalette.Mix(p.PanelColor, p.P.Muted, 0.55);
         for (int b = 0; b < count; b++)
         {
@@ -439,12 +452,20 @@ internal sealed class LapSpreadWidget : HudWidget
             if (counts[b] == 0) continue;
             float h = Math.Max(2 * d, (chart.Height - p.LineHeight(p.Tiny)) * counts[b] / most);
             var bar = new RectangleF(x, chart.Bottom - h, bw, h);
-            p.Fill(bar, b == myBucket ? p.P.Player : barColor, p.CornerRadius(3));
-            if (b == medianBucket) medianTop = Math.Min(medianTop, bar.Y);
+            if (b == myBucket)
+            {
+                p.Glow(bar, p.P.Player, p.CornerRadius(3));
+                p.Fill(bar, p.P.Player, p.CornerRadius(3));
+            }
+            else p.Fill(bar, barColor, p.CornerRadius(3));
+            float lh = p.LineHeight(p.Tiny);
             if (bw >= p.Measure("00", p.Tiny) + 2)
-                p.Text(PooledText.Number("", counts[b]), p.Tiny, b == myBucket ? p.P.Heading : p.P.Muted, new RectangleF(x, bar.Y - p.LineHeight(p.Tiny), bw, p.LineHeight(p.Tiny)), HAlign.Center, VAlign.Bottom, false);
+                p.Text(PooledText.Number("", counts[b]), p.Tiny, b == myBucket ? p.P.AccentText : p.P.Muted, new RectangleF(x, bar.Y - lh, bw, lh), HAlign.Center, VAlign.Bottom, false);
+            if (b == myBucket && bar.Y - lh * 2 >= chart.Y - 4 * d)
+                p.Text(p.LabelText("You"), p.Label, p.P.AccentText, new RectangleF(x - 10 * d, bar.Y - lh * 2, bw + 20 * d, lh), HAlign.Center, VAlign.Bottom, false);
         }
-        p.Fill(new RectangleF(mx - d, medianTop, 2 * d, chart.Bottom + 3 * d - medianTop), p.P.Heading);
+
+        for (float yy = chart.Y + p.LineHeight(p.Tiny) + 2 * d; yy < chart.Bottom + 3 * d; yy += 6 * d) p.Fill(new RectangleF(mx - 0.75f * d, yy, 1.5f * d, Math.Min(3 * d, chart.Bottom + 3 * d - yy)), p.P.Heading);
 
         string lo = RaceFormat.LapTime(start, 1), hi = RaceFormat.LapTime(start + count * width, 1);
         float low = p.Measure(lo, p.Tiny) + 2, hiw = p.Measure(hi, p.Tiny) + 2, medW = p.Measure("median", p.Tiny) + 2;
@@ -455,6 +476,6 @@ internal sealed class LapSpreadWidget : HudWidget
 
         if (!showTiles) return;
         string top = mine >= 0 ? PooledText.Number("Top ", LapSpread.TopPercent(LapSpread.RankOf(_sorted.AsSpan(0, n), _sorted[mine]), n), "%") : RaceFormat.Missing;
-        Tiles(p, v, "spread.histogram.tiles", HistogramTiles, tiles, top, "Your pace", mine >= 0 ? p.P.AccentText : p.P.Muted, RaceFormat.LapTime(median, 2), "Median", null, PooledText.Number("", n), "Cars", null);
+        Tiles(p, v, "spread.histogram.tiles", HistogramTiles, tiles, top, "Your pace", mine >= 0 ? p.P.AccentText : p.P.Muted, RaceFormat.LapTime(median, 2), "Median lap", null, PooledText.Number("", n), "Cars in class", null);
     }
 }

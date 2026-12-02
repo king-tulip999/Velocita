@@ -9,7 +9,7 @@ internal static class RelativeEditor
     {
         Groups = new HudGroup[]
         {
-            new("layout", "Table", HudTab.Layout, true, O("ahead"), O("behind"), O("showHeader"), O("stripes")),
+            new("layout", "Table", HudTab.Layout, true, O("ahead"), O("behind"), O("title"), O("showHeader"), O("stripes")),
             new("rows", "Rows", HudTab.Layout, true, MyRow, O("lapColors"), O("close"), O("nameFormat"), O("noDigits"), O("proAm"),
                 O("badgeFormat") with { ShowIf = Has("columns", "badge") }),
             new("timing", "Timing", HudTab.Layout, false, O("timeFormat"), O("decimals"), O("lastLaps") with { ShowIf = Has("columns", "last") }, O("avgLaps") with { ShowIf = Has("columns", "avglap") }),
@@ -21,6 +21,7 @@ internal static class RelativeEditor
         },
         Regions = new Dictionary<string, string>
         {
+            ["title"] = "title",
             ["headings"] = "showHeader",
             ["myrow"] = "myRow",
             ["flag"] = "flagBanner",

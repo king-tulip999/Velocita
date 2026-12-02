@@ -30,7 +30,8 @@ internal sealed partial class RadarWidget
         _around.Build(f, map, range * RadarAroundDraw.ArrowReach, v.Options.Bool("sideLanes"), v.Options.Bool("offTrack"), v.Race.Radar.CarLength, v.Now, p.IsPreview || p.ReducedMotion);
         bool onMap = style == TrackStyle && _around.HasMap;
 
-        var b = p.Bounds;
+        var parts = WordParts(p, v, "radar.round", p.Bounds);
+        var b = parts.Radar;
         float cx = b.X + b.Width / 2, cy = b.Y + b.Height / 2, radius = Math.Min(b.Width, b.Height) / 2 - 2 * d;
         if (radius < 10 * d) return;
         if (p.PanelAlpha > 0) p.Dot(cx, cy, radius, HudPalette.Alpha(p.PanelColor, p.PanelAlpha));
@@ -82,9 +83,36 @@ internal sealed partial class RadarWidget
                 RadarAroundDraw.Arrow(p, cx, cy, radius - 9 * d, angle, 1 - (dist - range) / (range * (RadarAroundDraw.ArrowReach - 1)), _chevron);
         }
         if (!onMap && glow) HaloRing(p, f, cx, cy, radius, range, byClass);
+        if (p.P.Dark) RadarAroundDraw.Shape(p, cx, cy, 0, carLen + 4 * d, carWid + 4 * d, HudPalette.Alpha(p.P.Player, 60), HudPalette.Alpha(p.P.Player, 0));
         RadarAroundDraw.Shape(p, cx, cy, 0, carLen, carWid, p.P.Heading, edge, p.P.Player);
         g.Restore(state);
         g.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.LineStrong, 160), 1), cx - radius, cy - radius, radius * 2, radius * 2);
+        SideArcs(p, _around.Sides, cx, cy, radius - 5 * d);
+        Word(p, parts.Word, _around.Sides, false);
+    }
+
+    private static void SideArcs(HudPainter p, Telemetry.CarSides sides, float cx, float cy, float r)
+    {
+        bool left = sides is Telemetry.CarSides.Left or Telemetry.CarSides.LeftRight or Telemetry.CarSides.TwoLeft;
+        bool right = sides is Telemetry.CarSides.Right or Telemetry.CarSides.LeftRight or Telemetry.CarSides.TwoRight;
+        if (!left && !right) return;
+        float d = p.Density;
+        var g = p.G;
+        var old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var glow = p.Pen(HudPalette.Alpha(p.P.Danger, 70), 10 * d);
+        var pen = p.Pen(p.P.Danger, 5 * d);
+        if (left)
+        {
+            if (p.P.Dark) g.DrawArc(glow, cx - r, cy - r, r * 2, r * 2, 144, 72);
+            g.DrawArc(pen, cx - r, cy - r, r * 2, r * 2, 144, 72);
+        }
+        if (right)
+        {
+            if (p.P.Dark) g.DrawArc(glow, cx - r, cy - r, r * 2, r * 2, -36, 72);
+            g.DrawArc(pen, cx - r, cy - r, r * 2, r * 2, -36, 72);
+        }
+        g.SmoothingMode = old;
     }
 
     private GraphicsPath Clip(float cx, float cy, float radius)

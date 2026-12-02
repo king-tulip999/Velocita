@@ -1073,14 +1073,14 @@ internal sealed partial class RaceHudWidgets
         return new Tile { Style = Ui.Res<Style>("Card"), Padding = new Thickness(16, 13, 16, 13), Margin = new Thickness(0, 0, 0, 8), Child = grid };
     }
 
-    private FrameworkElement Linked(HudSetting setting, FrameworkElement row)
+    private FrameworkElement Linked(HudSetting setting, FrameworkElement row, Func<(string Key, string Id)?>? item = null)
     {
         var box = new Border { Child = row, Tag = setting.Id, Background = Brushes.Transparent, Padding = new Thickness(5, 0, 5, 0), Margin = new Thickness(-5, 0, -5, 0) };
-        box.MouseEnter += (_, _) => Highlight(setting.Id);
+        box.MouseEnter += (_, _) => Highlight(setting.Id, item?.Invoke());
         box.MouseLeave += (_, _) => { if (!box.IsKeyboardFocusWithin && _hoverSetting == setting.Id) Highlight(null); };
         box.IsKeyboardFocusWithinChanged += (_, e) =>
         {
-            if (e.NewValue is true) Highlight(setting.Id);
+            if (e.NewValue is true) Highlight(setting.Id, item?.Invoke());
             else if (_hoverSetting == setting.Id && !box.IsMouseOver) Highlight(null);
         };
         return box;
@@ -1142,15 +1142,16 @@ internal sealed partial class RaceHudWidgets
         var race = _section.Preview.Race;
         try
         {
-            double room = _well is { ActualWidth: > 40 } well ? well.ActualWidth - WellPad * 2 : 560;
+            double room = _well is { ActualWidth: > 40 } well ? well.ActualWidth - WellPad * 2 - 4 : 560;
             var laid = host.ScreenSizeOf(w, race);
             double tall = _pageScroll is { ViewportHeight: > 200 } page ? page.ViewportHeight - WellPad * 2 - 80 : double.PositiveInfinity;
-            float scale = _previewActualSize ? 1f : (float)Math.Clamp(Math.Min(room / Math.Max(1, laid.Width), tall / Math.Max(1, laid.Height)), MinPreviewScale, 1);
+            float scale = _previewActualSize ? 1f : (float)Math.Clamp(Math.Min(room / Math.Max(1, laid.Width), tall / Math.Max(1, laid.Height)), MinPreviewScale, MaxPreviewScale);
             AlignPreview();
             double k = _previewPixels;
             host.RenderPreview(w, race, _painter, (float)(scale * k), ref _previewBitmap);
             var bitmap = _previewBitmap!;
             _previewScale = scale;
+            _previewEdge.CornerRadius = ThemeManager.Round(PreviewCorner * scale + 1);
             ShowPreviewTip(w);
             if (_previewTarget is null || _previewTarget.PixelWidth != bitmap.Width || _previewTarget.PixelHeight != bitmap.Height || Math.Abs(_previewTarget.DpiX - 96 * k) > 0.01)
                 _previewTarget = new System.Windows.Media.Imaging.WriteableBitmap(bitmap.Width, bitmap.Height, 96 * k, 96 * k, PixelFormats.Pbgra32, null);
@@ -1242,7 +1243,8 @@ internal sealed partial class RaceHudWidgets
         return best;
     }
 
-    private const float MinPreviewScale = 0.5f;
+    private const float MinPreviewScale = 0.5f, MaxPreviewScale = 1.5f, PreviewCorner = 8;
+    private Border _previewEdge = new();
     private (double Width, double Height, float Scale) _laidSize;
     private (string Key, string Id)? _hoverItem;
 
@@ -1275,7 +1277,10 @@ internal sealed partial class RaceHudWidgets
         }
         List<System.Drawing.RectangleF> boxes;
         if (_hoverItem is { } item)
-            boxes = (_painter.Items ?? new()).Where(i => i.Key == item.Key && i.Id == item.Id).Select(i => i.Box).ToList();
+        {
+            boxes = (_painter.Items ?? new()).Where(i => i.Key == item.Key && (item.Id.Length == 0 || i.Id == item.Id)).Select(i => i.Box).ToList();
+            if (item.Id.Length == 0 && boxes.Count > 1) boxes = new() { boxes.Aggregate(System.Drawing.RectangleF.Union) };
+        }
         else
         {
             var names = def.EditorDef.RegionsOf(id).ToHashSet(StringComparer.OrdinalIgnoreCase);

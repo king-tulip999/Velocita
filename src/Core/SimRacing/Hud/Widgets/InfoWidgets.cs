@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Globalization;
 using Core.Config;
 using Units = Core.Services.CapsUnits;
 using Core.SimRacing.Race;
@@ -11,18 +12,19 @@ internal sealed partial class WeatherWidget : HudWidget
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
         TitleRow,
-        HudOption.Choice("look", "Style", PanelLook, new HudChoice(PanelLook, "Panel", "A compass with the wind, a row per value and the track's wetness"), new HudChoice(StripLook, "Strip", "The sky over one low row of temperatures, humidity and wind")),
-        HudOption.Columns("rows", "Rows", "track,air,wind,humidity,rain,rubber",
+        HudOption.Choice("look", "Style", PanelLook, new HudChoice(PanelLook, "Panel", "The sky, a compass with the wind and what it means, a row per value and the track's surface"), new HudChoice(StripLook, "Strip", "The sky, temperatures, humidity and wind side by side")),
+        HudOption.Columns("rows", "Rows", "track,air,humidity,rain,rubber",
             new HudChoice("track", "Track temperature"), new HudChoice("air", "Air temperature"), new HudChoice("wind", "Wind"), new HudChoice("humidity", "Humidity"),
             new HudChoice("rain", "Rain"), new HudChoice("fog", "Fog"), new HudChoice("rubber", "Rubber", "From the session information"), new HudChoice("trend", "Track temperature change (10 min)")),
-        HudOption.Bool("wetBar", "Track wetness bar", true),
+        HudOption.Bool("wetBar", "Track surface bar", true),
         HudOption.Bool("wetLevel", "Wetness as a level", true, "Adds 0/6 (dry) to 6/6 (extremely wet) after the track's state. iRacing reports these steps only, not a percentage."),
         HudOption.Choice("temp", "Temperatures in", "units", new HudChoice("units", "Overlay units"), new HudChoice("c", "°C"), new HudChoice("f", "°F"), new HudChoice("both", "°C and °F")),
-        HudOption.Bool("wind", "Wind", true, "A pointer in a dotted dial showing where the wind blows, the speed under it: red for a headwind, amber across, green behind"),
-        HudOption.Bool("turn", "Pointer turns with the car", true, "On: up = straight ahead. Off: up = north."),
+        HudOption.Bool("wind", "Wind", true, "A compass with an arrow showing where the wind blows and a word for it: red Headwind, amber Crosswind, green Tailwind"),
+        HudOption.Bool("turn", "Arrow turns with the car", true, "On: up = straight ahead. Off: up = north."),
     };
 
     private readonly (string Label, string Value)[] _cells = new (string, string)[3];
+    private readonly WindDial _dial = new();
     private static readonly string[] StripParts = { "values", "wind" }, StripColumnParts = { "sky", "body" }, StripValueParts = { "air", "track", "humidity" };
 
     public override void Draw(HudPainter p, HudView v)
@@ -42,54 +44,64 @@ internal sealed partial class WeatherWidget : HudWidget
             return;
         }
         var bounds = p.Bounds;
-        float pill = p.PillHeight + 4 * d;
+        _cells[0] = ("Air", Temp(f.AirTemp));
+        _cells[1] = ("Track", Temp(f.TrackTemp));
+        _cells[2] = ("Humidity", f.Humidity is { } h ? PooledText.Number("", h * 100, "0", CultureInfo.CurrentCulture, "%") : RaceFormat.Missing);
+        var font = p.Big;
+        float cellPad = 12 * d;
+        bool wind = v.Options.Bool("wind");
+        float valuesW = 0;
+        for (int i = 0; i < 3; i++) valuesW += CellWidth(p, i, font, cellPad);
+        float rowH = Math.Min(bounds.Height, 64 * d);
+        float windW = wind ? WindWidth(p, rowH - 12 * d) : 0;
+        float skyW = SkyWidth(p, v, true);
+        float bandH = Math.Max(p.PillHeight + 8 * d, 40 * d);
         var body = bounds;
+        bool row = bounds.Width >= skyW + valuesW + windW + 20 * d;
+        bool band = !row && bounds.Height >= bandH + 48 * d;
+        float stripH = MathF.Ceiling((band ? bandH : 0) + 64 * d);
+        bounds = new RectangleF(bounds.X, bounds.Y, bounds.Width, Math.Min(bounds.Height, stripH));
         p.Panel(bounds);
-        bool sky = bounds.Height >= pill + p.PieceGap + 44 * d;
+        p.Need(bounds.Width, bounds.Height);
         {
             Span<RectangleF> parts = stackalloc RectangleF[2];
-            Span<float> heights = stackalloc float[2];
-            heights[0] = sky ? pill : -1;
-            p.Arrange(v, "weather.strip.column", bounds, false, p.PieceGap, StripColumnParts, heights, parts);
+            Span<float> sizes = stackalloc float[2];
+            sizes[0] = row ? skyW : band ? bandH : -1;
+            p.Arrange(v, "weather.strip.column", bounds, row, p.PieceGap, StripColumnParts, sizes, parts);
             body = parts[1];
-            if (sky)
+            if (row || band)
             {
                 var hr = parts[0];
-                Sky(p, v, hr);
-                p.Seam(bounds, hr.Y <= body.Y ? hr.Bottom : hr.Y);
+                Sky(p, v, hr, row);
+                if (row) p.Divider(hr.X <= body.X ? hr.Right : hr.X, bounds.Y + 10 * d, bounds.Bottom - 10 * d);
+                else p.Seam(bounds, hr.Y <= body.Y ? hr.Bottom : hr.Y);
             }
         }
-        var area = body.Inflated(-10 * d, -6 * d);
-        _cells[0] = ("AIR", Temp(f.AirTemp));
-        _cells[1] = ("TRACK", Temp(f.TrackTemp));
-        _cells[2] = ("HUMIDITY", f.Humidity is { } h ? PooledText.Number("", h * 100, "0", System.Globalization.CultureInfo.CurrentCulture, "%") : RaceFormat.Missing);
-        var font = p.Big;
-        float cellPad = 8 * d;
+        var area = body.Inflated(-4 * d, -6 * d);
         float need = 0;
         int shown = 0;
         var order = v.Options.Arranged("weather.strip.values", StripValueParts);
         for (int n = 0; n < order.Count; n++)
         {
-            int i = order[n];
-            float cell = Math.Max(p.Measure(_cells[i].Value, font), p.Measure(_cells[i].Label, p.Label)) + cellPad * 2;
-            float wider = Math.Max(need, cell);
-            if (wider * (n + 1) > area.Width) break;
-            need = wider;
+            float cell = CellWidth(p, order[n], font, cellPad);
+            if (need + cell > area.Width) break;
+            need += cell;
             shown = n + 1;
         }
-        if (shown == 0) return;
         Span<float> cellSizes = stackalloc float[3];
-        for (int n = 0; n < order.Count; n++) cellSizes[order[n]] = n < shown ? 0 : -1;
-        float valuesW = need * shown;
-        if (v.Options.Bool("wind") && WindWidth(p, v, area.Height) is var windW && area.Width - valuesW >= windW)
+        for (int n = 0; n < order.Count; n++) cellSizes[order[n]] = n < shown ? CellWidth(p, order[n], font, cellPad) : -1;
+        if (wind && area.Width - need >= windW)
         {
             Span<RectangleF> boxes = stackalloc RectangleF[2];
             Span<float> sizes = stackalloc float[2];
-            sizes[1] = Math.Max(windW, Math.Min(area.Width * 0.47f, area.Width - valuesW));
+            sizes[1] = Math.Max(windW, Math.Min(area.Width * 0.42f, area.Width - need));
             p.Arrange(v, "weather.strip", area, true, 0, StripParts, sizes, boxes);
             Wind(p, v, boxes[1]);
             area = boxes[0];
         }
+        if (shown == 0) return;
+        float spare = Math.Max(0, area.Width - need) / shown;
+        for (int i = 0; i < 3; i++) if (cellSizes[i] > 0) cellSizes[i] += spare;
         Span<RectangleF> cellBoxes = stackalloc RectangleF[3];
         p.Arrange(v, "weather.strip.values", area, true, 0, StripValueParts, cellSizes, cellBoxes);
         float vh = p.LineHeight(font), lh = p.LineHeight(p.Label);
@@ -99,42 +111,80 @@ internal sealed partial class WeatherWidget : HudWidget
             var box = cellBoxes[i];
             if (cellSizes[i] < 0 || box.Width <= 0) continue;
             float x = box.X;
-            if (x > area.X + 0.5f) p.Line(x, top - 2 * d, x, top + lh + vh + 2 * d, HudPalette.Alpha(p.P.Muted, 110), 1);
-            var cell = new RectangleF(x + cellPad / 2, top, box.Width - cellPad, lh + vh);
-            p.Text(_cells[i].Label, p.Label, p.LabelColor, new RectangleF(cell.X, cell.Y, cell.Width, lh), HAlign.Center, VAlign.Top, false);
-            p.Number(_cells[i].Value, font, p.P.Heading, new RectangleF(cell.X, cell.Y + lh, cell.Width, vh), HAlign.Center, VAlign.Center);
+            if (x > area.X + 0.5f) p.Divider(x, top - 2 * d, top + lh + vh + 2 * d);
+            var cell = new RectangleF(x + cellPad, top, box.Width - cellPad * 1.5f, lh + vh);
+            p.Number(_cells[i].Value, font, p.P.Heading, new RectangleF(cell.X, cell.Y, cell.Width, vh), HAlign.Left, VAlign.Center);
+            p.Text(p.LabelText(_cells[i].Label), p.Label, p.LabelColor, new RectangleF(cell.X, cell.Y + vh, cell.Width, lh), HAlign.Left, VAlign.Top, false);
         }
     }
 
-    private static readonly string[] WindWords = { "HEADWIND", "CROSSWIND", "TAILWIND", "CALM" };
+    private float CellWidth(HudPainter p, int i, Font font, float pad) =>
+        Math.Max(p.Measure(_cells[i].Value, font), p.Measure(p.LabelText(_cells[i].Label), p.Label)) + pad * 2;
 
-    private static float DialSize(HudPainter p, float height) => Math.Min(height + 6 * p.Density, 74 * p.Density);
+    private static float DialSize(HudPainter p, float height) => Math.Clamp(height, 30 * p.Density, 56 * p.Density);
 
-    private static float WindWidth(HudPainter p, HudView v, float height)
+    private static float WindWidth(HudPainter p, float height)
     {
         float d = p.Density;
-        string line = RaceFormat.SpeedUnit(v.Units).ToUpperInvariant() + " · WNW";
-        float text = Math.Max(p.Widest(WindWords, p.SmallBold), p.Measure(line, p.Label)) + 4;
-        return 8 * d + DialSize(p, height) + 8 * d + text;
+        float text = Math.Max(p.Measure("88 " + Units.Kmh, p.Big), p.Measure(p.LabelText(WindDial.Crosswind), p.Label)) + 4;
+        return 10 * d + DialSize(p, height) + 10 * d + text + 8 * d;
     }
 
-    private static void Sky(HudPainter p, HudView v, RectangleF r)
+    private static float SkyWidth(HudPainter p, HudView v, bool stacked)
+    {
+        float d = p.Density;
+        string sky = v.Frame.Session.Skies;
+        float text = Math.Max(p.Measure(sky.Length > 0 ? SentenceCase(sky) : RaceFormat.Missing, p.Bold), p.Measure(StateCaps(p, v), p.Label));
+        return 12 * d + 34 * d + 10 * d + Math.Min(text, 150 * d) + 14 * d;
+    }
+
+    private static string StateCaps(HudPainter p, HudView v)
+    {
+        var f = v.Frame;
+        string wet = f.TrackWetness is >= 1 ? RaceFormat.Wetness(f.TrackWetness) : "";
+        string level = v.Options.Bool("wetLevel") && f.TrackWetness is >= 1 ? PooledText.Concat(" ", RaceFormat.WetLevel(f.TrackWetness)) : "";
+        string rain = f.Precipitation is > 0.005 and var r ? PooledText.Number("rain ", r * 100, "0", CultureInfo.InvariantCulture, "%") : "no rain";
+        string state = wet.Length > 0 ? PooledText.Concat(wet, level, PooledText.Concat(" · ", rain)) : rain;
+        if (f.DeclaredWet == true) state = PooledText.Concat("Declared wet · ", state);
+        return p.LabelText(state);
+    }
+
+    internal static string SkySentence(TelemetryFrame f)
+    {
+        bool raining = f.Precipitation is > 0.005;
+        double rainPct = (f.Precipitation ?? 0) * 100;
+        string text = f.TrackWetness is >= 1
+            ? PooledText.Concat(RaceFormat.Wetness(f.TrackWetness), " track, ", raining ? PooledText.Number("rain ", rainPct, "0", CultureInfo.InvariantCulture, "%") : "no rain")
+            : raining ? PooledText.Number("Rain ", rainPct, "0", CultureInfo.InvariantCulture, "%") : "No rain";
+        return f.DeclaredWet == true ? PooledText.Concat("Declared wet · ", text) : text;
+    }
+
+    private static bool IsWet(TelemetryFrame f) => f.Precipitation is > 0.005 || f.TrackWetness is > 1 || f.DeclaredWet == true;
+
+    private static void Sky(HudPainter p, HudView v, RectangleF r, bool stacked)
     {
         var f = v.Frame;
         float d = p.Density;
-        var inner = r.Inflated(-10 * d, 0);
-        float s = inner.Height * 0.7f;
-        var icon = new RectangleF(inner.X, inner.Y + (inner.Height - s) / 2, s * 1.2f, s);
+        var inner = r.Inflated(-12 * d, 0);
+        float s = Math.Min(stacked ? 34 * d : inner.Height * 0.72f, inner.Height - 4 * d);
+        var icon = new RectangleF(inner.X, inner.Y + (inner.Height - s) / 2, s * 1.15f, s);
         string sky = f.Session.Skies;
-        Icon(p, icon, sky, f.Precipitation is > 0);
-        bool wet = f.Precipitation is > 0 || f.TrackWetness is > 1 || f.DeclaredWet == true;
-        string state = (f.DeclaredWet == true ? "DECLARED WET · " : "") + RaceFormat.Wetness(f.TrackWetness).ToUpperInvariant() + (v.Options.Bool("wetLevel") && f.TrackWetness is >= 1 ? " " + RaceFormat.WetLevel(f.TrackWetness) : "") + (f.Precipitation is { } rain ? $" · RAIN {rain * 100:0}%" : "");
+        Icon(p, icon, sky, f.Precipitation is > 0, v.Now);
+        bool wet = IsWet(f);
         string skyText = sky.Length > 0 ? SentenceCase(sky) : RaceFormat.Missing;
-        float skyX = icon.Right + 8 * d;
-        float stateW = Math.Min(p.Measure(state, p.Label) + 4, inner.Right - skyX - p.Measure(skyText, p.Bold) - 12 * d);
+        float x = icon.Right + 10 * d, w = Math.Max(0, inner.Right - x);
+        string state = StateCaps(p, v);
+        if (stacked)
+        {
+            float bh = p.LineHeight(p.Bold), lh = p.LineHeight(p.Label), top = inner.Y + (inner.Height - bh - lh) / 2;
+            p.Text(skyText, p.Bold, p.P.Heading, new RectangleF(x, top, w, bh), HAlign.Left, VAlign.Center);
+            p.Text(state, p.Label, wet ? p.P.WarnText : p.LabelColor, new RectangleF(x, top + bh, w, lh), HAlign.Left, VAlign.Center);
+            return;
+        }
+        float stateW = Math.Min(p.Measure(state, p.Label) + 4, inner.Right - x - p.Measure(skyText, p.Bold) - 12 * d);
         if (stateW < 40 * d) stateW = 0;
-        else p.Text(state, p.Label, wet ? p.P.WarnText : p.P.Muted, new RectangleF(inner.Right - stateW, inner.Y, stateW, inner.Height), HAlign.Right, VAlign.Center);
-        p.Text(skyText, p.Bold, p.P.Heading, new RectangleF(skyX, inner.Y, Math.Max(0, inner.Right - stateW - skyX), inner.Height), HAlign.Left, VAlign.Center);
+        else p.Text(state, p.Label, wet ? p.P.WarnText : p.LabelColor, new RectangleF(inner.Right - stateW, inner.Y, stateW, inner.Height), HAlign.Right, VAlign.Center);
+        p.Text(skyText, p.Bold, p.P.Heading, new RectangleF(x, inner.Y, Math.Max(0, inner.Right - stateW - x), inner.Height), HAlign.Left, VAlign.Center);
     }
 
     private static (string From, string To) _skyCase = ("", "");
@@ -148,20 +198,27 @@ internal sealed partial class WeatherWidget : HudWidget
         return shown;
     }
 
-    private static void Icon(HudPainter p, RectangleF r, string sky, bool raining)
+    private static void Icon(HudPainter p, RectangleF r, string sky, bool raining, double now)
     {
         float s = r.Height;
         bool clear = sky.Contains("clear", StringComparison.OrdinalIgnoreCase);
         bool sun = clear || sky.Contains("partly", StringComparison.OrdinalIgnoreCase);
-        if (sun) p.G.FillEllipse(p.Brush(p.P.WarnText), clear ? r.X + s * 0.15f : r.X + s * 0.55f, clear ? r.Y + s * 0.1f : r.Y, clear ? s * 0.8f : s * 0.6f, clear ? s * 0.8f : s * 0.6f);
+        if (sun)
+        {
+            float sd = clear ? s * 0.8f : s * 0.6f, sx = clear ? r.X + s * 0.15f : r.X + s * 0.55f, sy = clear ? r.Y + s * 0.1f : r.Y;
+            if (p.P.Dark) p.G.FillEllipse(p.Brush(HudPalette.Alpha(p.P.WarnText, 50)), sx - sd * 0.18f, sy - sd * 0.18f, sd * 1.36f, sd * 1.36f);
+            p.G.FillEllipse(p.Brush(p.P.WarnText), sx, sy, sd, sd);
+        }
         if (clear) return;
+        float drift = p.ReducedMotion ? 0 : (float)Math.Sin(now * 0.6) * s * 0.05f;
         var c = raining ? p.P.Muted : p.P.Heading;
-        p.G.FillEllipse(p.Brush(c), r.X, r.Y + s * 0.42f, s * 0.55f, s * 0.55f);
-        p.G.FillEllipse(p.Brush(c), r.X + s * 0.25f, r.Y + s * 0.22f, s * 0.62f, s * 0.62f);
-        p.G.FillEllipse(p.Brush(c), r.X + s * 0.62f, r.Y + s * 0.45f, s * 0.52f, s * 0.52f);
-        p.G.FillRectangle(p.Brush(c), r.X + s * 0.27f, r.Y + s * 0.6f, s * 0.62f, s * 0.37f);
+        float ox = r.X + drift;
+        p.G.FillEllipse(p.Brush(c), ox, r.Y + s * 0.42f, s * 0.55f, s * 0.55f);
+        p.G.FillEllipse(p.Brush(c), ox + s * 0.25f, r.Y + s * 0.22f, s * 0.62f, s * 0.62f);
+        p.G.FillEllipse(p.Brush(c), ox + s * 0.62f, r.Y + s * 0.45f, s * 0.52f, s * 0.52f);
+        p.G.FillRectangle(p.Brush(c), ox + s * 0.27f, r.Y + s * 0.6f, s * 0.62f, s * 0.37f);
         if (!raining) return;
-        var pen = p.Pen(p.P.AccentText, Math.Max(1.2f, s * 0.08f));
+        var pen = p.Pen(p.P.ClutchInput, Math.Max(1.2f, s * 0.08f));
         for (int k = 0; k < 3; k++)
         {
             float x = r.X + s * (0.3f + k * 0.25f);
@@ -169,28 +226,25 @@ internal sealed partial class WeatherWidget : HudWidget
         }
     }
 
-    private static void Wind(HudPainter p, HudView v, RectangleF r)
+    private void Wind(HudPainter p, HudView v, RectangleF r)
     {
         var f = v.Frame;
         float d = p.Density;
         p.Divider(r.X, r.Y + 4 * d, r.Bottom - 4 * d);
         float size = DialSize(p, r.Height);
-        var ring = new RectangleF(r.X + 8 * d, r.Y + (r.Height - size) / 2, size, size);
+        var ring = new RectangleF(r.X + 10 * d, r.Y + (r.Height - size) / 2, size, size);
         double? toward = f.WindDir is { } from ? from + Math.PI : null;
         double heading = v.Options.Bool("turn") && f.YawNorth is { } yaw ? yaw : 0;
-        WindArrow.Draw(p, ring, f.WindSpeed, toward, heading, "headtail", v.Units, false);
-        var text = new RectangleF(ring.Right + 8 * d, r.Y, r.Right - ring.Right - 8 * d, r.Height);
-        var (word, color) = (toward is { } t ? WindArrow.Relation(f.WindSpeed, t, heading) : WindRelation.Calm) switch
-        {
-            WindRelation.Head => ("HEADWIND", p.P.DangerText),
-            WindRelation.Cross => ("CROSSWIND", p.P.WarnText),
-            WindRelation.Tail => ("TAILWIND", p.P.GoodText),
-            _ => ("CALM", p.P.Muted),
-        };
-        float wh = p.LineHeight(p.SmallBold), lh = p.LineHeight(p.Label);
-        float top = text.Y + (text.Height - wh - lh - 2) / 2;
-        p.Text(word, p.SmallBold, color, new RectangleF(text.X, top, text.Width, wh), HAlign.Left, VAlign.Center);
-        p.Text(RaceFormat.SpeedUnit(v.Units).ToUpperInvariant() + " · " + RaceFormat.Compass(toward), p.Label, p.LabelColor, new RectangleF(text.X, top + wh + 2, text.Width, lh), HAlign.Left, VAlign.Top, false);
+        var relation = toward is { } t ? WindArrow.Relation(f.WindSpeed, t, heading) : WindRelation.Calm;
+        var color = WindArrow.ColorOf(p, relation, "headtail");
+        double? bearing = toward is { } tw ? tw - heading : null;
+        _dial.Draw(p, ring, bearing, color, false, heading);
+        var text = new RectangleF(ring.Right + 10 * d, r.Y, Math.Max(0, r.Right - ring.Right - 14 * d), r.Height);
+        string speed = f.WindSpeed is { } ws ? PooledText.Number("", RaceFormat.SpeedValue(ws, v.Units), "0", CultureInfo.InvariantCulture, PooledText.Concat(" ", RaceFormat.SpeedUnit(v.Units))) : RaceFormat.Missing;
+        string word = p.LabelText(WindDial.Fit(p, p.Label, text.Width, f.WindSpeed is null ? null : relation, bearing));
+        float bh = p.LineHeight(p.Big), lh = p.LineHeight(p.Label), top = text.Y + (text.Height - bh - lh) / 2;
+        p.Number(speed, p.Big, p.P.Heading, new RectangleF(text.X, top, text.Width, bh), HAlign.Left, VAlign.Center);
+        p.Text(word, p.Label, color, new RectangleF(text.X, top + bh, text.Width, lh), HAlign.Left, VAlign.Top, false);
     }
 }
 
@@ -211,79 +265,198 @@ internal static class WindArrow
     public static Color ColorOf(HudPainter p, WindRelation r, string colors) => colors == "accent"
         ? (r == WindRelation.Calm ? p.P.Muted : p.P.AccentText)
         : r switch { WindRelation.Head => p.P.DangerText, WindRelation.Cross => p.P.WarnText, WindRelation.Tail => p.P.GoodText, _ => p.P.Muted };
+}
 
+internal sealed class WindDial
+{
+    public const string Headwind = "Headwind", Tailwind = "Tailwind", Crosswind = "Crosswind", FromRight = "Crosswind from the right", FromLeft = "Crosswind from the left", Calm = "Calm";
     private const string NorthLetter = "N";
     private static readonly (float X, float Y)[] ManyDots = Circle(36), FewDots = Circle(24);
+    private readonly PointF[] _car = new PointF[4], _head = new PointF[3];
+    private static readonly (float X, float Y)[] CarShape = { (0, -9), (5, 7), (0, 4), (-5, 7) };
 
     private static (float X, float Y)[] Circle(int count) => Enumerable.Range(0, count)
         .Select(i => ((float)Math.Sin(i * Math.PI * 2 / count), (float)-Math.Cos(i * Math.PI * 2 / count))).ToArray();
 
-    public static void Draw(HudPainter p, RectangleF box, double? speed, double? towardRad, double headingRad, string colors, HudUnits units, bool showUnit, string speedUnit = "units", bool north = false)
+    public static string Word(WindRelation? r, double? bearing) => r switch
     {
-        var relation = towardRad is { } t ? Relation(speed, t, headingRad) : WindRelation.Calm;
-        var color = ColorOf(p, relation, colors);
-        double? shown = speed is not { } s ? null : speedUnit switch
-        {
-            "kmh" => s * 3.6, "mph" => s * 2.23694, "ms" => s,
-            _ => RaceFormat.SpeedValue(s, units),
-        };
-        string unit = speedUnit switch { "kmh" => Units.Kmh, "mph" => Units.Mph, "ms" => Units.MetresPerSecond, _ => RaceFormat.SpeedUnit(units) };
-        var font = p.Font(MathF.Max(10, Math.Min(box.Width, box.Height) * 0.2f), true);
-        string text = shown is { } x ? x.ToString("0", System.Globalization.CultureInfo.InvariantCulture) : RaceFormat.Missing;
-        float lh = p.LineHeight(font), uh = showUnit ? p.LineHeight(p.Tiny) : 0;
-        float size = Math.Max(8, Math.Min(box.Width, box.Height - lh - uh));
-        float top = box.Y + (box.Height - size - lh - uh) / 2;
-        float cx = box.X + box.Width / 2, cy = top + size / 2;
-        float dot = Math.Max(1f, size * 0.017f), r = size / 2 - dot;
-        var dialColor = HudPalette.Alpha(p.P.Muted, 170);
-        var dial = p.Brush(dialColor);
+        null => RaceFormat.Missing,
+        WindRelation.Head => Headwind,
+        WindRelation.Tail => Tailwind,
+        WindRelation.Cross => bearing is { } b && Math.Sin(b) < 0 ? FromRight : FromLeft,
+        _ => Calm,
+    };
+
+    public static string Fit(HudPainter p, Font font, float width, WindRelation? r, double? bearing)
+    {
+        string word = Word(r, bearing);
+        return r == WindRelation.Cross && p.Measure(p.LabelText(word), font) > width ? Crosswind : word;
+    }
+
+    public void Draw(HudPainter p, RectangleF box, double? bearing, Color color, bool north, double headingRad)
+    {
+        float cx = box.X + box.Width / 2, cy = box.Y + box.Height / 2;
+        float r = Math.Min(box.Width, box.Height) / 2 - 2;
+        if (r < 6) return;
+        float s = r / 54f;
+        p.G.FillEllipse(p.Brush(HudPalette.Alpha(p.P.Heading, p.P.Dark ? 12 : 20)), cx - r, cy - r, r * 2, r * 2);
+        var dots = r >= 30 ? ManyDots : FewDots;
+        int quarter = dots.Length / 4;
         bool showNorth = north && r >= 26;
+        float npx = cx + (float)Math.Sin(-headingRad) * r, npy = cy - (float)Math.Cos(-headingRad) * r;
         var nf = showNorth ? p.Font(Math.Clamp(r * 0.2f, 8.5f, 12f), true) : p.Tiny;
         float nw = showNorth ? p.LineHeight(nf) : 0, clear = nw * 0.62f;
-        float npx = cx + (float)Math.Sin(-headingRad) * r, npy = cy - (float)Math.Cos(-headingRad) * r;
-        foreach (var (dx, dy) in size < 70 ? FewDots : ManyDots)
+        var big = p.Brush(HudPalette.Alpha(p.P.Heading, 180));
+        var small = p.Brush(HudPalette.Alpha(p.P.Muted, 130));
+        float bigR = Math.Max(1.5f, 2.2f * s), smallR = Math.Max(0.9f, 1.2f * s);
+        for (int i = 0; i < dots.Length; i++)
         {
-            float ex = cx + dx * r, ey = cy + dy * r;
+            float ex = cx + dots[i].X * r, ey = cy + dots[i].Y * r;
             if (showNorth && Math.Abs(ex - npx) < clear && Math.Abs(ey - npy) < clear) continue;
-            p.G.FillEllipse(dial, ex - dot, ey - dot, dot * 2, dot * 2);
-        }
-        var tick = p.Pen(dialColor, Math.Max(1.5f, r * 0.05f));
-        for (int k = 0; k < 4; k++)
-        {
-            float tx = k == 2 ? -1 : k == 3 ? 1 : 0, ty = k == 0 ? -1 : k == 1 ? 1 : 0;
-            if (showNorth && Math.Abs(cx + tx * r - npx) < clear * 1.4f && Math.Abs(cy + ty * r - npy) < clear * 1.4f) continue;
-            p.G.DrawLine(tick, cx + tx * r, cy + ty * r, cx + tx * r * 0.8f, cy + ty * r * 0.8f);
+            float dr = i % quarter == 0 ? bigR : smallR;
+            p.G.FillEllipse(i % quarter == 0 ? big : small, ex - dr, ey - dr, dr * 2, dr * 2);
         }
         if (showNorth) p.Text(NorthLetter, nf, p.P.Heading, new RectangleF(npx - nw / 2, npy - nw / 2, nw, nw), HAlign.Center, VAlign.Center, false);
-        if (towardRad is { } toward) p.Pointer(cx, cy, r, toward - headingRad, color);
-        var numberBox = new RectangleF(box.X, top + size, box.Width, lh);
-        p.Text(text, font, color, numberBox, HAlign.Center, VAlign.Center, false);
-        if (showUnit) p.Text(p.LabelText(unit), p.Tiny, p.LabelColor, new RectangleF(box.X, numberBox.Bottom - 2, box.Width, uh), HAlign.Center, VAlign.Center, false);
+        if (bearing is { } b && p.P.Dark && !p.ReducedGlow)
+        {
+            float wedge = r - 4 * s;
+            float from = (float)((b + Math.PI) * 180 / Math.PI) - 90;
+            p.G.FillPie(p.Brush(HudPalette.Alpha(color, 44)), cx - wedge, cy - wedge, wedge * 2, wedge * 2, from - 16, 32);
+        }
+        float cs = Math.Max(0.6f, s);
+        for (int i = 0; i < _car.Length; i++) _car[i] = new PointF(cx + CarShape[i].X * cs, cy + CarShape[i].Y * cs);
+        p.G.FillPolygon(p.Brush(HudPalette.Alpha(p.P.Heading, 190)), _car);
+        if (bearing is not { } bb) return;
+        float ux = (float)Math.Sin(bb), uy = (float)-Math.Cos(bb);
+        float fx = cx - ux * (r - 8 * s), fy = cy - uy * (r - 8 * s);
+        float tx = cx + ux * r * 0.35f, ty = cy + uy * r * 0.35f;
+        float width = Math.Max(2f, 4 * s);
+        if (p.P.Dark && !p.ReducedGlow) p.G.DrawLine(p.Pen(HudPalette.Alpha(color, 60), width * 2.4f), fx, fy, tx, ty);
+        p.G.DrawLine(p.Pen(color, width), fx, fy, tx, ty);
+        double ha = Math.Atan2(uy, ux);
+        float tip = Math.Max(4, 8 * s), wing = Math.Max(6, 12 * s);
+        _head[0] = new PointF(tx + (float)Math.Cos(ha) * tip, ty + (float)Math.Sin(ha) * tip);
+        _head[1] = new PointF(tx + (float)Math.Cos(ha + 2.5) * wing, ty + (float)Math.Sin(ha + 2.5) * wing);
+        _head[2] = new PointF(tx + (float)Math.Cos(ha - 2.5) * wing, ty + (float)Math.Sin(ha - 2.5) * wing);
+        p.G.FillPolygon(p.Brush(color), _head);
     }
+}
+
+internal static class HudBits
+{
+    public static void HeaderTag(HudPainter p, string text, Color color, bool pill = true)
+    {
+        if (!p.TitleRowShown || text.Length == 0) return;
+        float d = p.Density, h = p.PillHeight, right = p.Bounds.Width - 8 * d;
+        var font = pill ? p.Label : p.Small;
+        string shown = pill ? p.LabelText(text) : text;
+        float tw = p.Measure(shown, font) + 2, w = tw + (pill ? 14 * d : 0);
+        if (w > p.Bounds.Width * 0.55f) return;
+        if (!pill)
+        {
+            p.Text(shown, font, color, new RectangleF(right - w, 0, w, h), HAlign.Right, VAlign.Center, false);
+            return;
+        }
+        float ph = Math.Min(h - 8 * d, 18 * d);
+        var r = new RectangleF(right - w, (h - ph) / 2, w, ph);
+        p.Fill(r, HudPalette.Alpha(color, p.P.Dark ? 44 : 34), p.Look.Corner > 0 ? ph / 2 : 0);
+        p.Text(shown, font, color, r, HAlign.Center, VAlign.Center, false);
+    }
+
+    public static void Stat(HudPainter p, RectangleF r, string label, string value, Color color, Font font)
+    {
+        p.Tile(r);
+        float d = p.Density;
+        var inner = r.Inflated(-8 * d, -4 * d);
+        float h = Math.Min(inner.Height, p.ValueStatHeight(font));
+        p.ValueStat(new RectangleF(inner.X, inner.Y + (inner.Height - h) / 2, inner.Width, h), label, value, color, font, HAlign.Left);
+    }
+
+    public static float StatHeight(HudPainter p, Font font) => p.ValueStatHeight(font) + 8 * p.Density;
+
+    public static void Marker(HudPainter p, float cx, float cy, float size, Color c)
+    {
+        var r = new RectangleF(cx - size / 2, cy - size / 2, size, size);
+        p.Glow(r, c, p.Look.Corner > 0 ? 3 * p.Density : 0);
+        p.Fill(r, c, p.Look.Corner > 0 ? 3 * p.Density : 0);
+    }
+
+    public static double? TimeLeftAt(TelemetryFrame f, double sessionTime) =>
+        f.SessionTimeTotal is { } total && total > 0 && total < 86400 ? Math.Max(0, total - sessionTime) : null;
 }
 
 internal sealed class WindWidget : HudWidget
 {
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
-        HudOption.Bool("turn", "Turns with the car", true, "On: the pointer shows where the wind blows as you drive (down = a headwind). Off: up = north."),
+        HudOption.Bool("turn", "Turns with the car", true, "On: the arrow shows where the wind blows as you drive (pointing down = a headwind). Off: up = north."),
         HudOption.Choice("colors", "Colors", "headtail", new HudChoice("headtail", "By headwind / crosswind / tailwind", "Red at the nose, amber across, green behind"), new HudChoice("accent", "The accent color")),
         HudOption.Choice("speedUnit", "Speed in", "units", new HudChoice("units", "Overlay units"), new HudChoice("kmh", Units.Kmh), new HudChoice("mph", Units.Mph), new HudChoice("ms", Units.MetresPerSecond)),
         HudOption.Bool("unit", "Unit label", true),
         HudOption.Bool("title", "Title", false, "“Wind” over the dial"),
     };
 
+    private static readonly string[] Parts = { "dial", "speed", "word" };
+    private readonly WindDial _dial = new();
+    private const float SpeedPx = 26f;
+
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v)) return;
         var f = v.Frame;
         var o = v.Options;
-        if (!o.Bool("title")) p.Panel();
-        var area = o.Bool("title") ? p.Header("Wind") : p.Bounds.Inflated(-6 * p.Density, -6 * p.Density);
+        float d = p.Density;
+        bool title = o.Bool("title");
+        if (!title) p.Panel();
+        var area = title ? p.Header("Wind") : p.Bounds.Inflated(-6 * d, -6 * d);
         bool turn = o.Bool("turn");
+        double heading = turn ? f.YawNorth ?? 0 : 0;
         double? toward = f.WindDir is { } from ? from + Math.PI : null;
         if (turn && f.YawNorth is null) toward = null;
-        WindArrow.Draw(p, area, f.WindSpeed, toward, turn ? f.YawNorth ?? 0 : 0, o.Choice("colors"), v.Units, o.Bool("unit"), o.Choice("speedUnit"), !turn || f.YawNorth is not null);
+        var relation = toward is { } t ? WindArrow.Relation(f.WindSpeed, t, heading) : WindRelation.Calm;
+        var color = WindArrow.ColorOf(p, relation, o.Choice("colors"));
+        double? bearing = toward is { } tw ? tw - heading : null;
+        string unitChoice = o.Choice("speedUnit");
+        double? shown = f.WindSpeed is not { } s ? null : unitChoice switch
+        {
+            "kmh" => s * 3.6, "mph" => s * 2.23694, "ms" => s,
+            _ => RaceFormat.SpeedValue(s, v.Units),
+        };
+        string unit = unitChoice switch { "kmh" => Units.Kmh, "mph" => Units.Mph, "ms" => Units.MetresPerSecond, _ => RaceFormat.SpeedUnit(v.Units) };
+        string number = shown is { } x ? PooledText.Number("", x, "0", CultureInfo.InvariantCulture) : RaceFormat.Missing;
+        var wordFont = p.SmallBold;
+        float speedH = p.DisplaySize("0", SpeedPx).Height + 6 * d, wordH = p.LineHeight(wordFont) + 2 * d;
+        bool word = area.Height - speedH - wordH >= 44 * d;
+        bool speed = area.Height - speedH >= 30 * d;
+        Span<RectangleF> boxes = stackalloc RectangleF[3];
+        Span<float> sizes = stackalloc float[3];
+        sizes[0] = 0;
+        sizes[1] = speed ? speedH : -1;
+        sizes[2] = word ? wordH : -1;
+        p.Arrange(v, "wind", area, false, 0, Parts, sizes, boxes);
+        var dialBox = boxes[0];
+        float side = Math.Min(dialBox.Width, dialBox.Height);
+        _dial.Draw(p, new RectangleF(dialBox.X + (dialBox.Width - side) / 2, dialBox.Y + (dialBox.Height - side) / 2, side, side), bearing, color, !turn || f.YawNorth is not null, heading);
+        if (speed)
+        {
+            var r = boxes[1];
+            float px = SpeedPx;
+            while (px > 14 && p.DisplaySize(number, px).Width > r.Width * 0.7f) px -= 2;
+            var size = p.DisplaySize(number, px);
+            bool showUnit = o.Bool("unit");
+            float uw = showUnit ? p.Measure(unit, p.SmallBold) + 4 * d : 0;
+            float x0 = r.X + (r.Width - size.Width - uw) / 2;
+            var numberBox = new RectangleF(x0, r.Y + (r.Height - size.Height) / 2, size.Width + 1, size.Height);
+            p.Display(number, px, p.P.Heading, numberBox, HAlign.Left, VAlign.Top);
+            if (showUnit) p.Text(unit, p.SmallBold, p.P.Muted, new RectangleF(numberBox.Right + 3 * d, numberBox.Bottom - p.LineHeight(p.SmallBold) + 2 * d, uw, p.LineHeight(p.SmallBold)), HAlign.Left, VAlign.Top, false);
+        }
+        if (word)
+        {
+            var r = boxes[2];
+            string text = WindDial.Fit(p, wordFont, r.Width * 1.4f, f.WindSpeed is null || toward is null ? null : relation, bearing);
+            if (p.Measure(text, wordFont) > r.Width && relation == WindRelation.Cross) text = WindDial.Crosswind;
+            p.Text(text, wordFont, color, r, HAlign.Center, VAlign.Center, false);
+        }
     }
 }
 
@@ -295,7 +468,9 @@ internal sealed class EventsWidget : HudWidget
 
     public const double FreshFor = 30, CurrentFor = 300;
     private static readonly string[] ShortTimes = { "00:00" }, LongTimes = { "0:00:00" };
-    private readonly PointF[] _glyph = new PointF[4];
+    private static readonly string[] Parts = { "newest", "older" };
+    private readonly PointF[] _glyph = new PointF[3];
+    private readonly Dictionary<string, int> _split = new(StringComparer.Ordinal);
 
     public static EventKind KindOf(in RaceEvent e)
     {
@@ -315,7 +490,8 @@ internal sealed class EventsWidget : HudWidget
         EventKind.Lost => p.P.Danger,
         EventKind.Best => p.P.Fastest,
         EventKind.Incident => e.Level == AlertLevel.Critical ? p.P.Danger : p.P.Warn,
-        EventKind.Pit => p.P.Muted,
+        EventKind.Pit => p.P.Accent,
+        EventKind.Session => p.P.Good,
         EventKind.Flag => e.Level switch
         {
             AlertLevel.Critical => p.P.Danger,
@@ -328,72 +504,81 @@ internal sealed class EventsWidget : HudWidget
 
     private void Glyph(HudPainter p, EventKind kind, float cx, float cy, float s, Color c)
     {
-        switch (kind)
+        if (kind is EventKind.Gained or EventKind.Lost)
         {
-            case EventKind.Gained:
-            case EventKind.Lost:
-                float dir = kind == EventKind.Gained ? -1 : 1;
-                _glyph[0] = new PointF(cx - s, cy - dir * s * 0.7f);
-                _glyph[1] = new PointF(cx + s, cy - dir * s * 0.7f);
-                _glyph[2] = new PointF(cx, cy + dir * s * 0.8f);
-                _glyph[3] = _glyph[2];
-                p.G.FillPolygon(p.Brush(c), _glyph);
-                break;
-            case EventKind.Incident:
-                _glyph[0] = new PointF(cx, cy - s * 1.1f);
-                _glyph[1] = new PointF(cx + s * 1.1f, cy);
-                _glyph[2] = new PointF(cx, cy + s * 1.1f);
-                _glyph[3] = new PointF(cx - s * 1.1f, cy);
-                p.G.FillPolygon(p.Brush(c), _glyph);
-                break;
-            case EventKind.Flag:
-                p.Fill(new RectangleF(cx - s * 0.85f, cy - s * 0.85f, s * 1.7f, s * 1.7f), c);
-                break;
-            case EventKind.Pit:
-                p.G.DrawEllipse(p.Pen(c, 1.5f), cx - s * 0.8f, cy - s * 0.8f, s * 1.6f, s * 1.6f);
-                break;
-            case EventKind.Session:
-                p.Fill(new RectangleF(cx - s, cy - 1, s * 2, 2), c);
-                break;
-            default:
-                p.Dot(cx, cy, s, c);
-                break;
+            float dir = kind == EventKind.Gained ? -1 : 1;
+            _glyph[0] = new PointF(cx - s * 0.6f, cy - dir * s * 0.5f);
+            _glyph[1] = new PointF(cx + s * 0.6f, cy - dir * s * 0.5f);
+            _glyph[2] = new PointF(cx, cy + dir * s * 0.5f);
+            p.G.FillPolygon(p.Brush(c), _glyph);
+            return;
         }
+        HudBits.Marker(p, cx, cy, s, c);
+    }
+
+    private int BoldEnd(string text)
+    {
+        if (_split.TryGetValue(text, out int known)) return known;
+        int end = text.IndexOf(" · ", StringComparison.Ordinal);
+        int paren = text.IndexOf(" (", StringComparison.Ordinal);
+        if (end < 0 || paren >= 0 && paren < end) end = paren;
+        if (end < 0)
+            for (int i = 1; i < text.Length - 1; i++)
+                if (text[i] == ' ' && char.IsDigit(text[i + 1])) { end = i; break; }
+        if (end < 0) end = text.Length;
+        if (_split.Count >= 256) _split.Clear();
+        _split[text] = end;
+        return end;
     }
 
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v, "Race events")) return;
         var events = v.Race.Events;
-        var area = p.Header("Race events");
+        var f = v.Frame;
+        bool left = HudBits.TimeLeftAt(f, 0) is not null;
+        var area = p.Header("Race events", left ? "time left · newest first" : "newest first", p.P.Muted);
         float d = p.Density;
-        float rowH = p.LineHeight(p.Small) * 1.55f * d, y = area.Y;
+        float rowH = p.LineHeight(p.Small) + 11 * d;
         int count = v.Options.Int("count");
         p.NeedBelow(area, rowH * count);
         if (events.Count == 0) { p.Text("Nothing yet", p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center); return; }
+        Span<RectangleF> boxes = stackalloc RectangleF[2];
+        p.Arrange(v, "events", area, false, 0, Parts, stackalloc float[] { rowH, events.Count > 1 ? 0 : -1 }, boxes);
         bool hours = false;
         for (int i = events.Count - 1, n = 0; i >= 0 && n < count; i--, n++)
-            if (events[i].SessionTime >= 3600) { hours = true; break; }
+            if ((left ? HudBits.TimeLeftAt(f, events[i].SessionTime) : events[i].SessionTime) >= 3600) { hours = true; break; }
         float timeW = p.Widest(hours ? LongTimes : ShortTimes, p.Small);
-        double now = v.Frame.SessionTime ?? double.NaN;
-        float glyphX = area.X + timeW + 13 * d, textX = glyphX + 11 * d, s = 4.4f * d;
+        double now = f.SessionTime ?? double.NaN;
+        float glyphX = area.X + timeW + 12 * d, textX = glyphX + 12 * d, s = 9 * d;
+        float y = 0;
         for (int i = events.Count - 1, n = 0; i >= 0 && n < count; i--, n++)
         {
-            if (y + rowH > area.Bottom + 1) break;
-            if (n > 0) p.Line(area.X, MathF.Round(y) + 0.5f, area.Right, MathF.Round(y) + 0.5f, p.P.Line, 1);
+            var box = n == 0 ? boxes[0] : boxes[1];
+            if (n <= 1) y = box.Y;
+            if (y + rowH > box.Bottom + 1) break;
+            var row = new RectangleF(area.X - 8 * d, y, area.Width + 16 * d, rowH);
+            if (n == 0) p.Gradient(row, HudPalette.Alpha(p.P.Heading, p.P.Dark ? 20 : 26), HudPalette.Alpha(p.P.Heading, 0));
+            else p.Line(row.X, MathF.Round(y) + 0.5f, row.Right, MathF.Round(y) + 0.5f, p.P.Line, 1);
             var e = events[i];
             var kind = KindOf(e);
             double age = now - e.SessionTime;
-            bool fresh = age is >= 0 and < FreshFor, old = !(age is >= 0 and < CurrentFor);
+            bool old = !(age is >= 0 and < CurrentFor) && n > 0;
             bool critical = e.Level == AlertLevel.Critical;
             var glyph = GlyphColor(p, kind, e);
             if (old && !critical) glyph = HudPalette.Alpha(glyph, 150);
-            var textColor = critical ? p.P.DangerText : kind == EventKind.Best && !old ? p.P.Fastest : fresh ? p.P.Heading : old ? p.P.Muted : p.P.Text;
-            var font = critical || fresh ? p.SmallBold : p.Small;
             float cy = y + rowH / 2;
-            p.Text(RaceFormat.Clock(e.SessionTime), p.Small, old ? p.P.Faint : p.P.Muted, new RectangleF(area.X, y, timeW + 2, rowH), HAlign.Right, VAlign.Center, false);
+            string clock = RaceFormat.Clock(left ? HudBits.TimeLeftAt(f, e.SessionTime) : e.SessionTime);
+            p.Text(clock, p.Small, old ? p.P.Faint : p.P.Muted, new RectangleF(area.X, y, timeW + 2, rowH), HAlign.Right, VAlign.Center, false);
             Glyph(p, kind, glyphX, cy, s, glyph);
-            p.Text(e.Text, font, textColor, new RectangleF(textX, y, Math.Max(0, area.Right - textX), rowH), HAlign.Left);
+            int cut = BoldEnd(e.Text);
+            string head = cut >= e.Text.Length ? e.Text : PooledText.Of(e.Text.AsSpan(0, cut));
+            var headColor = critical ? p.P.DangerText : kind == EventKind.Best && !old ? p.P.Fastest : old ? p.P.Muted : p.P.Heading;
+            float room = Math.Max(0, area.Right - textX);
+            float hw = Math.Min(room, p.Measure(head, p.SmallBold) + 1);
+            p.Text(head, p.SmallBold, headColor, new RectangleF(textX, y, hw, rowH), HAlign.Left, VAlign.Center);
+            if (cut < e.Text.Length && room - hw > 12 * d)
+                p.Text(PooledText.Of(e.Text.AsSpan(cut)), p.Small, old ? p.P.Faint : p.P.Text, new RectangleF(textX + hw, y, room - hw, rowH), HAlign.Left, VAlign.Center);
             y += rowH;
         }
     }
@@ -416,7 +601,7 @@ internal sealed class BlockWidget : HudWidget
     private readonly float[] _history = new float[90];
     private int _head, _count;
     private double _lastSample;
-    private PointF[] _points = Array.Empty<PointF>();
+    private PointF[] _points = Array.Empty<PointF>(), _area = Array.Empty<PointF>();
     private static readonly string[] BlockParts = { "label", "value", "visual" };
 
     public override void Draw(HudPainter p, HudView v)
@@ -425,63 +610,91 @@ internal sealed class BlockWidget : HudWidget
         var channel = HudChannels.Find(o.Choice("source")) ?? HudChannels.All[0];
         p.Panel();
         var b = p.Bounds;
-        float pad = 6 * p.Density;
-        var area = new RectangleF(pad, pad * 0.6f, b.Width - pad * 2, b.Height - pad * 1.2f);
+        float d = p.Density;
+        var area = new RectangleF(10 * d, 7 * d, b.Width - 20 * d, b.Height - 15 * d);
         string label = channel.Label;
         double? raw = v.Frame.Status == SimStatus.Connected ? channel.Read(v) : null;
         double? value = raw is { } r ? HudChannels.Convert(r, channel.Unit, v.Units) : null;
         string unit = HudChannels.UnitText(channel.Unit, v.Units);
-        int decimals = o.Int("decimals") is >= 0 and var d ? d : channel.Decimals;
+        int decimals = o.Int("decimals") is >= 0 and var dc ? dc : channel.Decimals;
         string text = value is not { } x ? RaceFormat.Missing
             : channel.Text is { } named ? named(x)
             : channel.Unit == ChannelUnit.LapTime ? (channel.Id is "timeLeft" or "stint" ? RaceFormat.Clock(x) : RaceFormat.LapTime(x))
-            : x.ToString("F" + decimals, System.Globalization.CultureInfo.InvariantCulture);
+            : x.ToString("F" + decimals, CultureInfo.InvariantCulture);
         double warn = o.Number("warn"), crit = o.Number("crit");
         bool above = o.Bool("above");
         bool Past(double t) => t != 0 && value is { } vv && (above ? vv >= t : vv <= t);
         bool critical = Past(crit), warning = !critical && Past(warn);
         var color = critical ? p.P.DangerText : warning ? p.P.WarnText : p.P.Heading;
-        if (critical || warning) p.Fill(new RectangleF(b.X + 1, b.Y + pad * 0.6f, 3 * p.Density, b.Height - pad * 1.2f), critical ? p.P.Danger : p.P.Warn);
-        string labelText = p.LabelText(p.Shortened(label, p.Label, area.Width));
+        var tone = critical ? p.P.Danger : warning ? p.P.Warn : p.P.Accent;
+        if (critical || warning) p.Fill(new RectangleF(b.X + 1, b.Y + 6 * d, 3 * d, b.Height - 12 * d), tone);
         string visual = o.Choice("visual");
-        float headH = p.LineHeight(p.Label) + 3, bodyH = Math.Max(0, area.Height - headH);
+        float minV = (float)o.Number("min"), maxV = (float)o.Number("max");
+        double frac = value is { } fv && maxV > minV ? (fv - minV) / (maxV - minV) : 0;
+        float headH = p.LineHeight(p.Label) + 2 * d, bodyH = Math.Max(0, area.Height - headH);
+        float lowerH = visual == "bar" ? 12 * d : visual == "graph" ? Math.Max(14 * d, bodyH * 0.42f) : -1;
         Span<RectangleF> parts = stackalloc RectangleF[3];
         Span<float> heights = stackalloc float[3];
         heights[0] = headH;
-        heights[1] = visual == "number" ? 0 : Math.Max(bodyH * 0.62f, Math.Min(bodyH, p.LineHeight(p.Big)));
-        heights[2] = visual == "number" ? -1 : 0;
+        heights[1] = 0;
+        heights[2] = lowerH;
         p.Arrange(v, "block", area, false, 0, BlockParts, heights, parts);
         var head = parts[0];
         var main = parts[1];
         var lower = parts[2];
-        p.Text(labelText, p.Label, p.LabelColor, head, HAlign.Center, VAlign.Center);
-        float minV = (float)o.Number("min"), maxV = (float)o.Number("max");
-        double frac = value is { } fv && maxV > minV ? (fv - minV) / (maxV - minV) : 0;
+        string sub = visual == "bar" && value is not null ? PooledText.Number("", Math.Clamp(frac, 0, 1) * 100, "0", CultureInfo.InvariantCulture, "%") : "";
+        float subW = sub.Length > 0 ? p.Measure(sub, p.Small) + 2 : 0;
+        float side = subW > 0 ? subW + 4 * d : 0;
+        string labelText = p.LabelText(p.Shortened(label, p.Label, head.Width - side * 2 - 2 * d));
+        p.Text(labelText, p.Label, p.LabelColor, new RectangleF(head.X + side, head.Y, head.Width - side * 2, head.Height), HAlign.Center, VAlign.Center);
+        if (subW > 0) p.Text(sub, p.Small, p.P.Muted, new RectangleF(head.Right - subW, head.Y, subW, head.Height), HAlign.Right, VAlign.Center, false);
         string shownUnit = unit.Length > 0 && channel.Unit != ChannelUnit.LapTime && channel.Text is null ? unit : "";
         float unitW = shownUnit.Length > 0 ? p.Measure(shownUnit, p.SmallBold) + 4 : 0;
-        var font = p.Fitting(text, main.Width - unitW, main.Height + 4, p.Huge, p.Font(26f, true), p.Big, p.Bold);
+        var font = p.Fitting(text, main.Width - unitW, main.Height + 4, p.Font(30f, true), p.Font(26f, true), p.Big, p.Bold);
         p.Number(text, shownUnit, font, color, main, HAlign.Center, VAlign.Center);
-        if (visual == "bar") p.Bar(new RectangleF(lower.X + 4, lower.Y + lower.Height / 2 - 3, lower.Width - 8, 6), frac, critical ? p.P.Danger : warning ? p.P.Warn : p.P.Accent);
-        if (visual == "graph")
+        if (visual == "bar")
         {
-            if (v.Now - _lastSample >= 0.25 && value is { } gv)
-            {
-                _lastSample = v.Now;
-                _history[_head] = (float)gv;
-                _head = (_head + 1) % _history.Length;
-                _count = Math.Min(_history.Length, _count + 1);
-            }
-            if (_count > 1)
-            {
-                if (_points.Length != _count) _points = new PointF[_count];
-                for (int i = 0; i < _count; i++)
-                {
-                    float val = _history[(_head - _count + i + _history.Length) % _history.Length];
-                    float t = maxV > minV ? Math.Clamp((val - minV) / (maxV - minV), 0, 1) : 0.5f;
-                    _points[i] = new PointF(lower.X + lower.Width * i / (_history.Length - 1), lower.Bottom - t * lower.Height);
-                }
-                p.G.DrawLines(p.Pen(p.P.Accent, 1.5f), _points);
-            }
+            float bh = Math.Min(8 * d, lower.Height);
+            p.Bar(new RectangleF(lower.X, lower.Y + (lower.Height - bh) / 2, lower.Width, bh), frac, tone);
         }
+        if (visual == "graph") Graph(p, v, value, minV, maxV, lower, critical ? p.P.DangerText : warning ? p.P.WarnText : p.P.AccentText);
+    }
+
+    private void Graph(HudPainter p, HudView v, double? value, float minV, float maxV, RectangleF lower, Color line)
+    {
+        float d = p.Density;
+        if (v.Now - _lastSample >= 0.25 && value is { } gv)
+        {
+            _lastSample = v.Now;
+            _history[_head] = (float)gv;
+            _head = (_head + 1) % _history.Length;
+            _count = Math.Min(_history.Length, _count + 1);
+        }
+        var box = lower.Inflated(0, -2 * d);
+        float Y(float val) => box.Bottom - (maxV > minV ? Math.Clamp((val - minV) / (maxV - minV), 0, 1) : 0.5f) * box.Height;
+        if (minV < 0 && maxV > 0)
+        {
+            float zy = MathF.Round(Y(0)) + 0.5f, dash = 3 * d;
+            for (float x = box.X; x < box.Right; x += dash * 2) p.Line(x, zy, Math.Min(box.Right, x + dash), zy, HudPalette.Alpha(p.P.Heading, 60), 1);
+        }
+        if (_count < 2) return;
+        if (_points.Length != _count)
+        {
+            _points = new PointF[_count];
+            _area = new PointF[_count + 2];
+        }
+        for (int i = 0; i < _count; i++)
+        {
+            float val = _history[(_head - _count + i + _history.Length) % _history.Length];
+            _points[i] = new PointF(box.X + box.Width * i / (_history.Length - 1), Y(val));
+            _area[i] = _points[i];
+        }
+        _area[_count] = new PointF(_points[_count - 1].X, lower.Bottom);
+        _area[_count + 1] = new PointF(_points[0].X, lower.Bottom);
+        p.G.FillPolygon(p.Brush(HudPalette.Alpha(line, p.P.Dark ? 40 : 30)), _area);
+        p.G.DrawLines(p.Pen(line, 1.6f * d), _points);
+        var end = _points[_count - 1];
+        if (p.P.Dark && !p.ReducedGlow) p.Dot(end.X, end.Y, 5 * d, HudPalette.Alpha(line, 70));
+        p.Dot(end.X, end.Y, 3 * d, line);
     }
 }

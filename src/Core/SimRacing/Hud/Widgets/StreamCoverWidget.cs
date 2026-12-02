@@ -22,6 +22,7 @@ internal sealed class StreamCoverWidget : HudWidget
     private static readonly string[] Letters = { "V", "E", "L", "O", "C", "I", "T", "A" };
     private static readonly string[] WordmarkParts = { "wordmark", "info" };
     private static readonly string[] SessionCells = { "session", "left", "track" };
+    private static readonly string[] HatchedParts = { "lock", "title", "session" };
     private static readonly string[] CardParts = { "driver", "stats", "footer" };
     private static readonly string[] CardDriver = { "number", "details" };
     private static readonly string[] CardStats = { "best", "laps", "incidents" };
@@ -72,30 +73,29 @@ internal sealed class StreamCoverWidget : HudWidget
 
     private static void SessionTiles(HudPainter p, HudView v, RectangleF r)
     {
-        float gap = 4 * p.Density, w = (r.Width - gap * 2) / 3;
+        float gap = 6 * p.Density;
         Span<RectangleF> cells = stackalloc RectangleF[3];
-        p.Arrange(v, "cover.wordmark.info", r, true, gap, SessionCells, stackalloc float[] { w, w, w }, cells);
-        p.BoxedStat(new RectangleF(cells[0].X, r.Y, w, r.Height), "Session", v.Race.SessionLabel, null, p.Bold);
-        p.BoxedStat(new RectangleF(cells[1].X, r.Y, w, r.Height), TimeLeftLabel(v), TimeLeft(v), null, p.Bold);
-        p.BoxedStat(new RectangleF(cells[2].X, r.Y, w, r.Height), "Track temp", RaceFormat.Temp(v.Frame.TrackTemp, v.Units), null, p.Bold);
+        p.Arrange(v, "cover.wordmark.info", r, true, gap, SessionCells, stackalloc float[] { 0, 0, 0 }, cells);
+        var font = p.Font(19f, true);
+        CarPanelKit.Stat(p, cells[0], v.Race.SessionLabel, "Session", null, font, true, HAlign.Center);
+        CarPanelKit.Stat(p, cells[1], TimeLeft(v), TimeLeftLabel(v), null, font, true, HAlign.Center);
+        CarPanelKit.Stat(p, cells[2], RaceFormat.Temp(v.Frame.TrackTemp, v.Units), "Track", null, font, true, HAlign.Center);
     }
 
     private static void DrawWordmark(HudPainter p, HudView v, RectangleF b)
     {
-        float d = p.Density, pad = 6 * d;
-        float tileH = p.BoxedStatHeight(p.Bold);
-        p.Need(b.Width, 130 * d + tileH + pad * 2);
-        bool showStrip = b.Height - tileH - pad * 2 >= 70 * d;
-        float stripH = tileH + pad * 2;
+        float d = p.Density, pad = 10 * d;
+        float tileH = CarPanelKit.StatHeight(p, p.Font(19f, true)) + 4 * d;
+        p.Need(b.Width, 130 * d + tileH + pad);
+        bool showStrip = b.Height - tileH - pad >= 70 * d;
+        float stripH = tileH + pad;
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "cover.wordmark", b, false, 0, WordmarkParts, stackalloc float[] { 0, showStrip ? stripH : -1 }, parts);
         if (showStrip)
         {
             var strip = new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, stripH);
-            p.Fill(strip, p.P.Bg);
-            float edge = strip.Y > b.Y ? strip.Y : strip.Bottom;
-            p.Line(b.X, edge, b.Right, edge, p.P.LineStrong, 1);
-            SessionTiles(p, v, strip.Inflated(-pad, -pad));
+            bool below = strip.Y > b.Y;
+            SessionTiles(p, v, RectangleF.FromLTRB(strip.X + pad, below ? strip.Y : strip.Y + pad, strip.Right - pad, below ? strip.Bottom - pad : strip.Bottom));
         }
 
         var top = parts[0];
@@ -121,53 +121,80 @@ internal sealed class StreamCoverWidget : HudWidget
             x += size.Width + tracking;
         }
         if (!extras) return;
-        float ruleW = 64 * d;
-        p.Fill(new RectangleF(b.X + (b.Width - ruleW) / 2, y + inkH + gapY, ruleW, ruleH), p.P.Accent);
+        float ruleW = 130 * d, rx = b.X + (b.Width - ruleW) / 2, ry = y + inkH + gapY;
+        if (p.P.Dark && !p.ReducedGlow)
+        {
+            p.Gradient(new RectangleF(rx, ry - 2 * d, ruleW / 2, ruleH + 4 * d), HudPalette.Alpha(p.P.Accent, 0), HudPalette.Alpha(p.P.Accent, 60));
+            p.Gradient(new RectangleF(rx + ruleW / 2, ry - 2 * d, ruleW / 2, ruleH + 4 * d), HudPalette.Alpha(p.P.Accent, 60), HudPalette.Alpha(p.P.Accent, 0));
+        }
+        p.Gradient(new RectangleF(rx, ry, ruleW / 2, ruleH), HudPalette.Alpha(p.P.Accent, 0), p.P.Accent);
+        p.Gradient(new RectangleF(rx + ruleW / 2, ry, ruleW / 2, ruleH), p.P.Accent, HudPalette.Alpha(p.P.Accent, 0));
         p.Text(p.LabelText("Setup hidden"), p.Label, p.P.Muted, new RectangleF(b.X, y + inkH + gapY * 2 + ruleH, b.Width, labelH), HAlign.Center, VAlign.Center);
     }
 
     private static void DrawHatched(HudPainter p, HudView v, RectangleF b)
     {
         float d = p.Density;
-        var hatch = HudPalette.Alpha(p.P.LineStrong, 150);
+        var band = HudPalette.Alpha(p.P.Text, p.P.Dark ? 12 : 16);
         var state = p.G.Save();
         p.G.SetClip(b, CombineMode.Intersect);
-        float step = 12 * d;
-        for (float x = b.X - b.Height; x < b.Right; x += step) p.Line(x, b.Bottom, x + b.Height, b.Y, hatch, 2 * d);
+        float step = 28 * d, width = 14 * d * 0.7071f;
+        var pen = p.Pen(band, width);
+        for (float x = b.X - b.Height; x < b.Right + step; x += step) p.G.DrawLine(pen, x, b.Bottom, x + b.Height, b.Y);
         p.G.Restore(state);
 
-        float pad = 10 * d;
-        var chipFont = p.Label;
+        float pad = 12 * d;
+        var chipFont = p.Font(11.5f, true);
         string live = p.LabelText("Live");
-        float cw = p.Measure(live, chipFont) + 12 * d, ch = p.LineHeight(chipFont) + 4 * d;
-        p.Pill(new RectangleF(b.X + pad, b.Y + pad, cw, ch), live, p.P.Accent, chipFont, p.P.OnAccent);
+        float ch = p.LineHeight(chipFont) + 6 * d, dotR = 3 * d;
+        float cw = p.Measure(live, chipFont) + 20 * d + dotR * 2;
+        var chip = new RectangleF(b.X + pad, b.Y + pad, cw, ch);
+        p.Fill(chip, p.P.Accent, p.CornerRadius(5));
+        p.Dot(chip.X + 10 * d, chip.Y + ch / 2, dotR, p.P.OnAccent);
+        p.Text(live, chipFont, p.P.OnAccent, new RectangleF(chip.X + 10 * d + dotR + 5 * d, chip.Y, cw - 15 * d - dotR, ch), HAlign.Left, VAlign.Center, false);
         string clock = Clock(v);
-        float clockW = p.Measure(clock, p.Small) + 10 * d;
+        var clockFont = p.Font(14f, true);
+        float clockW = p.Measure(clock, clockFont) + 14 * d;
         var clockBox = new RectangleF(b.Right - pad - clockW, b.Y + pad, clockW, ch);
-        p.Fill(clockBox, p.P.Surface, p.CornerRadius(4));
-        p.Text(clock, p.Small, p.P.Muted, clockBox, HAlign.Center, VAlign.Center, false);
+        p.Fill(clockBox, HudPalette.Alpha(p.P.Bg, 150), p.CornerRadius(4));
+        p.Text(clock, clockFont, p.P.Heading, clockBox, HAlign.Center, VAlign.Center, false);
 
-        var title = p.Font(19f, true);
-        float titleH = p.LineHeight(title), subH = p.LineHeight(p.Small), gap = 8 * d;
+        const float px = 28f;
+        float titleH = p.DisplaySize("Sh", px).Height + 12 * d, subH = p.LineHeight(p.Small) + 8 * d;
         float room = b.Height - pad * 2 - ch * 2;
-        float badge = Math.Clamp(room - titleH - subH - gap * 2, 0, 58 * d);
-        p.Need(b.Width, pad * 2 + ch * 2 + 36 * d + titleH + subH + gap * 2);
-        float block = badge + (badge > 0 ? gap : 0) + titleH + 2 * d + subH;
-        float y = Math.Max(b.Y + (b.Height - block) / 2, b.Y + pad + ch + 4 * d);
-        if (badge >= 24 * d)
+        float badge = Math.Clamp(room - titleH - subH - 10 * d, 0, 64 * d);
+        p.Need(b.Width, pad * 2 + ch * 2 + 40 * d + titleH + subH + 10 * d);
+        bool lockShown = badge >= 28 * d;
+        float lockH = lockShown ? badge + 10 * d : -1;
+        float block = (lockShown ? lockH : 0) + titleH + subH;
+        var area = new RectangleF(b.X + pad, Math.Max(b.Y + (b.Height - block) / 2, b.Y + pad + ch + 4 * d), b.Width - pad * 2, block);
+        Span<RectangleF> parts = stackalloc RectangleF[3];
+        p.Arrange(v, "cover.hatched", area, false, 0, HatchedParts, stackalloc float[] { lockH, titleH, subH }, parts);
+        if (lockShown)
         {
-            float cx = b.X + b.Width / 2, cy = y + badge / 2, r = badge / 2;
-            p.Dot(cx, cy, r, p.P.Bg);
-            p.Outline(new RectangleF(cx - r + d, cy - r + d, r * 2 - 2 * d, r * 2 - 2 * d), p.P.Accent, 2 * d, r);
-            Lock(p, cx, cy, badge * 0.62f, p.P.Heading);
-            y += badge + gap;
+            bool below = parts[0].Y > parts[1].Y;
+            float cx = b.X + b.Width / 2, cy = (below ? parts[0].Bottom - badge / 2 : parts[0].Y + badge / 2), r = badge / 2;
+            if (p.P.Dark && !p.ReducedGlow) p.Dot(cx, cy, r + 6 * d, HudPalette.Alpha(p.P.Accent, 40));
+            p.Dot(cx, cy, r, HudPalette.Alpha(Color.Black, 150));
+            p.Outline(new RectangleF(cx - r + 1.5f * d, cy - r + 1.5f * d, r * 2 - 3 * d, r * 2 - 3 * d), p.P.Accent, 3 * d, r);
+            Lock(p, cx, cy, badge * 0.5f, Color.White);
         }
-        var titleBox = new RectangleF(b.X + pad, y, b.Width - pad * 2, titleH);
         string sub = FootSession(v);
-        float tw = Math.Min(titleBox.Width, Math.Max(p.Measure("Setup hidden", title), p.Measure(sub, p.Small)) + 16 * d);
-        p.Fill(new RectangleF(b.X + (b.Width - tw) / 2, y - 2 * d, tw, titleH + subH + 6 * d), HudPalette.Alpha(p.P.Surface, 225), p.CornerRadius(4));
-        p.Text("Setup hidden", title, p.P.Heading, titleBox, HAlign.Center, VAlign.Center);
-        p.Text(sub, p.Small, p.P.Muted, new RectangleF(b.X + pad, y + titleH + 2 * d, b.Width - pad * 2, subH), HAlign.Center, VAlign.Center);
+        var subFont = p.Small;
+        float tw = Math.Min(area.Width, Math.Max(p.DisplaySize("Setup hidden", px).Width, p.Measure(sub, subFont)) + 44 * d);
+        float tx = b.X + (b.Width - tw) / 2;
+        var plate = HudPalette.Alpha(HudPalette.Mix(p.P.Bg, Color.Black, 0.55), 220);
+        bool joined = Math.Abs(parts[1].Bottom - parts[2].Y) < 1 || Math.Abs(parts[2].Bottom - parts[1].Y) < 1;
+        float radius = p.CornerRadius(8) > 0 ? 8 * d : 0;
+        if (joined) p.Fill(new RectangleF(tx, Math.Min(parts[1].Y, parts[2].Y), tw, titleH + subH), plate, radius);
+        else
+        {
+            p.Fill(new RectangleF(tx, parts[1].Y, tw, titleH), plate, radius);
+            p.Fill(new RectangleF(tx, parts[2].Y, tw, subH), plate, radius);
+        }
+        bool titleFirst = parts[1].Y < parts[2].Y;
+        p.Display("Setup hidden", px, p.P.Heading, new RectangleF(tx, parts[1].Y + (titleFirst ? 8 * d : 4 * d), tw, titleH - 12 * d), HAlign.Center, VAlign.Center);
+        p.Text(sub, subFont, p.P.Muted, new RectangleF(tx + 6 * d, parts[2].Y + (titleFirst ? 0 : 4 * d), tw - 12 * d, subH - 4 * d), HAlign.Center, VAlign.Center);
     }
 
     private static void Lock(HudPainter p, float cx, float cy, float size, Color c)
@@ -192,7 +219,7 @@ internal sealed class StreamCoverWidget : HudWidget
         int me = f.PlayerCarIdx;
         var driver = f.Session.Player;
         var inner = b.Inflated(-pad, -pad);
-        float tileH = p.BoxedStatHeight(p.Bold), footH = p.LineHeight(p.Small) + 8 * d;
+        float tileH = CarPanelKit.StatHeight(p, p.Font(19f, true)) + 4 * d, footH = p.LineHeight(p.SmallBold) + 14 * d;
         p.Need(b.Width, pad * 2 + 86 * d + gap + tileH + gap + footH);
         float headMin = 54 * d;
         bool showFoot = inner.Height - tileH - gap - footH + pad >= headMin;
@@ -208,7 +235,7 @@ internal sealed class StreamCoverWidget : HudWidget
         Span<RectangleF> sides = stackalloc RectangleF[2];
         p.Arrange(v, "cover.card.driver", head, true, gap, CardDriver, stackalloc float[] { numW, 0 }, sides);
         var numBox = new RectangleF(sides[0].X, head.Y, numW, head.Height);
-        p.Fill(numBox, classColor, p.CornerRadius(4));
+        p.Gradient(numBox, HudPalette.Mix(classColor, Color.White, 0.15), HudPalette.Mix(classColor, Color.Black, 0.3), p.CornerRadius(8) > 0 ? 8 * d : 0);
         var ink = HudPalette.On(classColor);
         string number = driver is { CarNumber.Length: > 0 } dn ? dn.CarNumber : RaceFormat.Missing;
         string cls = driver?.ClassLabel ?? "";
@@ -226,10 +253,9 @@ internal sealed class StreamCoverWidget : HudWidget
         }
 
         var card = new RectangleF(sides[1].X, head.Y, sides[1].Width, head.Height);
-        p.Tile(card);
-        var text = card.Inflated(-10 * d, -6 * d);
+        var text = card.Inflated(-4 * d, -4 * d);
         float badgeH = p.LineHeight(p.Tiny) + 8 * d, carH = p.LineHeight(p.Small);
-        var nameFont = p.Fitting("Ag", 9999, text.Height - badgeH - carH - 4 * d, p.Big, p.Bold, p.SmallBold);
+        var nameFont = p.Fitting("Ag", 9999, text.Height - badgeH - carH - 4 * d, p.Font(22f, true), p.Big, p.Bold, p.SmallBold);
         float nameH = p.LineHeight(nameFont);
         float stack = nameH + badgeH + carH + 4 * d;
         float y = text.Y + Math.Max(0, (text.Height - stack) / 2);
@@ -250,20 +276,20 @@ internal sealed class StreamCoverWidget : HudWidget
         }
 
         if (!showTiles) return;
-        float tw = (tiles.Width - 8 * d) / 3;
         Span<RectangleF> cells = stackalloc RectangleF[3];
-        p.Arrange(v, "cover.card.stats", tiles, true, 4 * d, CardStats, stackalloc float[] { tw, tw, tw }, cells);
+        p.Arrange(v, "cover.card.stats", tiles, true, 6 * d, CardStats, stackalloc float[] { 0, 0, 0 }, cells);
+        var statFont = p.Font(19f, true);
         double? best = (uint)me < TelemetryFrame.MaxCars && f.CarBestLap[me] > 0 ? f.CarBestLap[me] : f.LapBest is > 0 ? f.LapBest : null;
-        p.BoxedStat(new RectangleF(cells[0].X, tiles.Y, tw, tiles.Height), "Best lap", RaceFormat.LapTime(best), best is null ? p.P.Muted : p.P.Fastest, p.Bold);
+        CarPanelKit.Stat(p, cells[0], RaceFormat.LapTime(best), "Best lap", best is null ? p.P.Muted : p.P.Fastest, statFont, true, HAlign.Center);
         string laps = f.LapCompleted is { } lc && lc >= 0 ? PooledText.Number("", lc) : RaceFormat.Missing;
-        p.BoxedStat(new RectangleF(cells[1].X, tiles.Y, tw, tiles.Height), "Laps", laps, null, p.Bold);
+        CarPanelKit.Stat(p, cells[1], laps, "Laps", null, statFont, true, HAlign.Center);
         string inc = f.Incidents is { } i ? PooledText.Number("", i, "x") : RaceFormat.Missing;
-        p.BoxedStat(new RectangleF(cells[2].X, tiles.Y, tw, tiles.Height), "Incidents", inc, null, p.Bold);
+        CarPanelKit.Stat(p, cells[2], inc, "Incidents", null, statFont, true, HAlign.Center);
 
         if (!showFoot) return;
-        p.Fill(foot, p.P.WarnSoft);
-        var footText = foot.Inflated(-10 * d, 0);
-        p.Text("In the garage", p.Small, p.P.WarnText, footText, HAlign.Left, VAlign.Center);
-        p.Text(FootSession(v), p.Small, p.P.WarnText, footText, HAlign.Right, VAlign.Center);
+        p.Fill(foot, HudPalette.Alpha(p.P.Warn, p.P.Dark ? 45 : 60));
+        var footText = foot.Inflated(-12 * d, 0);
+        p.Text("In the garage", p.SmallBold, p.P.WarnText, footText, HAlign.Left, VAlign.Center);
+        p.Text(FootSession(v), p.SmallBold, p.P.WarnText, footText, HAlign.Right, VAlign.Center);
     }
 }

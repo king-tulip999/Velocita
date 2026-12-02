@@ -35,13 +35,7 @@ internal sealed partial class SetupScreen
     private FrameworkElement WelcomeMain()
     {
         var body = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(88, 16, 88, 16), MaxWidth = 1400 };
-        var mark = new BrandMark { Trimmed = true, Height = 64, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 22, 0) };
-        mark.SetResourceReference(BrandMark.ForegroundProperty, "LogoFg");
-        mark.SetResourceReference(BrandMark.AccentProperty, "LogoAccent");
-        DockPanel.SetDock(mark, Dock.Left);
-        var title = Label($"Welcome to {AppIdentity.Name}", 42, "Heading", FontWeights.SemiBold);
-        title.VerticalAlignment = VerticalAlignment.Center;
-        body.Children.Add(new DockPanel { LastChildFill = true, Children = { mark, title } });
+        body.Children.Add(Label($"Welcome to {AppIdentity.Name}", 42, "Heading", FontWeights.SemiBold));
         var lead = Label(AppIdentity.Pick(
             "Your screens, windows, fans and hardware.",
             "Overlays, stats and tools for iRacing.",

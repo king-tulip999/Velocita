@@ -21,8 +21,7 @@ internal sealed class TrafficWidget : HudWidget
         HudOption.Bool("sameClass", "Include my class", false),
     };
 
-    private const double ThreatGlow = 0.35;
-    private const double TextEvery = 0.3, MeetWithin = 120, LeaveMargin = 0.5;
+    private const double TextEvery = 0.3, MeetWithin = 120, LeaveMargin = 0.5, NowWithin = 0.3;
     private const string BlueFlag = "BLUE FLAG";
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private static readonly string Seconds = " " + Core.Services.Units.S, Behind = Seconds + " behind", Ahead = Seconds + " ahead", BothWays = Seconds + " both ways";
@@ -35,6 +34,8 @@ internal sealed class TrafficWidget : HudWidget
     private readonly double[] _gap = new double[TelemetryFrame.MaxCars], _gapText = new double[TelemetryFrame.MaxCars], _textAt = new double[TelemetryFrame.MaxCars];
     private readonly double?[] _meet = new double?[TelemetryFrame.MaxCars];
     private readonly bool[] _threat = new bool[TelemetryFrame.MaxCars], _closing = new bool[TelemetryFrame.MaxCars], _inside = new bool[TelemetryFrame.MaxCars];
+    private readonly double?[] _rate = new double?[TelemetryFrame.MaxCars];
+    private readonly int[] _faster = new int[TelemetryFrame.MaxCars];
     private int? _urgent;
     private float _blue;
 
@@ -110,8 +111,9 @@ internal sealed class TrafficWidget : HudWidget
         float blue = f.Flags.HasFlag(RaceFlags.Blue) ? 1 : 0;
         _blue = _motion.Fresh ? blue : _motion.Toward(_blue, blue);
         if (p.TitleRowShown && _blue > 0.02f) BlueBadge(p);
-        if (timeline) p.NeedBelow(area, 128 * d);
-        else p.NeedBelow(area, RowHeight(p) * (v.Options.Int("max") + 1) + 4 * d);
+        float heroH = HeroHeight(p);
+        if (timeline) p.NeedBelow(area, heroH + AxisHeight(p));
+        else p.NeedBelow(area, heroH + LegendHeight(p) + RowHeight(p) * v.Options.Int("max") + 4 * d);
         _shown.Clear();
         _threats.Clear();
         _closings.Clear();
@@ -123,17 +125,20 @@ internal sealed class TrafficWidget : HudWidget
             for (int i = 0; i < _cars.Count; i++)
             {
                 var (car, gap) = _cars[i];
-                bool closing = v.Race.Gaps.Trend(car) is < -0.01;
+                double? trend = v.Race.Gaps.Trend(car);
+                bool closing = trend is < -0.01;
                 bool threat = Faster(FieldOrder.LapTimeOf(f, car), myLap) && gap < 0 && closing;
                 bool seen = _motion.Visible(car, out _, out _);
                 _gap[car] = gap;
                 _closing[car] = closing;
                 _threat[car] = threat;
+                _faster[car] = Faster(FieldOrder.LapTimeOf(f, car), myLap) ? 1 : Faster(myLap, FieldOrder.LapTimeOf(f, car)) ? -1 : 0;
                 if (_motion.Fresh || !seen || v.Now - _textAt[car] >= TextEvery || v.Now < _textAt[car])
                 {
                     _textAt[car] = v.Now;
                     _gapText[car] = gap;
                     _meet[car] = closing ? v.Race.Gaps.TimeToCatch(car, gap) : null;
+                    _rate[car] = closing && trend is { } tr && myLap is { } l ? -tr * l : null;
                 }
             }
             for (int pass = 0; pass < 3; pass++)
@@ -146,153 +151,244 @@ internal sealed class TrafficWidget : HudWidget
                     _threats.Add(_threat[car]);
                     _closings.Add(_closing[car]);
                 }
+            SortByMeet();
+            _urgent = PickUrgent(_urgent, _shown, _threats, _closings);
         }
-        if (timeline) DrawTimeline(p, v, f, area, window, ThreatGlow);
-        else DrawLadder(p, v, f, area, window, ThreatGlow);
+        int? next = _urgent ?? (_shown.Count > 0 ? _shown[0].Car : null);
+        if (timeline) DrawTimeline(p, v, f, area, window, heroH, next);
+        else DrawLadder(p, v, f, area, window, heroH, next);
     }
 
-    private static readonly string[] LadderParts = { "rail", "class", "name", "status", "gap" };
-    private static readonly string[] TimelineParts = { "axis", "callout" };
-
-    private void DrawLadder(HudPainter p, HudView v, TelemetryFrame f, RectangleF area, double window, double glow)
+    private void SortByMeet()
     {
-        float d = p.Density, rowH = RowHeight(p), h = rowH - 2 * d;
-        int fits = Math.Max(1, (int)((area.Height + 2 * d) / rowH));
-        bool clear = _shown.Count == 0, withYou = fits > 1 || clear;
-        int room = withYou ? fits - 1 : 1;
-        if (_shown.Count > room) _shown.RemoveRange(room, _shown.Count - room);
-        LadderOrder(_shown, _order);
-        if (!withYou) _order.Remove(-1);
-        float top = area.Y + (area.Height - _order.Count * rowH) / 2;
-        for (int i = 0; i < _order.Count; i++) _motion.Show(_order[i] < 0 ? TrafficMotion.You : _shown[_order[i]].Car, top + i * rowH);
+        for (int i = 1; i < _shown.Count; i++)
+        {
+            var item = _shown[i];
+            bool threat = _threats[i], closing = _closings[i];
+            double key = Key(item.Car, item.Gap);
+            int j = i - 1;
+            while (j >= 0 && Key(_shown[j].Car, _shown[j].Gap) > key)
+            {
+                _shown[j + 1] = _shown[j];
+                _threats[j + 1] = _threats[j];
+                _closings[j + 1] = _closings[j];
+                j--;
+            }
+            _shown[j + 1] = item;
+            _threats[j + 1] = threat;
+            _closings[j + 1] = closing;
+        }
+    }
+
+    private double Key(int car, double gap) => Math.Abs(gap) < NowWithin ? -1 : _meet[car] is { } t ? t : 10000 + Math.Abs(gap);
+
+    private static readonly string[] Blocks = { "hero", "list" };
+    private static readonly string[] LadderParts = { "class", "name", "status", "gap" };
+    private static readonly string[] TimelineParts = { "hero", "axis" };
+
+    private static float HeroHeight(HudPainter p) => MathF.Ceiling(Math.Max(p.LineHeight(p.Huge), p.LineHeight(p.Bold) + p.LineHeight(p.Small) + 4 * p.Density) + 12 * p.Density);
+
+    private static float LegendHeight(HudPainter p) => MathF.Ceiling(p.LineHeight(p.Label) + 6 * p.Density);
+
+    private static float AxisHeight(HudPainter p) => 86 * p.Density;
+
+    private bool IsNow(int car) => Math.Abs(_gapText[car]) < NowWithin;
+
+    private static string Secs(double s) => PooledText.Number("", s, s < 10 ? "0.0" : "0", Inv);
+
+    private void DrawHero(HudPainter p, TelemetryFrame f, RectangleF r, double window, int? next)
+    {
+        float d = p.Density;
+        var big = p.Huge;
+        var inner = r.Inflated(-4 * d, 0);
+        if (next is not { } car)
+        {
+            float cw = MathF.Ceiling(p.Measure("Clear", big) + 2);
+            p.Text("Clear", big, p.P.GoodText, new RectangleF(inner.X, inner.Y, cw, inner.Height), HAlign.Left, VAlign.Center, false);
+            p.Text(PooledText.Number("No other class within ", window, "0.#", Inv, Seconds), p.Small, p.P.Muted, RectangleF.FromLTRB(inner.X + cw + 12 * d, inner.Y, inner.Right, inner.Bottom), HAlign.Left, VAlign.Center);
+            return;
+        }
+        bool now = IsNow(car), behind = _gapText[car] < 0;
+        double? meet = _meet[car];
+        string value;
+        string? unit = null;
+        if (now) value = p.LabelText("Now");
+        else if (meet is { } t && t < MeetWithin)
+        {
+            value = Secs(t);
+            unit = Units.S;
+        }
+        else
+        {
+            value = PooledText.Number("", Math.Abs(_gapText[car]), "0.0", Inv);
+            unit = Units.S;
+        }
+        bool hot = now || meet is < 5;
+        var tone = hot ? p.P.WarnText : p.P.Heading;
+        float vw = MathF.Ceiling(p.Measure(value, big) + (unit is null ? 2 : p.Measure(unit, p.SmallBold) + 4 * d));
+        var valueBox = new RectangleF(inner.X, inner.Y, vw, inner.Height);
+        if (unit is null) p.Text(value, big, tone, valueBox, HAlign.Left, VAlign.Center, false);
+        else p.Number(value, unit, big, tone, valueBox, HAlign.Left, VAlign.Center);
+        float x = inner.X + vw + 12 * d, lh1 = p.LineHeight(p.Bold), lh2 = p.LineHeight(p.Small), top = inner.Y + (inner.Height - lh1 - lh2 - 2 * d) / 2;
+        if (x > inner.Right - 40 * d) return;
+        var pill = PillBox(x, top, lh1, d);
+        ClassPill(p, f, pill, car, 1);
+        p.Text(NameOf(f, car), p.Bold, p.P.Heading, RectangleF.FromLTRB(pill.Right + 6 * d, top, inner.Right, top + lh1));
+        var say = RectangleF.FromLTRB(x, top + lh1 + 2 * d, inner.Right, top + lh1 + 2 * d + lh2);
+        if (now)
+        {
+            p.Text(behind ? "Passing you now · let them by" : "Alongside now · you're passing them", p.Small, p.P.WarnText, say);
+            return;
+        }
+        string kind = _faster[car] > 0 ? "Faster class" : _faster[car] < 0 ? "Slower class" : "Same pace";
+        string gapWords = PooledText.Number("", Math.Abs(_gapText[car]), "0.0", Inv, behind ? Behind : Ahead);
+        string text = _rate[car] is { } rate
+            ? PooledText.Concat(kind, behind ? PooledText.Number(", gaining ", rate, "0.0", Inv, " " + Core.Services.Units.S + " a lap · ") : PooledText.Number(", you gain ", rate, "0.0", Inv, " " + Core.Services.Units.S + " a lap · "), gapWords)
+            : PooledText.Concat(kind, " · not closing · ", gapWords);
+        p.Text(text, p.Small, p.P.Muted, say);
+    }
+
+    private void DrawLadder(HudPainter p, HudView v, TelemetryFrame f, RectangleF area, double window, float heroH, int? next)
+    {
+        float d = p.Density, rowH = RowHeight(p), h = rowH - 2 * d, legendH = LegendHeight(p);
+        bool hero = area.Height >= heroH + legendH + rowH;
+        Span<RectangleF> blocks = stackalloc RectangleF[2];
+        p.Arrange(v, "traffic.ladder.parts", area, false, 0, Blocks, stackalloc float[] { hero ? heroH : -1, 0 }, blocks);
+        if (hero)
+        {
+            DrawHero(p, f, blocks[0], window, next);
+            float sy = MathF.Round(blocks[0].Y > blocks[1].Y ? blocks[0].Y : blocks[0].Bottom) + 0.5f;
+            p.Line(area.X - 4 * d, sy, area.Right + 4 * d, sy, HudPalette.Alpha(p.P.LineStrong, 140), 1);
+        }
+        var list = hero ? blocks[1] : area;
+        bool legend = list.Height >= legendH + rowH * 2;
+        int fits = Math.Max(1, (int)((list.Height - (legend ? legendH : 0) + 2 * d) / rowH));
+        if (_shown.Count > fits) _shown.RemoveRange(fits, _shown.Count - fits);
+        float top = list.Y + (legend ? legendH : 0) + 2 * d;
+        for (int i = 0; i < _shown.Count; i++) _motion.Show(_shown[i].Car, top + i * rowH);
         _motion.End();
 
-        Span<RectangleF> cols = stackalloc RectangleF[5];
-        p.Arrange(v, "traffic.ladder", RectangleF.FromLTRB(area.X, area.Y, area.Right - 2 * d, area.Bottom), true, 0, LadderParts, stackalloc float[] { 24 * d, 56 * d, 0, 50 * d, 70 * d }, cols);
-        float statusLeft = Math.Abs(cols[2].Right - cols[3].X) < 0.5f ? cols[3].Right - 80 * d : cols[3].X;
-        float left = cols[1].X, right = cols[1].Right;
-        for (int i = 2; i < cols.Length; i++)
+        Span<RectangleF> cols = stackalloc RectangleF[4];
+        p.Arrange(v, "traffic.ladder", RectangleF.FromLTRB(list.X, list.Y, list.Right - 2 * d, list.Bottom), true, 0, LadderParts, stackalloc float[] { 50 * d, 0, 86 * d, 56 * d }, cols);
+        float left = cols[0].X, right = cols[0].Right;
+        for (int i = 1; i < cols.Length; i++)
         {
             left = Math.Min(left, cols[i].X);
             right = Math.Max(right, cols[i].Right);
         }
-        if (_motion.Live(TrafficMotion.You) && _motion.Visible(TrafficMotion.You, out float youY, out _))
+        if (legend)
         {
-            p.Fill(new RectangleF(left, youY, right - left, h), p.P.SurfaceAlt, Round(p, 4));
-            p.Fill(new RectangleF(left, youY, 3 * d, h), p.P.Player);
-            var mine = f.Session.Player;
-            p.Pill(PillBox(cols[1].X + 8 * d, youY, h, d), mine?.ClassLabel ?? "", p.ClassColor(f.Session, mine?.ClassId ?? 0), p.Font(11, true));
-            p.Text("You", p.Bold, p.P.Heading, RectangleF.FromLTRB(cols[2].X, youY, cols[2].Right, youY + h));
-            if (_shown.Count == 0) p.Text(PooledText.Number("Clear for ", window, "0.#", Inv, Seconds), p.Small, p.P.Muted, RectangleF.FromLTRB(left, youY, right - 8 * d, youY + h), HAlign.Right);
+            var lf = p.Label;
+            var lc = p.LabelColor;
+            p.Text(p.LabelText("Class"), lf, lc, new RectangleF(cols[0].X + 4 * d, list.Y, cols[0].Width, legendH), HAlign.Left, VAlign.Center, false);
+            p.Text(p.LabelText("Driver"), lf, lc, new RectangleF(cols[1].X, list.Y, cols[1].Width, legendH), HAlign.Left, VAlign.Center, false);
+            p.Text(p.LabelText("Reaches you"), lf, lc, new RectangleF(cols[2].X - 20 * d, list.Y, cols[2].Width + 20 * d, legendH), HAlign.Right, VAlign.Center, false);
+            p.Text(p.LabelText("Gap"), lf, lc, new RectangleF(cols[3].X, list.Y, cols[3].Width - 8 * d, legendH), HAlign.Right, VAlign.Center, false);
         }
+        if (_shown.Count == 0)
+        {
+            p.Text(PooledText.Number("Clear for ", window, "0.#", Inv, Seconds), p.Small, p.P.Muted, new RectangleF(left, top, right - left, h), HAlign.Center);
+            return;
+        }
+        int row = 0;
         for (int car = 0; car < TelemetryFrame.MaxCars; car++)
         {
             if (!_motion.Visible(car, out float y, out float a)) continue;
-            bool threat = _threat[car];
-            if (threat)
+            var band = new RectangleF(left - 4 * d, y, right - left + 8 * d, h);
+            if (car == next)
             {
-                p.Fill(new RectangleF(left, y, right - left, h), Faded(HudPalette.Alpha(p.P.Warn, (int)Math.Round((0.1 + 0.12 * glow) * 255)), a), Round(p, 4));
-                p.Fill(new RectangleF(left, y, 3 * d, h), Faded(p.P.Warn, a));
+                p.Gradient(band, Faded(HudPalette.Alpha(p.P.Warn, 46), a), Faded(HudPalette.Alpha(p.P.Warn, 0), a));
+                p.Fill(new RectangleF(band.X, y, 3 * d, h), Faded(p.P.Warn, a));
             }
-            ClassPill(p, f, PillBox(cols[1].X + 8 * d, y, h, d), car, a);
-            p.Text(NameOf(f, car), p.Body, Faded(p.P.Text, a), RectangleF.FromLTRB(cols[2].X, y, cols[2].Right, y + h));
-            string status = !_closing[car] ? "" : _meet[car] is { } t && t < MeetWithin ? PooledText.Number("in ", t, "0", Inv, Seconds) : "closing";
-            p.Text(status, p.Small, Faded(threat ? p.P.WarnText : p.P.Muted, a), RectangleF.FromLTRB(statusLeft, y, cols[3].Right, y + h), HAlign.Right);
-            p.Text(PooledText.Number(_gapText[car] > 0 ? "+" : "−", Math.Abs(_gapText[car]), "0.0", Inv), p.Bold, Faded(threat ? p.P.WarnText : p.P.Text, a), RectangleF.FromLTRB(cols[4].X, y, cols[4].Right - 8 * d, y + h), HAlign.Right);
-        }
-
-        float rx = cols[0].X + 8 * d, railTop = area.Y + 3 * d, railBottom = area.Bottom - 4 * d, mid = (railTop + railBottom) / 2, half = (railBottom - railTop) / 2;
-        p.Fill(new RectangleF(rx - 1, railTop, 2, railBottom - railTop), p.P.SurfaceAlt, Round(p, 1));
-        p.Dot(rx, mid, 5 * d, p.P.Player);
-        for (int car = 0; car < TelemetryFrame.MaxCars; car++)
-        {
-            if (!_motion.Visible(car, out _, out float a)) continue;
-            p.Dot(rx, mid - (float)Math.Clamp(_gap[car] / window, -1, 1) * half, 4.5f * d, Faded(ClassColor(p, f, car), a));
+            else if (row++ % 2 == 1) p.Fill(band, Faded(HudPalette.Alpha(p.P.Heading, 5), a));
+            ClassPill(p, f, PillBox(cols[0].X + 4 * d, y, h, d), car, a);
+            p.Text(NameOf(f, car), p.Body, Faded(p.P.Text, a), RectangleF.FromLTRB(cols[1].X, y, cols[1].Right, y + h));
+            bool now = IsNow(car);
+            string status = now ? "now" : !_closing[car] ? "" : _meet[car] is { } t && t < MeetWithin ? PooledText.Concat("in ", Secs(t), Seconds) : "closing";
+            p.Text(status, now ? p.SmallBold : p.Small, Faded(now ? p.P.WarnText : p.P.Muted, a), RectangleF.FromLTRB(cols[2].X - 20 * d, y, cols[2].Right, y + h), HAlign.Right);
+            p.Text(PooledText.Number(_gapText[car] > 0 ? "+" : "−", Math.Abs(_gapText[car]), "0.0", Inv), p.Font(16f, true), Faded(car == next ? p.P.WarnText : p.P.Heading, a), RectangleF.FromLTRB(cols[3].X, y, cols[3].Right - 8 * d, y + h), HAlign.Right);
         }
     }
 
-    private void DrawTimeline(HudPainter p, HudView v, TelemetryFrame f, RectangleF area, double window, double glow)
+    private void DrawTimeline(HudPainter p, HudView v, TelemetryFrame f, RectangleF area, double window, float heroH, int? next)
     {
         float d = p.Density;
         foreach (var (car, _) in _shown) _motion.Show(car, 0);
         _motion.End();
-
-        bool pills = area.Height >= 76 * d, scale = area.Height >= 97 * d, callout = area.Height >= 128 * d;
+        float axisH = AxisHeight(p);
+        bool hero = area.Height >= heroH + 52 * d;
         Span<RectangleF> parts = stackalloc RectangleF[2];
-        p.Arrange(v, "traffic.timeline", area, false, 0, TimelineParts, stackalloc float[] { callout ? 101 * d : 0, callout ? 26 * d : -1 }, parts);
-        var axis = parts[0];
-        float ay = pills ? axis.Y + 43 * d : axis.Y + axis.Height / 2, left = area.X + 18 * d, width = area.Width - 36 * d, labelY = ay + 48 * d;
+        p.Arrange(v, "traffic.timeline", area, false, 0, TimelineParts, stackalloc float[] { hero ? heroH : -1, 0 }, parts);
+        if (hero)
+        {
+            DrawHero(p, f, parts[0], window, next);
+            float sy = MathF.Round(parts[0].Y > parts[1].Y ? parts[0].Y : parts[0].Bottom) + 0.5f;
+            p.Line(area.X - 4 * d, sy, area.Right + 4 * d, sy, HudPalette.Alpha(p.P.LineStrong, 140), 1);
+        }
+        var axis = hero ? parts[1] : area;
+        bool labels = axis.Height >= axisH * 0.85f, caption = axis.Height >= axisH;
+        double most = 0;
+        foreach (var (car, _) in _shown) if (_meet[car] is { } t && t < MeetWithin) most = Math.Max(most, t);
+        double span = most <= 20 ? 20 : most <= 40 ? 40 : most <= 60 ? 60 : MeetWithin;
+        float ay = axis.Y + (labels ? 34 * d : axis.Height / 2), left = area.X + 18 * d, youX = area.Right - 14 * d, end = youX - 22 * d;
+        p.Gradient(new RectangleF(left, ay - 3 * d, youX - left, 6 * d), HudPalette.Alpha(p.P.LineStrong, 120), HudPalette.Alpha(p.P.Warn, 90), 3 * d);
         var tiny = p.Tiny;
         float lh = p.LineHeight(tiny);
-        p.Fill(new RectangleF(left, ay - 1, width, 2), p.P.SurfaceAlt, Round(p, 1));
-        string behind = PooledText.Number("", window, "0.#", Inv, Behind), ahead = PooledText.Number("", window, "0.#", Inv, Ahead);
-        float behindEnd = left + p.Measure(behind, tiny) + 4 * d, aheadStart = left + width - p.Measure(ahead, tiny) - 4 * d;
-        if (scale)
+        for (int k = 0; k <= 4; k++)
         {
-            p.Text(behind, tiny, p.P.Faint, new RectangleF(left, labelY - lh / 2, width / 2, lh));
-            p.Text(ahead, tiny, p.P.Faint, new RectangleF(left + width / 2, labelY - lh / 2, width / 2, lh), HAlign.Right);
+            double m = span * k / 4;
+            float x = At(m, span, left, end);
+            p.Fill(new RectangleF(x, ay + 6 * d, 1, 5 * d), p.P.LineStrong);
+            if (!labels) continue;
+            string label = k == 0 ? "here" : PooledText.Number("", m, "0", Inv, Seconds);
+            p.Text(label, tiny, p.P.Faint, new RectangleF(x - 24 * d, ay + 12 * d, 48 * d, lh), HAlign.Center, VAlign.Center, false);
         }
-        double step = window / 3;
-        for (int k = -3; k <= 3; k++)
-        {
-            float x = TimelineX(k * step, window, left, width);
-            p.Fill(new RectangleF(x, ay - 5 * d, 1, 10 * d), p.P.LineStrong);
-            if (!scale || k == 0 || Math.Abs(k) == 3) continue;
-            string label = PooledText.Number("", Math.Abs(k) * step, "0.#", Inv);
-            float lw = p.Measure(label, tiny);
-            if (x - lw / 2 < behindEnd || x + lw / 2 > aheadStart) continue;
-            p.Text(label, tiny, p.P.Faint, new RectangleF(x - 20 * d, labelY - lh / 2, 40 * d, lh), HAlign.Center);
-        }
-        float x0 = TimelineX(0, window, left, width);
-        p.Fill(new RectangleF(x0 - 3 * d, ay - 10 * d, 6 * d, 20 * d), p.P.Player, Round(p, 3));
-
+        if (caption) p.Text("Time until they reach you →", tiny, p.P.Faint, new RectangleF(left, axis.Bottom - lh - 4 * d, area.Width - 36 * d, lh));
+        if (p.P.Dark) p.Dot(youX, ay, 10 * d, HudPalette.Alpha(p.P.Player, 60));
+        p.Dot(youX, ay, 7.5f * d, p.P.Heading);
+        p.Dot(youX, ay, 6 * d, p.P.Player);
+        if (labels) p.Text(p.LabelText("You"), p.Label, p.P.AccentText, new RectangleF(youX - 20 * d, ay - 13 * d - p.LineHeight(p.Label), 40 * d, p.LineHeight(p.Label)), HAlign.Center, VAlign.Center, false);
         _placed.Clear();
-        foreach (var (car, _) in _shown) TimelineCar(p, f, car, ay, left, width, window, glow, pills);
+        foreach (var (car, _) in _shown) TimelineCar(p, f, car, ay, span, left, end, labels, youX);
         for (int car = 0; car < TelemetryFrame.MaxCars; car++)
-            if (!_motion.Live(car)) TimelineCar(p, f, car, ay, left, width, window, glow, pills);
-
-        if (!callout) return;
-        _urgent = PickUrgent(_urgent, _shown, _threats, _closings);
-        var box = new RectangleF(area.X + 4 * d, parts[1].Y, area.Width - 8 * d, 26 * d);
-        if (_shown.Count == 0)
-        {
-            p.Text(PooledText.Number("Clear for ", window, "0.#", Inv, BothWays), p.Small, p.P.Faint, box, HAlign.Center);
-            return;
-        }
-        if (_urgent is not { } u)
-        {
-            p.Text("Nobody closing", p.Small, p.P.Faint, box, HAlign.Center);
-            return;
-        }
-        bool urgentThreat = _threat[u];
-        bool behindMe = _gapText[u] < 0;
-        p.Fill(box, urgentThreat ? HudPalette.Alpha(p.P.Warn, 46) : p.P.SurfaceAlt, Round(p, 5));
-        ClassPill(p, f, new RectangleF(box.X + 6 * d, box.Y + 4 * d, 40 * d, 18 * d), u, 1);
-        string message = _meet[u] is { } t && t < MeetWithin
-            ? PooledText.Number(behindMe ? "catching you in " : "you catch them in ", t, "0", Inv, Seconds)
-            : behindMe ? "catching you" : "you catch them";
-        float mw = p.Measure(message, p.Bold);
-        p.Text(message, p.Bold, urgentThreat ? p.P.WarnText : p.P.Text, RectangleF.FromLTRB(box.Right - 8 * d - mw - 2, box.Y, box.Right - 8 * d, box.Bottom), HAlign.Right, VAlign.Center, false);
-        p.Text(NameOf(f, u), p.Body, p.P.Text, RectangleF.FromLTRB(box.X + 54 * d, box.Y, box.Right - 16 * d - mw, box.Bottom));
+            if (!_motion.Live(car)) TimelineCar(p, f, car, ay, span, left, end, labels, youX);
+        if (_shown.Count == 0 && !hero) p.Text(PooledText.Number("Clear for ", window, "0.#", Inv, BothWays), p.Small, p.P.Faint, new RectangleF(left, ay - 20 * d, end - left, 14 * d), HAlign.Center);
     }
 
-    private void TimelineCar(HudPainter p, TelemetryFrame f, int car, float ay, float left, float width, double window, double glow, bool pills)
+    private static float At(double m, double span, float left, float end) => end - (float)Math.Clamp(m / span, 0, 1) * (end - left);
+
+    private void TimelineCar(HudPainter p, TelemetryFrame f, int car, float ay, double span, float left, float end, bool pills, float youX)
     {
         if (!_motion.Visible(car, out _, out float a)) return;
-        float d = p.Density, x = TimelineX(_gap[car], window, left, width);
+        float d = p.Density;
+        float x;
+        if (IsNow(car)) x = youX - 14 * d;
+        else if (_meet[car] is { } t && t < MeetWithin) x = At(t, span, left, end);
+        else return;
         var color = ClassColor(p, f, car);
-        if (_threat[car]) p.Dot(x, ay, (float)(8 + 3 * glow) * d, Faded(HudPalette.Alpha(p.P.Warn, (int)Math.Round((0.25 + 0.3 * glow) * 255)), a));
-        p.Dot(x, ay, 6 * d, Faded(HudPalette.Alpha(p.PanelColor, 255), a));
-        p.Dot(x, ay, 4.5f * d, Faded(color, a));
+        bool hot = IsNow(car) || _meet[car] is < 6;
+        if (hot && p.P.Dark) p.Dot(x, ay, 11 * d, Faded(HudPalette.Alpha(color, 70), a));
+        p.Dot(x, ay, 7.5f * d, Faded(HudPalette.Alpha(p.P.Bg, 230), a));
+        p.Dot(x, ay, 6 * d, Faded(color, a));
+        var arrow = Faded(HudPalette.Alpha(color, 150), a);
+        p.Line(x + 9 * d, ay, x + 17 * d, ay, arrow, 1.5f * d);
+        p.Line(x + 17 * d, ay, x + 13.5f * d, ay - 3 * d, arrow, 1.5f * d);
+        p.Line(x + 17 * d, ay, x + 13.5f * d, ay + 3 * d, arrow, 1.5f * d);
         if (!pills) return;
-        bool up = car % 2 == 0;
         var pillFont = p.Font(10, true);
         string label = f.Session.ByCar.GetValueOrDefault(car)?.ClassLabel ?? "";
-        float pw = p.Measure(label, pillFont) + 10 * d;
-        var box = new RectangleF(x - pw / 2, up ? ay - 32 * d : ay + 16 * d, pw, 16 * d);
-        foreach (var taken in _placed) if (taken.IntersectsWith(box.Inflated(2 * d, 0))) return;
+        float pw = p.Measure(label, pillFont) + 10 * d, ph = 16 * d;
+        var upBox = new RectangleF(x - pw / 2, ay - 9 * d - ph, pw, ph);
+        var downBox = new RectangleF(x - pw / 2, ay + 9 * d, pw, ph);
+        bool upFree = true, downFree = true;
+        foreach (var taken in _placed)
+        {
+            if (taken.IntersectsWith(upBox.Inflated(2 * d, 0))) upFree = false;
+            if (taken.IntersectsWith(downBox.Inflated(2 * d, 0))) downFree = false;
+        }
+        if (!upFree && !downFree) return;
+        var box = upFree ? upBox : downBox;
         _placed.Add(box);
-        p.Fill(new RectangleF(x - 0.5f, up ? ay - 16 * d : ay + 7 * d, 1, 9 * d), Faded(HudPalette.Alpha(color, 153), a));
         p.Pill(box, label, Faded(color, a), pillFont, Faded(HudPalette.On(color), a));
     }
 
@@ -343,6 +439,7 @@ internal sealed partial class RadarWidget : HudWidget
     };
 
     private const float ClosingRate = 0.2f;
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private const double NearMetres = 3, CloseMetres = 8;
 
     private readonly RadarSlide _slide = new();
@@ -393,7 +490,8 @@ internal sealed partial class RadarWidget : HudWidget
         double? length = v.Race.Radar.CarLength;
         p.Panel();
         float pad = 8 * p.Density;
-        var area = p.Bounds.Inflated(-pad, -pad);
+        var parts = WordParts(p, v, "radar.lanes", p.Bounds.Inflated(-pad, -pad));
+        var area = parts.Radar;
         float laneW = Math.Min(area.Width / 3, area.Height * 0.24f), carW = laneW * 0.62f;
         float cx = area.X + area.Width / 2, cy = area.Y + area.Height / 2;
         float scale = (float)(area.Height / 2 / range);
@@ -422,10 +520,18 @@ internal sealed partial class RadarWidget : HudWidget
         p.Line(cx - laneW / 2, area.Y, cx - laneW / 2, area.Bottom, guide);
         p.Line(cx + laneW / 2, area.Y, cx + laneW / 2, area.Bottom, guide);
         double tick = range <= 30 ? 5 : 10;
+        var tiny = p.Tiny;
+        float th = p.LineHeight(tiny), labelRoom = cx - laneW / 2 - 4 * p.Density - area.X;
         for (double m = tick; m <= range; m += tick)
         {
-            Tick(p, cx, laneW, cy - (float)(m * scale));
-            Tick(p, cx, laneW, cy + (float)(m * scale));
+            float up = cy - (float)(m * scale), down = cy + (float)(m * scale);
+            Tick(p, cx, laneW, up);
+            Tick(p, cx, laneW, down);
+            if (Math.Abs(m % 10) > 1e-6) continue;
+            string label = PooledText.Number("", m, "0", Inv);
+            if (p.Measure(label, tiny) + 2 > labelRoom) continue;
+            if (up - th / 2 >= area.Y) p.Text(label, tiny, p.P.Faint, new RectangleF(area.X, up - th / 2, labelRoom, th), HAlign.Left, VAlign.Center, false);
+            if (down + th / 2 <= area.Bottom) p.Text(label, tiny, p.P.Faint, new RectangleF(area.X, down - th / 2, labelRoom, th), HAlign.Left, VAlign.Center, false);
         }
 
         RadarCar? ahead = null, behind = null;
@@ -462,6 +568,45 @@ internal sealed partial class RadarWidget : HudWidget
                 Distance(p, v, behind, length, now, font, textBox, tx, marker, cy, scale, area);
             }
         }
+        Word(p, parts.Word, sides, true);
+    }
+
+    private static readonly string[] WordIds = { "radar", "word" };
+
+    internal static float WordHeight(HudPainter p) => MathF.Ceiling(p.LineHeight(p.Label) + 8 * p.Density);
+
+    internal static (RectangleF Radar, RectangleF Word) WordParts(HudPainter p, HudView v, string group, RectangleF area)
+    {
+        float wordH = WordHeight(p);
+        bool word = area.Height >= wordH * 4;
+        Span<RectangleF> boxes = stackalloc RectangleF[2];
+        p.Arrange(v, group, area, false, 4 * p.Density, WordIds, stackalloc float[] { 0, word ? wordH : -1 }, boxes);
+        return (word ? boxes[0] : area, word ? boxes[1] : RectangleF.Empty);
+    }
+
+    internal static string? SideWord(CarSides sides) => sides switch
+    {
+        CarSides.Left => "Car left",
+        CarSides.Right => "Car right",
+        CarSides.LeftRight or CarSides.TwoLeft or CarSides.TwoRight => "3 wide",
+        _ => null,
+    };
+
+    internal static void Word(HudPainter p, RectangleF r, CarSides sides, bool clear)
+    {
+        if (r.Width <= 0) return;
+        float d = p.Density;
+        var font = p.Font(11f, true);
+        if (SideWord(sides) is not { } word)
+        {
+            if (clear) p.Text("clear", p.Small, p.P.Faint, r, HAlign.Center, VAlign.Center, false);
+            return;
+        }
+        string text = p.LabelText(word);
+        float w = MathF.Min(r.Width, MathF.Ceiling(p.Measure(text, font) + 14 * d)), h = MathF.Min(r.Height, MathF.Ceiling(p.LineHeight(font) + 4 * d));
+        var box = new RectangleF(r.X + (r.Width - w) / 2, r.Y + (r.Height - h) / 2, w, h);
+        p.Glow(box, p.P.Danger, p.CornerRadius(4));
+        p.Pill(box, text, p.P.Danger, font, HudPalette.On(p.P.Danger));
     }
 
     private static void SideWash(HudPainter p, float center, float laneW, RectangleF area, double k)
