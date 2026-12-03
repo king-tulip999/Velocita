@@ -14,7 +14,8 @@ internal static class LedBoardEditor
         {
             new("main", null, HudTab.Layout, true, O("show"),
                 O("frame") with { ShowIf = Numbers },
-                O("frameColor") with { Label = "Custom color", ShowIf = o => Numbers(o) && o.Choice("frame") == "custom" }),
+                O("frameColor") with { Label = "Custom color", ShowIf = o => Numbers(o) && o.Choice("frame") == "custom" },
+                O("word") with { ShowIf = Numbers }),
             new("numbers", "Animations", HudTab.Layout, true,
                 O("change") with { ShowIf = Numbers },
                 O("rev") with { ShowIf = o => o.Choice("show") == "gear" },

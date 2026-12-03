@@ -13,6 +13,11 @@ internal static class TimingEditor
         {
             new("delta", "Delta", HudTab.Layout, true, O("look"), O("titleRow") with { ShowIf = o => Look(o, "trace", "full", "column", "board", "ribbon") }, O("reference"), O("pill") with { ShowIf = o => Look(o, "pill") },
                 O("bar") with { ShowIf = o => Look(o, "full", "compact") }, O("range") with { ShowIf = o => Look(o, "full", "compact") }),
+            new("shows", "Shows", HudTab.Layout, true,
+                O("words") with { ShowIf = o => Look(o, "trace", "strip", "full", "compact", "thin", "pill") },
+                O("predicted") with { ShowIf = o => Look(o, "trace", "thin") },
+                O("lapTiles") with { ShowIf = o => Look(o, "trace") },
+                O("graphTags") with { ShowIf = o => Look(o, "trace", "strip") }),
             new("sectors", "Sectors", HudTab.Layout, true, O("sectors") with { ShowIf = o => Look(o, "full") },
                 O("split") with { ShowIf = o => !Look(o, "compact", "pill") }),
             new("times", "Times", HudTab.Content, true, new PickerSetting("fields", new HudCategory[]

@@ -54,6 +54,7 @@ internal sealed partial class RaceHudWidgets
     private void StopPreview()
     {
         _previewTimer?.Stop();
+        _previewPush?.Cancel();
         if (Host is { } host) host.PagePreviewHz = 0;
     }
 
@@ -1155,10 +1156,7 @@ internal sealed partial class RaceHudWidgets
             ShowPreviewTip(w);
             if (_previewTarget is null || _previewTarget.PixelWidth != bitmap.Width || _previewTarget.PixelHeight != bitmap.Height || Math.Abs(_previewTarget.DpiX - 96 * k) > 0.01)
                 _previewTarget = new System.Windows.Media.Imaging.WriteableBitmap(bitmap.Width, bitmap.Height, 96 * k, 96 * k, PixelFormats.Pbgra32, null);
-            var rect = new System.Drawing.Rectangle(0, 0, bitmap.Width, bitmap.Height);
-            var data = bitmap.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            try { _previewTarget.WritePixels(new Int32Rect(0, 0, bitmap.Width, bitmap.Height), data.Scan0, data.Stride * bitmap.Height, data.Stride); }
-            finally { bitmap.UnlockBits(data); }
+            (_previewPush ??= new LivePixels(PushPreview)).Push();
             if (_preview.Source != _previewTarget) _preview.Source = _previewTarget;
             _preview.Opacity = w.Opacity / 100.0;
             _preview.Width = bitmap.Width / k;
@@ -1182,6 +1180,16 @@ internal sealed partial class RaceHudWidgets
             _previewNote!.Text = "Couldn't draw the preview: " + ex.Message;
             App.LogError(ex);
         }
+    }
+
+    private LivePixels? _previewPush;
+
+    private bool PushPreview()
+    {
+        if (_previewBitmap is not { } bitmap || _previewTarget is not { } target || target.PixelWidth != bitmap.Width || target.PixelHeight != bitmap.Height) return true;
+        var data = bitmap.LockBits(new System.Drawing.Rectangle(0, 0, bitmap.Width, bitmap.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try { return LivePixels.TryWrite(target, new Int32Rect(0, 0, bitmap.Width, bitmap.Height), data.Scan0, data.Stride * bitmap.Height, data.Stride); }
+        finally { bitmap.UnlockBits(data); }
     }
 
     private bool? _sourceShown;

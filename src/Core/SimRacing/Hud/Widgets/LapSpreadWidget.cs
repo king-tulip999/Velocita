@@ -28,6 +28,7 @@ internal sealed class LapSpreadWidget : HudWidget
             new HudChoice(Pace, "Recent average", "The average of each car's last clean laps; laps on pit road or under caution are left out"),
             new HudChoice(Best, "Best lap", "Each car's best lap this session")),
         HudOption.Int("laps", "Laps averaged", 5, 2, RaceState.CarLapHistory),
+        HudOption.Bool("youLabel", "You above your bar", true),
         HudClassFilter.Scope,
         HudClassFilter.List,
     };
@@ -412,6 +413,7 @@ internal sealed class LapSpreadWidget : HudWidget
         var f = v.Frame;
         int myClass = MyClass(v);
         _classCount = 0;
+        bool youLabel = v.Options.Bool("youLabel");
         var area = Head(p, v, "Field pace", myClass);
         float tileH = p.BoxedStatHeight(p.Bold), axisH = p.LineHeight(p.Tiny) + 4 * d;
         p.NeedBelow(area, 90 * d + axisH + 6 * d + tileH);
@@ -461,7 +463,7 @@ internal sealed class LapSpreadWidget : HudWidget
             float lh = p.LineHeight(p.Tiny);
             if (bw >= p.Measure("00", p.Tiny) + 2)
                 p.Text(PooledText.Number("", counts[b]), p.Tiny, b == myBucket ? p.P.AccentText : p.P.Muted, new RectangleF(x, bar.Y - lh, bw, lh), HAlign.Center, VAlign.Bottom, false);
-            if (b == myBucket && bar.Y - lh * 2 >= chart.Y - 4 * d)
+            if (b == myBucket && youLabel && bar.Y - lh * 2 >= chart.Y - 4 * d)
                 p.Text(p.LabelText("You"), p.Label, p.P.AccentText, new RectangleF(x - 10 * d, bar.Y - lh * 2, bw + 20 * d, lh), HAlign.Center, VAlign.Bottom, false);
         }
 

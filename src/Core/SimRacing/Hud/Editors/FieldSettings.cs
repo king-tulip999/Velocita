@@ -26,7 +26,7 @@ internal static class FieldSettings
 
     public static readonly IReadOnlyDictionary<string, string[]> ItemSettings = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
     {
-        ["columns:name"] = new[] { "nameFormat", "noDigits", "proAm" },
+        ["columns:name"] = new[] { "nameFormat", "noDigits", "proAm", "medals" },
         ["columns:badge"] = new[] { "badgeFormat" },
         ["columns:last"] = new[] { "timeFormat", "decimals" },
         ["columns:best"] = new[] { "timeFormat", "decimals" },

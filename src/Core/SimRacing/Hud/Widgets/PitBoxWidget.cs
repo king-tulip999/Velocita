@@ -34,6 +34,13 @@ internal sealed class PitBoxWidget : HudWidget
             new HudChoice(Lane, "Lane drawing", "The pit lane with its ends, the cars in it and your box"),
             new HudChoice(Stop, "Stop progress", "The stop counting down, each service and where you'll rejoin")),
         TitleRow,
+        HudOption.Bool("chip", "Status tag", true, "Limiter on or off, Fueling, Service done and the like in the title row"),
+        HudOption.Bool("verdict", "Speed verdict", true, "Under, on or over the limit in words"),
+        HudOption.Bool("rejoin", "Rejoin tiles", true, "Where you'll rejoin, the car ahead and traffic at the exit"),
+        HudOption.Bool("lane", "Lane drawing", true),
+        HudOption.Bool("numbers", "Car numbers in the lane", true),
+        HudOption.Bool("speedBar", "Speed scale", true, "Your speed on a bar from green to red around the limit"),
+        HudOption.Bool("laneStats", "Distance tiles", true, "To box, to pit out and time in lane"),
     };
 
     private readonly PitLaneLearner _learner = new();
@@ -298,8 +305,9 @@ internal sealed class PitBoxWidget : HudWidget
 
     private string Phase => _inStall ? "In your box" : _passedBox ? "Pit exit" : "Pit lane";
 
-    private void HeaderChip(HudPainter p)
+    private void HeaderChip(HudPainter p, HudView v)
     {
+        if (!v.Options.Bool("chip")) return;
         if (_inStall)
         {
             if (ServiceDone) CarPanelKit.Pill(p, "Service done", p.P.Good, p.P.GoodText);
@@ -362,16 +370,17 @@ internal sealed class PitBoxWidget : HudWidget
     {
         float d = p.Density, gap = 8 * d;
         var area = p.Header(Phase);
-        HeaderChip(p);
+        HeaderChip(p, v);
         const float px = 46f, side = 28f;
         float heroH = CarPanelKit.HeroHeight(p, px), verdictH = CarPanelKit.VerdictHeight(p), tileH = CarPanelKit.StatHeight(p);
-        p.NeedBelow(area, heroH + gap + verdictH + gap + tileH);
-        Span<float> sizes = stackalloc float[] { heroH, verdictH, tileH };
+        p.NeedBelow(area, heroH + (v.Options.Bool("verdict") ? gap + verdictH : 0) + (v.Options.Bool("rejoin") ? gap + tileH : 0));
+        Span<float> sizes = stackalloc float[] { heroH, v.Options.Bool("verdict") ? verdictH : -1, v.Options.Bool("rejoin") ? tileH : -1 };
         var order = v.Options.Arranged("pitbox.summary", SummaryParts);
         float at = area.Y;
         for (int k = 0; k < order.Count; k++)
         {
             int i = order[k];
+            if (sizes[i] < 0) continue;
             if (i != 0 && at + sizes[i] > area.Bottom + 1) { sizes[i] = -1; continue; }
             at += sizes[i] + gap;
         }
@@ -415,15 +424,15 @@ internal sealed class PitBoxWidget : HudWidget
     {
         float d = p.Density, gap = 8 * d;
         var area = p.Header(Phase);
-        HeaderChip(p);
+        HeaderChip(p, v);
         const float px = 28f;
         float tileH = Math.Min(p.DisplaySize("0", px).Height + 6 * d + p.LineHeight(p.Label) + 16 * d, area.Height);
         float laneH = LaneHeight(p), footH = CarPanelKit.VerdictHeight(p);
-        p.NeedBelow(area, tileH + gap + laneH + gap + footH);
+        p.NeedBelow(area, tileH + (v.Options.Bool("lane") ? gap + laneH : 0) + (v.Options.Bool("verdict") ? gap + footH : 0));
         float laneTop = area.Y + tileH + gap;
-        bool lane = laneTop + laneH <= area.Bottom + 1;
+        bool lane = v.Options.Bool("lane") && laneTop + laneH <= area.Bottom + 1;
         float footTop = lane ? laneTop + laneH + gap : laneTop;
-        bool foot = footTop + footH <= area.Bottom + 1;
+        bool foot = v.Options.Bool("verdict") && footTop + footH <= area.Bottom + 1;
         Span<RectangleF> parts = stackalloc RectangleF[3];
         p.Arrange(v, "pitbox.countdown", area, false, gap, CountdownParts, stackalloc float[] { tileH, lane ? laneH : -1, foot ? footH : -1 }, parts);
         var row = new RectangleF(parts[0].X, parts[0].Y, parts[0].Width, tileH);
@@ -435,13 +444,13 @@ internal sealed class PitBoxWidget : HudWidget
         string speedUnit = RaceFormat.SpeedUnit(v.SpeedUnits);
         BigTile(p, cells[1], SpeedNow(v), PooledText.Concat("Your ", speedUnit), SpeedTone(p), px);
         BigTile(p, cells[2], LimitText(v), PooledText.Concat("Limit ", speedUnit), p.P.Heading, px);
-        if (lane) LaneDrawing(p, new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, laneH));
+        if (lane) LaneDrawing(p, new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, laneH), v.Options.Bool("numbers"));
         if (foot) DrawVerdict(p, v, new RectangleF(parts[2].X, parts[2].Y, parts[2].Width, footH));
     }
 
     private static float LaneHeight(HudPainter p) => p.LineHeight(p.Label) * 2 + 50 * p.Density;
 
-    private void LaneDrawing(HudPainter p, RectangleF r)
+    private void LaneDrawing(HudPainter p, RectangleF r, bool numbers)
     {
         float d = p.Density;
         var label = p.Label;
@@ -487,7 +496,7 @@ internal sealed class PitBoxWidget : HudWidget
             float ox = X(f);
             p.Dot(ox, cy, 5 * d, _otherColor[i]);
             string n = _otherNumber[i];
-            if (n.Length == 0) continue;
+            if (!numbers || n.Length == 0) continue;
             float nw = p.Measure(n, numFont) + 2, nx = ox - nw / 2;
             if (nx > _labelRight[0] + 4 * d && nx > x0 + pw && nx + nw < x1 - ow)
             {
@@ -515,17 +524,17 @@ internal sealed class PitBoxWidget : HudWidget
     {
         float d = p.Density, gap = 8 * d;
         var area = p.Header(Phase);
-        HeaderChip(p);
+        HeaderChip(p, v);
         float laneH = LaneHeight(p) + 6 * d, scaleH = SpeedBarHeight(p), tileH = CarPanelKit.StatHeight(p);
-        p.NeedBelow(area, laneH + gap + scaleH + gap + tileH);
+        p.NeedBelow(area, laneH + (v.Options.Bool("speedBar") ? gap + scaleH : 0) + (v.Options.Bool("laneStats") ? gap + tileH : 0));
         float laneBox = Math.Min(laneH, area.Height);
         float y = area.Y + laneBox + gap;
-        bool scale = area.Bottom - y >= scaleH;
+        bool scale = v.Options.Bool("speedBar") && area.Bottom - y >= scaleH;
         if (scale) y += scaleH + gap;
-        bool stats = y + tileH <= area.Bottom + 1;
+        bool stats = v.Options.Bool("laneStats") && y + tileH <= area.Bottom + 1;
         Span<RectangleF> parts = stackalloc RectangleF[3];
         p.Arrange(v, "pitbox.lane", area, false, gap, LaneParts, stackalloc float[] { laneBox, scale ? scaleH : -1, stats ? tileH : -1 }, parts);
-        LaneDrawing(p, new RectangleF(parts[0].X, parts[0].Y + 6 * d, parts[0].Width, laneBox - 6 * d));
+        LaneDrawing(p, new RectangleF(parts[0].X, parts[0].Y + 6 * d, parts[0].Width, laneBox - 6 * d), v.Options.Bool("numbers"));
         if (scale) SpeedBar(p, v, new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, scaleH));
         if (!stats) return;
         Span<RectangleF> cells = stackalloc RectangleF[3];
@@ -571,10 +580,10 @@ internal sealed class PitBoxWidget : HudWidget
     {
         float d = p.Density, gap = 8 * d;
         var area = p.Header(Phase);
-        HeaderChip(p);
+        HeaderChip(p, v);
         float baseTile = CarPanelKit.StatHeight(p), ringBase = 110 * d;
-        p.NeedBelow(area, ringBase + gap + baseTile);
-        bool tiles = area.Height >= 70 * d + gap + baseTile;
+        p.NeedBelow(area, ringBase + (v.Options.Bool("rejoin") ? gap + baseTile : 0));
+        bool tiles = v.Options.Bool("rejoin") && area.Height >= 70 * d + gap + baseTile;
         float spare = Math.Max(0, area.Height - ringBase - gap - baseTile);
         float ringCap = Math.Min(ringBase + spare * 0.6f, area.Width * 0.36f);
         float tileH = tiles ? Math.Clamp(area.Height - gap - Math.Min(ringCap, area.Height - gap - baseTile), baseTile, baseTile * 1.3f) : 0;

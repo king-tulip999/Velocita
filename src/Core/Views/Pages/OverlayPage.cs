@@ -39,6 +39,16 @@ internal sealed class OverlayPage : UserControl, IPage, IScreenshotStates
     private bool _growNext;
     private System.Windows.Media.Imaging.WriteableBitmap? _previewBits;
     private double _previewDpi;
+    private DibSurface? _previewSurface;
+    private LivePixels? _previewPush;
+
+    private bool PushPreview()
+    {
+        if (_previewBits is not { } bits || _previewSurface is not { Bits: var data } surface || data == IntPtr.Zero) return true;
+        var (w, h) = (surface.Size.Width, surface.Size.Height);
+        if (bits.PixelWidth != w || bits.PixelHeight != h) return true;
+        return LivePixels.TryWrite(bits, new Int32Rect(0, 0, w, h), data, w * 4 * h, w * 4);
+    }
     private readonly Image _closeUp = new() { Stretch = Stretch.None, HorizontalAlignment = HorizontalAlignment.Left, SnapsToDevicePixels = true };
     private readonly Border _closeUpBox = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
 
@@ -86,6 +96,7 @@ internal sealed class OverlayPage : UserControl, IPage, IScreenshotStates
     public void OnHidden()
     {
         _refresh.Stop();
+        _previewPush?.Cancel();
         _motion.Stop();
         _app.OverlayChanged -= OnOverlayChanged;
         _app.Displays.Changed -= OnDisplaysChanged;
@@ -1126,7 +1137,8 @@ internal sealed class OverlayPage : UserControl, IPage, IScreenshotStates
                 _previewBits = new System.Windows.Media.Imaging.WriteableBitmap(w, h, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32, null);
                 _previewDpi = dpi;
             }
-            _previewBits.WritePixels(new Int32Rect(0, 0, w, h), surface.Bits, w * 4 * h, w * 4);
+            _previewSurface = surface;
+            (_previewPush ??= new LivePixels(PushPreview)).Push();
             if (!ReferenceEquals(_preview.Source, _previewBits)) _preview.Source = _previewBits;
             bool closeUp = L.Style == OverlayStyle.Compact;
             var closeUpSource = closeUp ? _previewBits : null;

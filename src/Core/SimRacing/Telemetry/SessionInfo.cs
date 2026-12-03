@@ -72,9 +72,11 @@ internal sealed class SessionInfo
     public bool TeamRacing { get; init; }
     public int NumCarClasses { get; init; } = 1;
 
-    private bool? _proAm;
+    private Core.SimRacing.Race.LeagueClasses? _league;
 
-    public bool HasProAm => _proAm ??= Core.SimRacing.Race.ProAm.Active(this);
+    public Core.SimRacing.Race.LeagueClasses League => _league ??= Core.SimRacing.Race.ProAm.Classes(this);
+
+    public bool HasLeagueTiers => League.Active(Core.SimRacing.Race.TierModes.All);
 
     public IReadOnlyList<SessionEntry> Sessions { get; init; } = Array.Empty<SessionEntry>();
     public IReadOnlyList<DriverEntry> Drivers { get; init; } = Array.Empty<DriverEntry>();

@@ -23,6 +23,7 @@ internal sealed partial class InputsWidget : HudWidget
             new HudChoice("steering", "Steering", "A mark on the gear dial that turns with the wheel"), new HudChoice("gear", "Gear"), new HudChoice("speed", "Speed"), new HudChoice("rpm", "RPM", "The RPM bar across the top"),
             new HudChoice("trace", "Input trace", "Trace only"),
             new HudChoice("abs", "ABS flash", "While ABS works the gear flashes amber and the brake turns amber")),
+        HudOption.Bool("pedalLabels", "Pedal labels", true),
         HudOption.Columns("extras", "Extra fields", "",
             new HudChoice("speed", "Speed"), new HudChoice("rpm", "RPM"), new HudChoice("position", "Position"), new HudChoice("lapNumber", "Lap number"),
             new HudChoice("lapsLeft", "Laps remaining"), new HudChoice("timeLeft", "Session time left"), new HudChoice("last", "Last lap"), new HudChoice("best", "Best lap"),
@@ -78,7 +79,7 @@ internal sealed partial class InputsWidget : HudWidget
     private long _seq = long.MinValue;
     private double _peakRpm;
     private Shows _on;
-    private bool _throttle, _brake, _clutch, _steering, _speed, _rpm, _abs, _gear;
+    private bool _throttle, _brake, _clutch, _steering, _speed, _rpm, _abs, _gear, _pedalLabels;
     private readonly GraphicsPath _path = new(), _absPath = new();
 
     public override void Dispose()
@@ -106,6 +107,7 @@ internal sealed partial class InputsWidget : HudWidget
     {
         _on = Parse(o);
         (_throttle, _brake, _clutch, _steering, _speed, _rpm, _abs, _gear) = (_on.Throttle, _on.Brake, _on.Clutch, _on.Steering, _on.Speed, _on.Rpm, _on.Abs, _on.Gear);
+        _pedalLabels = o.Bool("pedalLabels");
     }
 
     internal static double? Pedal(double? raw, double? cooked) => (raw ?? cooked) is { } x ? Math.Clamp(x, 0, 1) : null;

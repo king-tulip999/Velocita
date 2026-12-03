@@ -23,6 +23,11 @@ internal sealed class FlatMapWidget : HudWidget
         HudOption.Choice("range", "Range", "half",
             new HudChoice("half", "½ lap"), new HudChoice("quarter", "¼ lap"), new HudChoice("eighth", "⅛ lap")),
         HudOption.Bool("gaps", "Gap labels", true, "Seconds to the nearest car ahead and behind"),
+        HudOption.Bool("rivalRings", "Ring the cars ahead and behind", true, "Blue ring on the car ahead, orange on the car behind"),
+        HudOption.Bool("youTag", "You label", true),
+        HudOption.Bool("legend", "Ahead and behind arrows", true, "Under the track"),
+        HudOption.Bool("driven", "Lap progress on the track", true),
+        HudOption.Bool("pulse", "Pulse around my dot", true),
         HudOption.Bool("lapColors", "Lap colors", true, "Race only. Red edge: lapping you. Blue edge: a lap or more behind you"),
         HudOption.Number("bend", "Bend strength", 100, 50, 200, 10, "%"),
         HudOption.Bool("turns", "Turn numbers", true),
@@ -102,7 +107,7 @@ internal sealed class FlatMapWidget : HudWidget
     private double _myPct, _range;
     private float _trackW, _edgeW;
     private Color _trackColor, _edgeColor;
-    private bool _startLine;
+    private bool _startLine, _driven, _pulse, _rivalRings;
 
     public override void Dispose()
     {
@@ -128,6 +133,9 @@ internal sealed class FlatMapWidget : HudWidget
         _edgeW = (float)v.Options.Number("edgeWidth") * d;
         (_trackColor, _edgeColor) = MapTrackLook.Colors(p, v.Options);
         _startLine = v.Options.Bool("startLine");
+        _driven = v.Options.Bool("driven");
+        _pulse = v.Options.Bool("pulse");
+        _rivalRings = v.Options.Bool("rivalRings");
         _rivals = bar ? (-1, -1) : Rivals.Of(v);
         _now = v.Now;
         _labels.Clear();
@@ -290,6 +298,7 @@ internal sealed class FlatMapWidget : HudWidget
 
     private void Driven(HudPainter p, float from, float to, float y)
     {
+        if (!_driven) return;
         float w = MathF.Round(to - from);
         if (w < 2) return;
         var r = new RectangleF(from, y - _trackW / 2, w, _trackW);
@@ -336,7 +345,8 @@ internal sealed class FlatMapWidget : HudWidget
         bool turns = v.Options.Bool("turns") && _turnPct.Length > 0;
         _sizes[0] = turns ? AroundRow * d : -1;
         _sizes[1] = AroundBand * d;
-        _sizes[2] = AroundRow * d;
+        bool legendRow = v.Options.Bool("legend");
+        _sizes[2] = legendRow ? AroundRow * d : -1;
         float total = 0;
         for (int i = 0; i < 3; i++) if (_sizes[i] > 0) total += _sizes[i] + 2 * d;
         p.NeedBelow(area, total);
@@ -354,6 +364,7 @@ internal sealed class FlatMapWidget : HudWidget
             }
         double sf = FieldOrder.Wrap(0, _myPct);
         if (Math.Abs(sf) < _range * 0.98) StartLine(p, AroundX(sf), _y, 9);
+        if (!legendRow) return;
         var legend = _boxes[2];
         var font = p.Tiny;
         float h = p.LineHeight(font), cy = legend.Y + legend.Height / 2, tri = 3.5f * d, x0 = _cx - _halfW, x1 = _cx + _halfW;
@@ -383,11 +394,12 @@ internal sealed class FlatMapWidget : HudWidget
         string you = p.LabelText("You");
         float yh = p.LineHeight(youFont), yw = p.Measure(you, youFont) + 4;
         var youBox = new RectangleF(_cx - yw / 2, _y - AroundTagY * d - yh / 2, yw, yh);
-        p.Text(you, youFont, p.P.AccentText, youBox, HAlign.Center, VAlign.Center, false);
+        bool youTag = v.Options.Bool("youTag");
+        if (youTag) p.Text(you, youFont, p.P.AccentText, youBox, HAlign.Center, VAlign.Center, false);
         int me = f.PlayerCarIdx;
         if (!v.Options.Bool("gaps") || me < 0 || me >= TelemetryFrame.MaxCars) return;
         _tags.Clear();
-        _tags.Add(youBox.Inflated(6 * d, 2 * d));
+        if (youTag) _tags.Add(youBox.Inflated(6 * d, 2 * d));
         for (int pass = 0; pass < 2; pass++)
             for (int car = 0; car < TelemetryFrame.MaxCars; car++)
             {
@@ -574,7 +586,7 @@ internal sealed class FlatMapWidget : HudWidget
         _top = area.Y + UprightEnd * d;
         Track(p, _cx, _bottom, _cx, _top);
         float done = UprightY(_myPct);
-        if (_bottom - done > 2) p.Fill(new RectangleF(_cx - _trackW / 2, done, _trackW, _bottom - done), HudPalette.Alpha(p.P.Accent, 140), _trackW / 2);
+        if (_driven && _bottom - done > 2) p.Fill(new RectangleF(_cx - _trackW / 2, done, _trackW, _bottom - done), HudPalette.Alpha(p.P.Accent, 140), _trackW / 2);
         if (_startLine)
         {
             float r = Reach(p, 9, 3);
@@ -663,7 +675,7 @@ internal sealed class FlatMapWidget : HudWidget
                 if (mine)
                 {
                     float halo = MapMarker.Outer(r, d);
-                    MapMarks.Pulse(p, x, y, halo, p.P.AccentText, _now);
+                    if (_pulse) MapMarks.Pulse(p, x, y, halo, p.P.AccentText, _now);
                     if (p.P.Dark && !p.ReducedGlow) p.Dot(x, y, halo + 3 * d, HudPalette.Alpha(p.P.Accent, 50));
                     _me.Draw(p, x, y, r, _upright ? 0 : 1, _upright ? -1 : 0, color);
                     r = halo;
@@ -673,8 +685,8 @@ internal sealed class FlatMapWidget : HudWidget
                     if (laps != 0) p.Dot(x, y, r + 2 * d, laps > 0 ? p.P.Lapping : p.P.Lapped);
                     else p.Dot(x, y, r + d, p.P.Bg);
                     p.Dot(x, y, r, color);
-                    if (car == _rivals.Ahead) MapMarks.Ring(p, x, y, r + 3.5f * d, p.P.Attack, 2 * d);
-                    else if (car == _rivals.Behind) MapMarks.Ring(p, x, y, r + 3.5f * d, p.P.Defend, 2 * d);
+                    if (_rivalRings && car == _rivals.Ahead) MapMarks.Ring(p, x, y, r + 3.5f * d, p.P.Attack, 2 * d);
+                    else if (_rivalRings && car == _rivals.Behind) MapMarks.Ring(p, x, y, r + 3.5f * d, p.P.Defend, 2 * d);
                 }
                 _dotX[n] = x;
                 _dotY[n] = y;

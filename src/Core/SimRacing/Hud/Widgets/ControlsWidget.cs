@@ -20,6 +20,12 @@ internal sealed class ControlsWidget : HudWidget
         TitleRow,
         HudOption.Number("hold", "Show for", 3, 1, 10, 0.5, Units.S, "How long it stays after a change"),
         HudOption.Bool("stay", "Stay on screen", false, "Keep the strip shown whenever the car has controls"),
+        HudOption.Bool("sinceStart", "Change since the start", true, "The small line under each control"),
+        HudOption.Bool("stepTag", "Change tag", true, "The step in the title row"),
+        HudOption.Bool("before", "Value before the change", true),
+        HudOption.Bool("scale", "Scale", true),
+        HudOption.Bool("history", "Recent changes", true),
+        HudOption.Bool("footer", "Changes this lap", true),
     };
 
     private ControlLog? _sample;
@@ -139,13 +145,15 @@ internal sealed class ControlsWidget : HudWidget
             return;
         }
         var subFont = p.Font(11f, false);
-        float tileH = 7 * d + p.LineHeight(labelFont) + 3 * d + valueH + 4 * d + p.LineHeight(subFont) + 5 * d;
+        bool since = v.Options.Bool("sinceStart"), footer = v.Options.Bool("footer");
+        float tileH = 7 * d + p.LineHeight(labelFont) + 3 * d + valueH + (since ? 4 * d + p.LineHeight(subFont) + 5 * d : 6 * d);
         float footH = p.LineHeight(p.Small) + 4 * d;
-        p.NeedBelow(area, tileH + 6 * d + footH);
+        float footRoom = footer ? 6 * d + footH : 0;
+        p.NeedBelow(area, tileH + footRoom);
         bool subLine = area.Height >= tileH - 1;
         float baseH = tileH;
         if (!subLine) tileH = area.Height;
-        else if (area.Height - 6 * d - footH > tileH) tileH = Math.Min(area.Height - 6 * d - footH, baseH * 1.5f);
+        else if (area.Height - footRoom > tileH) tileH = Math.Min(area.Height - footRoom, baseH * 1.5f);
         _shown.Clear();
         foreach (var item in log.Items) if (item.Present) _shown.Add(item);
         if (_shown.Count == 0) return;
@@ -161,7 +169,7 @@ internal sealed class ControlsWidget : HudWidget
         p.NeedWidth(area.X + Math.Min(_shown.Count, 6) * (minW + gap) + 4 * d);
         var order = v.Options.Arranged("controls.strip", StripParts);
         bool footFirst = order[0] == 1;
-        bool footShown = footFirst ? area.Y + footH <= area.Bottom + 1 : area.Y + tileH + 6 * d + footH <= area.Bottom + 1;
+        bool footShown = (footer || n < _shown.Count) && (footFirst ? area.Y + footH <= area.Bottom + 1 : area.Y + tileH + 6 * d + footH <= area.Bottom + 1);
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "controls.strip", area, false, 6 * d, StripParts, stackalloc float[] { tileH, footShown ? footH : -1 }, parts);
         bool lit = changed is not null && Lit(p, age);
@@ -193,7 +201,7 @@ internal sealed class ControlsWidget : HudWidget
             if (vw > r.Width - 8 * d && vw > 0) vpx *= (r.Width - 8 * d) / vw;
             p.Display(value, vpx, fg, new RectangleF(r.X, y, r.Width, valueH), HAlign.Center, VAlign.Bottom);
             y += valueH + 4 * d;
-            if (subLine)
+            if (subLine && since)
                 p.Text(SinceStart(item), subFont, on ? fg : p.P.Faint, new RectangleF(r.X + 2 * d, y, r.Width - 4 * d, p.LineHeight(subFont)), HAlign.Center, VAlign.Top);
             x += tw + gap;
         }
@@ -214,7 +222,7 @@ internal sealed class ControlsWidget : HudWidget
             }
             return;
         }
-        Foot(p, foot, ChangesText(log, v.Frame.Lap ?? changed?.ChangedLap, live && changed is null || changed is not null), subLine ? "Small text = change since the start" : "");
+        Foot(p, foot, ChangesText(log, v.Frame.Lap ?? changed?.ChangedLap, live && changed is null || changed is not null), subLine && since ? "Small text = change since the start" : "");
     }
 
     private static void Compact(HudPainter p, ControlItem item)
@@ -256,26 +264,27 @@ internal sealed class ControlsWidget : HudWidget
     {
         float d = p.Density;
         var area = p.Header(item.Name);
-        StepPill(p, item);
+        if (v.Options.Bool("stepTag")) StepPill(p, item);
         const float px = 56f, side = 26f;
+        bool showScale = v.Options.Bool("scale");
         float heroH = p.DisplaySize("0", px).Height;
-        float scaleH = 14 * d + p.LineHeight(p.Tiny), footH = p.LineHeight(p.Small) + 4 * d;
+        float scaleH = showScale ? 14 * d + p.LineHeight(p.Tiny) : 0, footH = v.Options.Bool("footer") ? p.LineHeight(p.Small) + 4 * d : 0;
         float valueH = 4 * d + heroH + 8 * d;
         p.NeedBelow(area, valueH + scaleH + footH);
-        bool footShown = area.Bottom - footH >= area.Y + valueH;
+        bool footShown = footH > 0 && area.Bottom - footH >= area.Y + valueH;
         Span<RectangleF> parts = stackalloc RectangleF[3];
-        p.Arrange(v, "controls.big", area, false, 0, BigParts, stackalloc float[] { valueH, 0, footShown ? footH : -1 }, parts);
+        p.Arrange(v, "controls.big", area, false, 0, BigParts, stackalloc float[] { valueH, showScale ? 0 : -1, footShown ? footH : -1 }, parts);
         var top = new RectangleF(area.X + 4 * d, parts[0].Y + 4 * d, area.Width - 8 * d, heroH);
         bool unit = item.Key == ControlLog.BrakeBiasKey;
         CarPanelKit.Hero(p, top, ControlLog.Format(item.Value), unit ? "%" : "", "", Lit(p, age) ? p.P.AccentText : p.P.Heading, px, HAlign.Left);
         float sideH = CarPanelKit.HeroHeight(p, side);
-        if (area.Width >= 230 * d)
+        if (area.Width >= 230 * d && v.Options.Bool("before"))
             CarPanelKit.Hero(p, new RectangleF(top.X + top.Width * 0.45f, top.Bottom - sideH, top.Width * 0.55f, sideH),
                 item.Previous is { } was ? ControlLog.Format(was) : RaceFormat.Missing, "", "Before the change", HudPalette.Mix(p.P.Heading, p.P.Muted, 0.35), side, HAlign.Right);
         var scale = new RectangleF(area.X + 4 * d, parts[1].Y, area.Width - 8 * d, Math.Min(scaleH, parts[1].Height));
-        if (scaleH <= parts[1].Height + 1) Scale(p, log, item, scale);
+        if (showScale && scaleH <= parts[1].Height + 1) Scale(p, log, item, scale);
         if (!footShown) return;
-        Foot(p, new RectangleF(area.X + 4 * d, parts[2].Y, area.Width - 8 * d, footH), ChangesText(log, item.ChangedLap, false), "Grey mark = where you started");
+        Foot(p, new RectangleF(area.X + 4 * d, parts[2].Y, area.Width - 8 * d, footH), ChangesText(log, item.ChangedLap, false), showScale ? "Grey mark = where you started" : "");
     }
 
     private static void Scale(HudPainter p, ControlLog log, ControlItem item, RectangleF r)
@@ -301,12 +310,13 @@ internal sealed class ControlsWidget : HudWidget
     {
         float d = p.Density;
         var area = p.Header(item.Name);
-        StepPill(p, item);
+        if (v.Options.Bool("stepTag")) StepPill(p, item);
+        bool history = v.Options.Bool("history");
         float rowH = p.LineHeight(p.Small) + 10 * d;
         float knob = 128 * d;
-        p.NeedBelow(area, Math.Max(knob, p.LineHeight(p.Label) + 6 * d + rowH * 3));
+        p.NeedBelow(area, history ? Math.Max(knob, p.LineHeight(p.Label) + 6 * d + rowH * 3) : knob);
         knob = Math.Min(knob, area.Height);
-        bool rows = area.Width - knob - 10 * d >= 130 * d;
+        bool rows = history && area.Width - knob - 10 * d >= 130 * d;
         Span<RectangleF> parts = stackalloc RectangleF[2];
         if (rows) p.Arrange(v, "controls.knob", area, true, 10 * d, KnobParts, stackalloc float[] { Math.Max(knob, float.Epsilon), 0 }, parts);
         var box = rows ? new RectangleF(parts[0].X, area.Y + (area.Height - knob) / 2, knob, knob) : new RectangleF(area.X + (area.Width - knob) / 2, area.Y, knob, knob);

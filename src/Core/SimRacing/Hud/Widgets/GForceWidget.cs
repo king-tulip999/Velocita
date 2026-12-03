@@ -24,6 +24,11 @@ internal sealed class GForceWidget : HudWidget
             new HudChoice(Bars, "Bars and trace", "Bars from a center line and a 10 s trace"),
             new HudChoice(Compare, "Compare", "A small circle with this lap's peaks against your best lap")),
         TitleRow,
+        HudOption.Bool("best", "Best lap outline", true, "The dashed shape of your best lap's peaks on the circle"),
+        HudOption.Bool("tiles", "Numbers beside the circle", true),
+        HudOption.Bool("peak", "Peak marks", true, "The white mark on each bar at this lap's peak"),
+        HudOption.Bool("footer", "Peak this lap", true, "The line under the trace"),
+        HudOption.Bool("verdict", "Where you're softer", true, "The line under the table"),
     };
 
     private readonly double[] _lat = new double[GForceLog.TraceCapacity], _lon = new double[GForceLog.TraceCapacity], _age = new double[GForceLog.TraceCapacity];
@@ -119,17 +124,18 @@ internal sealed class GForceWidget : HudWidget
     {
         float d = p.Density;
         var area = p.Header("G-force");
-        Legend(p);
+        bool best = v.Options.Bool("best");
+        if (best) Legend(p);
         p.NeedBelow(area, 176 * d);
         float tileW = 120 * d, gap = 10 * d;
         float s = Math.Min(area.Height, area.Width);
-        bool tiles = area.Width - s - gap >= tileW * 0.8f;
+        bool tiles = v.Options.Bool("tiles") && area.Width - s - gap >= tileW * 0.8f;
         if (tiles) s = Math.Min(area.Height, area.Width - gap - tileW);
         if (tiles) p.NeedWidth(area.X + 150 * d + gap + tileW + 8 * d);
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "gforce.circle", area, true, gap, CircleParts, stackalloc float[] { tiles ? s : 0, tiles ? 0 : -1 }, parts);
         var box = tiles ? new RectangleF(parts[0].X, parts[0].Y + (area.Height - s) / 2, s, s) : new RectangleF(area.X + (area.Width - s) / 2, area.Y, s, s);
-        Friction(p, v, box, true, true);
+        Friction(p, v, box, true, true, best);
         if (!tiles) return;
         var col = new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, area.Height);
         float baseH = CarPanelKit.StatHeight(p, p.Font(17f, true));
@@ -149,7 +155,7 @@ internal sealed class GForceWidget : HudWidget
         CarPanelKit.Stat(p, cells[2], GUnit(lon, " g"), braking ? "Braking" : "Accelerating", braking ? p.P.DangerText : p.P.GoodText, mid, true);
     }
 
-    private void Friction(HudPainter p, HudView v, RectangleF box, bool labels, bool trail)
+    private void Friction(HudPainter p, HudView v, RectangleF box, bool labels, bool trail, bool best)
     {
         float d = p.Density;
         double scale = Scale(v);
@@ -167,7 +173,7 @@ internal sealed class GForceWidget : HudWidget
         p.Line(cx - outer + 4 * d, cy, cx + outer - 4 * d, cy, HudPalette.Alpha(p.P.Text, 30));
         p.Line(cx, cy - outer + 4 * d, cx, cy + outer - 4 * d, HudPalette.Alpha(p.P.Text, 30));
         var log = v.Race.GForce;
-        if (log.HasBest) Envelope(p, cx, cy, r, scale, log.Best, Dashed(HudPalette.Alpha(p.P.Heading, 190), 1.5f * d));
+        if (best && log.HasBest) Envelope(p, cx, cy, r, scale, log.Best, Dashed(HudPalette.Alpha(p.P.Heading, 190), 1.5f * d));
         if (labels && r >= 40 * d)
         {
             var tiny = p.Font(10f, true);
@@ -238,15 +244,16 @@ internal sealed class GForceWidget : HudWidget
         p.NeedBelow(area, rowBlock * 2 + rowGap * 2 + 56 * d + rowGap + footH);
         double scale = Scale(v);
         double? lat = LatG(v), lon = LongG(v);
-        float traceH = area.Height - rowBlock * 2 - rowGap * 3 - footH;
+        bool footer = v.Options.Bool("footer");
+        float traceH = area.Height - rowBlock * 2 - rowGap * 2 - (footer ? rowGap + footH : 0);
         bool trace = traceH >= 30 * d;
         bool second = area.Height >= rowBlock * 2 + rowGap - 1;
-        bool showFoot = area.Height >= rowBlock * 2 + rowGap * 2 + footH - 1;
+        bool showFoot = footer && area.Height >= rowBlock * 2 + rowGap * 2 + footH - 1;
         Span<RectangleF> parts = stackalloc RectangleF[4];
         p.Arrange(v, "gforce.bars", area, false, rowGap, BarsParts, stackalloc float[] { rowBlock, second ? rowBlock : -1, trace ? 0 : -1, showFoot ? trace ? footH : 0 : -1 }, parts);
         bool words = Wide(p);
         string latText = lat is not { } la ? RaceFormat.Missing : Math.Abs(la) < 0.02 || !words ? GUnit(la, " g") : GUnit(la, la > 0 ? " g left" : " g right");
-        double? peak = log.Lap.Any ? lat is < 0 ? log.Lap.Right : log.Lap.Left : null;
+        double? peak = log.Lap.Any && v.Options.Bool("peak") ? lat is < 0 ? log.Lap.Right : log.Lap.Left : null;
         BarRow(p, parts[0], "Cornering", latText, p.P.Heading, lat is { } l1 ? -l1 / scale : 0, p.P.AccentText, peak is { } pk ? (lat is < 0 ? pk : -pk) / scale : null);
         bool braking = lon is < -0.02;
         var lonColor = braking ? p.P.BrakeInput : p.P.ThrottleInput;
@@ -371,7 +378,7 @@ internal sealed class GForceWidget : HudWidget
         float footH = CarPanelKit.VerdictHeight(p);
         p.NeedBelow(area, tableH + 8 * d + footH);
         bool showCircle = area.Width >= 260 * d;
-        bool showFoot = area.Height >= tableH + 8 * d + footH;
+        bool showFoot = v.Options.Bool("verdict") && area.Height >= tableH + 8 * d + footH;
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "gforce.compare", area, false, 8 * d, CompareParts, stackalloc float[] { 0, showFoot ? footH : -1 }, parts);
         var top = parts[0];
@@ -385,7 +392,7 @@ internal sealed class GForceWidget : HudWidget
         showCircle &= circle >= 60 * d;
         Span<RectangleF> sides = stackalloc RectangleF[2];
         p.Arrange(v, "gforce.compare.peaks", top, true, 12 * d, ComparePeaks, stackalloc float[] { showCircle ? circle : -1, 0 }, sides);
-        if (showCircle) Friction(p, v, new RectangleF(sides[0].X, top.Y + (top.Height - circle) / 2, circle, circle), circle >= 90 * d, true);
+        if (showCircle) Friction(p, v, new RectangleF(sides[0].X, top.Y + (top.Height - circle) / 2, circle, circle), circle >= 90 * d, true, v.Options.Bool("best"));
         var table = new RectangleF(sides[1].X, top.Y + Math.Max(0, (top.Height - tableH) / 2), sides[1].Width, tableH);
         int cols = 3;
         while (cols > 1 && nameW + colW * Math.Min(cols, 2) + (cols > 2 ? diffW : 0) > table.Width) cols--;

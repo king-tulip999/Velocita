@@ -9,7 +9,7 @@ internal static class TyresEditor
         Groups = new HudGroup[]
         {
             new("main", null, HudTab.Layout, true, O("look"), O("titleRow")),
-            new("shows", "Shows", HudTab.Layout, true, new TogglesSetting("shows", "Each corner shows", new[] { "pressure", "temps", "wear" })),
+            new("shows", "Shows", HudTab.Layout, true, new TogglesSetting("shows", "Each corner shows", new[] { "pressure", "temps", "wear" }), O("source"), O("key") with { ShowIf = o => o.Bool("temps") }),
             new("limits", "Temperature limits", HudTab.Layout, false, O("low") with { ShowIf = o => o.Bool("temps") }, O("high") with { ShowIf = o => o.Bool("temps") }),
         },
     };

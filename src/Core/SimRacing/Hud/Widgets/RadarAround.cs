@@ -87,7 +87,7 @@ internal sealed partial class RadarWidget
         RadarAroundDraw.Shape(p, cx, cy, 0, carLen, carWid, p.P.Heading, edge, p.P.Player);
         g.Restore(state);
         g.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.LineStrong, 160), 1), cx - radius, cy - radius, radius * 2, radius * 2);
-        SideArcs(p, _around.Sides, cx, cy, radius - 5 * d);
+        if (v.Options.Bool("sideMarks")) SideArcs(p, _around.Sides, cx, cy, radius - 5 * d);
         Word(p, parts.Word, _around.Sides, false);
     }
 

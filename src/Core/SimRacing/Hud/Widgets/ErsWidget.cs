@@ -21,6 +21,12 @@ internal sealed class ErsWidget : HudWidget
             new HudChoice(PushToPass, "Push to pass", "What's left, ready / active and whether it lasts"),
             new HudChoice(Ring, "Ring", "A compact ring with deploy or regen, boost and mode")),
         TitleRow,
+        HudOption.Bool("status", "State", true, "Deploying / charging, or ready / active / empty"),
+        HudOption.Bool("tiles", "Figure tiles", true),
+        HudOption.Bool("chart", "Charge at each lap start", true),
+        HudOption.Bool("boostLeft", "Boost left", true, "The seconds left and the bar of this push"),
+        HudOption.Bool("drs", "DRS tag", true),
+        HudOption.Bool("verdict", "Lasts to the flag", true, "Whether pushes last to the flag at this rate"),
     };
 
     private struct Energy
@@ -202,12 +208,12 @@ internal sealed class ErsWidget : HudWidget
     {
         float d = p.Density;
         var area = p.Header("Hybrid");
-        if (State(p, e) is { } state) CarPanelKit.Status(p, state.Text, state.Color);
+        if (v.Options.Bool("status") && State(p, e) is { } state) CarPanelKit.Status(p, state.Text, state.Color);
         float gap = 8 * d, cellW = 74 * d;
         float tileH = CarPanelKit.StatHeight(p);
         float chartH = p.LineHeight(p.Label) + 6 * d + 24 * d;
-        bool hasTiles = e.Deploy is not null || e.Power is not null || e.Mode is not null;
-        bool hasChart = e.Battery is not null && e.Starts > 0;
+        bool hasTiles = v.Options.Bool("tiles") && (e.Deploy is not null || e.Power is not null || e.Mode is not null);
+        bool hasChart = v.Options.Bool("chart") && e.Battery is not null && e.Starts > 0;
         p.NeedBelow(area, Math.Max((hasTiles ? tileH : 0) + (hasChart ? gap + chartH : 0), e.Battery is not null ? 150 * d : 0));
         Span<RectangleF> sides = stackalloc RectangleF[2];
         p.Arrange(v, "ers.battery", area, true, 12 * d, BatteryParts, stackalloc float[] { e.Battery is not null ? cellW : -1, 0 }, sides);
@@ -307,16 +313,20 @@ internal sealed class ErsWidget : HudWidget
         float d = p.Density;
         bool empty = e.Count is <= 0 && e.CountsDown;
         var area = p.Header("Push to pass");
-        if (e.Active == true) CarPanelKit.Pill(p, "Active", p.P.Attack, p.P.Attack);
-        else if (empty) CarPanelKit.Pill(p, "Empty", p.P.Danger, p.P.DangerText);
-        else CarPanelKit.Pill(p, "Ready", p.P.Good, p.P.GoodText);
+        if (v.Options.Bool("status"))
+        {
+            if (e.Active == true) CarPanelKit.Pill(p, "Active", p.P.Attack, p.P.Attack);
+            else if (empty) CarPanelKit.Pill(p, "Empty", p.P.Danger, p.P.DangerText);
+            else CarPanelKit.Pill(p, "Ready", p.P.Good, p.P.GoodText);
+        }
         const float px = 50f;
+        bool boost = v.Options.Bool("boostLeft"), showTiles = v.Options.Bool("tiles");
         float heroH = CarPanelKit.HeroHeight(p, px);
-        float tileH = CarPanelKit.StatHeight(p), footH = CarPanelKit.VerdictHeight(p), gap = 8 * d, cellsH = 8 * d;
-        float topH = heroH + gap + cellsH;
-        bool lasting = e.LapsToGo is not null && e.CountsDown;
-        p.NeedBelow(area, topH + gap + tileH + (lasting ? gap + footH : 0));
-        Span<float> stack = stackalloc float[] { topH, tileH, lasting ? footH : -1 };
+        float tileH = CarPanelKit.StatHeight(p), footH = CarPanelKit.VerdictHeight(p), gap = 8 * d, cellsH = boost ? 8 * d : -1;
+        float topH = heroH + (boost ? gap + cellsH : 0);
+        bool lasting = v.Options.Bool("verdict") && e.LapsToGo is not null && e.CountsDown;
+        p.NeedBelow(area, topH + (showTiles ? gap + tileH : 0) + (lasting ? gap + footH : 0));
+        Span<float> stack = stackalloc float[] { topH, showTiles ? tileH : -1, lasting ? footH : -1 };
         Fit(v, "ers.p2p", P2PParts, area.Y, area.Bottom, gap, stack, 0, true);
         Span<RectangleF> parts = stackalloc RectangleF[3];
         p.Arrange(v, "ers.p2p", area, false, gap, P2PParts, stack, parts);
@@ -330,27 +340,33 @@ internal sealed class ErsWidget : HudWidget
         float sideH = CarPanelKit.HeroHeight(p, side);
         var right = new RectangleF(area.X + area.Width * 0.45f, hero.Bottom - sideH, area.Width * 0.55f, sideH);
         bool active = e.Active == true;
-        string left = active && e.BoostLeft is { } bl ? PooledText.Number("", bl, "0.0", Inv) : RaceFormat.Missing;
-        CarPanelKit.Hero(p, right, left, active && e.BoostLeft is not null ? Units.S : "", active ? "Boost left" : "Not in use",
-            HudPalette.Mix(p.P.Heading, p.P.Muted, 0.35), side, HAlign.Right);
-        if (e.Drs is { } drs)
+        if (boost)
+        {
+            string left = active && e.BoostLeft is { } bl ? PooledText.Number("", bl, "0.0", Inv) : RaceFormat.Missing;
+            CarPanelKit.Hero(p, right, left, active && e.BoostLeft is not null ? Units.S : "", active ? "Boost left" : "Not in use",
+                HudPalette.Mix(p.P.Heading, p.P.Muted, 0.35), side, HAlign.Right);
+        }
+        if (e.Drs is { } drs && v.Options.Bool("drs"))
         {
             string text = drs ? "DRS open" : "DRS";
             float w = p.Measure(text, p.SmallBold) + 14 * d, ph = 20 * d;
             p.Pill(new RectangleF(area.X + area.Width * 0.42f - w / 2, hero.Y + (p.DisplaySize("0", px).Height - ph) / 2, w, ph), text, drs ? p.P.Attack : p.Solid(p.Raised(0.12)), p.SmallBold, drs ? null : p.P.Muted);
         }
-        var cellsBox = new RectangleF(area.X, rows[1].Y, area.Width, cellsH);
-        float cg = 3 * d, cw = (cellsBox.Width - cg * (Segments - 1)) / Segments;
-        int lit = !active ? 0 : e.BoostLeft is { } bleft && e.PerUse is > 0 and var per ? (int)Math.Ceiling(Math.Clamp(bleft / per, 0, 1) * Segments) : Segments;
-        for (int i = 0; i < Segments; i++)
+        if (boost)
         {
-            var cell = new RectangleF(cellsBox.X + i * (cw + cg), cellsBox.Y, cw, cellsBox.Height);
-            if (i < lit)
+            var cellsBox = new RectangleF(area.X, rows[1].Y, area.Width, cellsH);
+            float cg = 3 * d, cw = (cellsBox.Width - cg * (Segments - 1)) / Segments;
+            int lit = !active ? 0 : e.BoostLeft is { } bleft && e.PerUse is > 0 and var per ? (int)Math.Ceiling(Math.Clamp(bleft / per, 0, 1) * Segments) : Segments;
+            for (int i = 0; i < Segments; i++)
             {
-                p.Glow(cell, p.P.Attack, p.CornerRadius(2));
-                p.Fill(cell, p.P.Attack, p.CornerRadius(2));
+                var cell = new RectangleF(cellsBox.X + i * (cw + cg), cellsBox.Y, cw, cellsBox.Height);
+                if (i < lit)
+                {
+                    p.Glow(cell, p.P.Attack, p.CornerRadius(2));
+                    p.Fill(cell, p.P.Attack, p.CornerRadius(2));
+                }
+                else p.Fill(cell, HudPalette.Alpha(p.P.Text, 22), p.CornerRadius(2));
             }
-            else p.Fill(cell, HudPalette.Alpha(p.P.Text, 22), p.CornerRadius(2));
         }
         if (stack[1] >= 0)
         {
@@ -383,14 +399,14 @@ internal sealed class ErsWidget : HudWidget
         float gap = 6 * d, ring = 150 * d;
         float tileH = CarPanelKit.StatHeight(p);
         double? change = e.Battery is { } now && e.Starts > 0 ? now - _starts[e.Starts - 1] : null;
-        int tiles = (e.Boost ? 1 : 0) + (e.Mode is not null ? 1 : 0) + (e.P2P ? 1 : 0) + (change is not null ? 1 : 0);
+        int tiles = !v.Options.Bool("tiles") ? 0 : (e.Boost ? 1 : 0) + (e.Mode is not null ? 1 : 0) + (e.P2P ? 1 : 0) + (change is not null ? 1 : 0);
         p.NeedBelow(area, Math.Max(Math.Min(tiles, 3) * (tileH + gap) - gap, 130 * d));
         ring = Math.Min(ring, area.Height);
         bool side = tiles > 0 && area.Width - ring - 10 * d >= 110 * d;
         Span<RectangleF> halves = stackalloc RectangleF[2];
         p.Arrange(v, "ers.ring.body", area, true, 10 * d, RingBodyParts, stackalloc float[] { side ? Math.Max(ring, float.Epsilon) : 0, side ? 0 : -1 }, halves);
         var box = side ? new RectangleF(halves[0].X, area.Y + (area.Height - ring) / 2, ring, ring) : new RectangleF(area.X + (area.Width - ring) / 2, area.Y, ring, ring);
-        RingFace(p, box, e);
+        RingFace(p, box, e, v.Options.Bool("status"));
         if (!side) return;
         var col = halves[1];
         int fit = Math.Max(0, (int)((col.Height + gap) / (tileH + gap)));
@@ -425,7 +441,7 @@ internal sealed class ErsWidget : HudWidget
         }
     }
 
-    private static void RingFace(HudPainter p, RectangleF box, in Energy e)
+    private static void RingFace(HudPainter p, RectangleF box, in Energy e, bool status)
     {
         float d = p.Density;
         float size = Math.Min(box.Width, box.Height), thick = Math.Max(5 * d, size * 0.08f);
@@ -474,7 +490,7 @@ internal sealed class ErsWidget : HudWidget
         }
         float px = Math.Min(34f, size * 0.23f / d);
         var bs = p.DisplaySize(big, px);
-        var state = State(p, e);
+        var state = status ? State(p, e) : null;
         var word = p.Font(12f, true);
         float th = state is not null && size >= 90 * d ? p.LineHeight(word) + 2 * d : 0;
         float top = cy - (bs.Height + th) / 2;

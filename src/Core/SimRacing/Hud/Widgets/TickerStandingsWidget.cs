@@ -24,6 +24,9 @@ internal sealed class TickerStandingsWidget : HudWidget
             new HudChoice(Around, "Around you", "Two places each side of you with the gap and whether it's closing"),
             new HudChoice(Classes, "Class lines", "One line per class, yours always including you")),
         HudOption.Bool(TitleRow.Key, TitleRow.Label, false),
+        HudOption.Bool("names", "Driver names", true, "The last name beside each car number"),
+        HudOption.Bool("fastest", "Fastest lap mark", true, "A line under the car with the fastest lap"),
+        HudOption.Bool("myLastLap", "Your last lap", true, "Under your place on your card"),
         HudOption.Int("perClass", "Cars per class", 5, 2, 12),
         HudClassFilter.Scope,
         HudClassFilter.List,
@@ -106,7 +109,8 @@ internal sealed class TickerStandingsWidget : HudWidget
         int n = Filter(v, standings);
         p.Need(p.Bounds.Width, p.LineHeight(posFont) + 4 * d + p.Bounds.Height - area.Height);
 
-        int fastestCar = FieldOrder.FastestLap(f, byClass ? f.Session.Player?.ClassId : null)?.Car ?? -1;
+        _names = v.Options.Bool("names");
+        int fastestCar = v.Options.Bool("fastest") ? FieldOrder.FastestLap(f, byClass ? f.Session.Player?.ClassId : null)?.Car ?? -1 : -1;
         int leaderRow = n > 0 ? standings[_rows[0]].CarIdx : -1;
         int leaderLap = leaderRow >= 0 ? Math.Max(f.CarLap[leaderRow], f.CarLapCompleted[leaderRow]) : 0;
 
@@ -204,8 +208,10 @@ internal sealed class TickerStandingsWidget : HudWidget
         }
     }
 
+    private bool _names = true;
+
     private string ItemName(HudPainter p, TelemetryFrame f, int car) =>
-        car == f.PlayerCarIdx ? "You" : Strips.Short(f, car) is { Length: > 0 } last ? PooledText.Concat(Number(f, car), " ", last) : Number(f, car);
+        car == f.PlayerCarIdx ? "You" : _names && Strips.Short(f, car) is { Length: > 0 } last ? PooledText.Concat(Number(f, car), " ", last) : Number(f, car);
 
     private float ItemWidth(HudPainter p, HudView v, StandingRow r, Font font, Font bold, Font posFont, bool byClass, float pad, float bar)
     {
@@ -316,7 +322,7 @@ internal sealed class TickerStandingsWidget : HudWidget
         float tw = p.Measure(tag, p.Bold);
         p.Text(tag, p.Bold, p.P.PlayerText, new RectangleF(inner.X, top, tw + 1, la), HAlign.Left, VAlign.Center, false);
         p.Text("You", p.SmallBold, p.P.PlayerText, new RectangleF(inner.X + tw + 6 * d, top, Math.Max(0, inner.Right - inner.X - tw - 6 * d), la), HAlign.Left, VAlign.Center);
-        if (!two) return;
+        if (!two || !v.Options.Bool("myLastLap")) return;
         double last = f.CarLastLap[mine.CarIdx];
         string text = PooledText.Concat("Last lap ", RaceFormat.LapTime(last > 0 ? last : null));
         p.Text(text, p.Small, HudPalette.Alpha(p.P.PlayerText, 200), new RectangleF(inner.X, top + la, inner.Width, lb), HAlign.Left, VAlign.Center);

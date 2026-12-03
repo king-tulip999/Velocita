@@ -11,6 +11,8 @@ internal static class HeadToHeadEditor
             new("main", null, HudTab.Layout, true, O("style"),
                 O("titleRow") with { ShowIf = o => o.Choice("style") != Widgets.HeadToHeadWidget.Ticker },
                 O("within"), O("cars"),
+                O("colorKey") with { ShowIf = o => o.Choice("style") == Widgets.HeadToHeadWidget.Rows },
+                O("zones") with { ShowIf = o => o.Choice("style") == Widgets.HeadToHeadWidget.Battle },
                 O("sectors") with { ShowIf = o => o.Choice("style") != Widgets.HeadToHeadWidget.Trend }),
         },
     };

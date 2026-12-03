@@ -19,6 +19,10 @@ internal sealed class TrafficWidget : HudWidget
         HudOption.Number("window", "Within", 6, 1, 30, 0.5, Units.S),
         HudOption.Int("max", "Cars at most", 5, 1, 12),
         HudOption.Bool("sameClass", "Include my class", false),
+        HudOption.Bool("hero", "Next car summary", true, "The time until the next car reaches you, with its name and pace in words"),
+        HudOption.Bool("legend", "Column names", true),
+        HudOption.Bool("highlight", "Highlight the next car", true),
+        HudOption.Bool("scaleLabels", "Scale labels", true),
     };
 
     private const double TextEvery = 0.3, MeetWithin = 120, LeaveMargin = 0.5, NowWithin = 0.3;
@@ -111,9 +115,9 @@ internal sealed class TrafficWidget : HudWidget
         float blue = f.Flags.HasFlag(RaceFlags.Blue) ? 1 : 0;
         _blue = _motion.Fresh ? blue : _motion.Toward(_blue, blue);
         if (p.TitleRowShown && _blue > 0.02f) BlueBadge(p);
-        float heroH = HeroHeight(p);
+        float heroH = v.Options.Bool("hero") ? HeroHeight(p) : 0;
         if (timeline) p.NeedBelow(area, heroH + AxisHeight(p));
-        else p.NeedBelow(area, heroH + LegendHeight(p) + RowHeight(p) * v.Options.Int("max") + 4 * d);
+        else p.NeedBelow(area, heroH + (v.Options.Bool("legend") ? LegendHeight(p) : 0) + RowHeight(p) * v.Options.Int("max") + 4 * d);
         _shown.Clear();
         _threats.Clear();
         _closings.Clear();
@@ -251,7 +255,7 @@ internal sealed class TrafficWidget : HudWidget
     private void DrawLadder(HudPainter p, HudView v, TelemetryFrame f, RectangleF area, double window, float heroH, int? next)
     {
         float d = p.Density, rowH = RowHeight(p), h = rowH - 2 * d, legendH = LegendHeight(p);
-        bool hero = area.Height >= heroH + legendH + rowH;
+        bool hero = heroH > 0 && area.Height >= heroH + legendH + rowH;
         Span<RectangleF> blocks = stackalloc RectangleF[2];
         p.Arrange(v, "traffic.ladder.parts", area, false, 0, Blocks, stackalloc float[] { hero ? heroH : -1, 0 }, blocks);
         if (hero)
@@ -261,7 +265,8 @@ internal sealed class TrafficWidget : HudWidget
             p.Line(area.X - 4 * d, sy, area.Right + 4 * d, sy, HudPalette.Alpha(p.P.LineStrong, 140), 1);
         }
         var list = hero ? blocks[1] : area;
-        bool legend = list.Height >= legendH + rowH * 2;
+        bool legend = v.Options.Bool("legend") && list.Height >= legendH + rowH * 2;
+        bool highlight = v.Options.Bool("highlight");
         int fits = Math.Max(1, (int)((list.Height - (legend ? legendH : 0) + 2 * d) / rowH));
         if (_shown.Count > fits) _shown.RemoveRange(fits, _shown.Count - fits);
         float top = list.Y + (legend ? legendH : 0) + 2 * d;
@@ -295,7 +300,7 @@ internal sealed class TrafficWidget : HudWidget
         {
             if (!_motion.Visible(car, out float y, out float a)) continue;
             var band = new RectangleF(left - 4 * d, y, right - left + 8 * d, h);
-            if (car == next)
+            if (highlight && car == next)
             {
                 p.Gradient(band, Faded(HudPalette.Alpha(p.P.Warn, 46), a), Faded(HudPalette.Alpha(p.P.Warn, 0), a));
                 p.Fill(new RectangleF(band.X, y, 3 * d, h), Faded(p.P.Warn, a));
@@ -306,7 +311,7 @@ internal sealed class TrafficWidget : HudWidget
             bool now = IsNow(car);
             string status = now ? "now" : !_closing[car] ? "" : _meet[car] is { } t && t < MeetWithin ? PooledText.Concat("in ", Secs(t), Seconds) : "closing";
             p.Text(status, now ? p.SmallBold : p.Small, Faded(now ? p.P.WarnText : p.P.Muted, a), RectangleF.FromLTRB(cols[2].X - 20 * d, y, cols[2].Right, y + h), HAlign.Right);
-            p.Text(PooledText.Number(_gapText[car] > 0 ? "+" : "−", Math.Abs(_gapText[car]), "0.0", Inv), p.Font(16f, true), Faded(car == next ? p.P.WarnText : p.P.Heading, a), RectangleF.FromLTRB(cols[3].X, y, cols[3].Right - 8 * d, y + h), HAlign.Right);
+            p.Text(PooledText.Number(_gapText[car] > 0 ? "+" : "−", Math.Abs(_gapText[car]), "0.0", Inv), p.Font(16f, true), Faded(highlight && car == next ? p.P.WarnText : p.P.Heading, a), RectangleF.FromLTRB(cols[3].X, y, cols[3].Right - 8 * d, y + h), HAlign.Right);
         }
     }
 
@@ -316,7 +321,7 @@ internal sealed class TrafficWidget : HudWidget
         foreach (var (car, _) in _shown) _motion.Show(car, 0);
         _motion.End();
         float axisH = AxisHeight(p);
-        bool hero = area.Height >= heroH + 52 * d;
+        bool hero = heroH > 0 && area.Height >= heroH + 52 * d;
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "traffic.timeline", area, false, 0, TimelineParts, stackalloc float[] { hero ? heroH : -1, 0 }, parts);
         if (hero)
@@ -326,7 +331,7 @@ internal sealed class TrafficWidget : HudWidget
             p.Line(area.X - 4 * d, sy, area.Right + 4 * d, sy, HudPalette.Alpha(p.P.LineStrong, 140), 1);
         }
         var axis = hero ? parts[1] : area;
-        bool labels = axis.Height >= axisH * 0.85f, caption = axis.Height >= axisH;
+        bool labels = axis.Height >= axisH * 0.85f, words = labels && v.Options.Bool("scaleLabels"), caption = words && axis.Height >= axisH;
         double most = 0;
         foreach (var (car, _) in _shown) if (_meet[car] is { } t && t < MeetWithin) most = Math.Max(most, t);
         double span = most <= 20 ? 20 : most <= 40 ? 40 : most <= 60 ? 60 : MeetWithin;
@@ -339,7 +344,7 @@ internal sealed class TrafficWidget : HudWidget
             double m = span * k / 4;
             float x = At(m, span, left, end);
             p.Fill(new RectangleF(x, ay + 6 * d, 1, 5 * d), p.P.LineStrong);
-            if (!labels) continue;
+            if (!words) continue;
             string label = k == 0 ? "here" : PooledText.Number("", m, "0", Inv, Seconds);
             p.Text(label, tiny, p.P.Faint, new RectangleF(x - 24 * d, ay + 12 * d, 48 * d, lh), HAlign.Center, VAlign.Center, false);
         }
@@ -347,7 +352,7 @@ internal sealed class TrafficWidget : HudWidget
         if (p.P.Dark) p.Dot(youX, ay, 10 * d, HudPalette.Alpha(p.P.Player, 60));
         p.Dot(youX, ay, 7.5f * d, p.P.Heading);
         p.Dot(youX, ay, 6 * d, p.P.Player);
-        if (labels) p.Text(p.LabelText("You"), p.Label, p.P.AccentText, new RectangleF(youX - 20 * d, ay - 13 * d - p.LineHeight(p.Label), 40 * d, p.LineHeight(p.Label)), HAlign.Center, VAlign.Center, false);
+        if (words) p.Text(p.LabelText("You"), p.Label, p.P.AccentText, new RectangleF(youX - 20 * d, ay - 13 * d - p.LineHeight(p.Label), 40 * d, p.LineHeight(p.Label)), HAlign.Center, VAlign.Center, false);
         _placed.Clear();
         foreach (var (car, _) in _shown) TimelineCar(p, f, car, ay, span, left, end, labels, youX);
         for (int car = 0; car < TelemetryFrame.MaxCars; car++)
@@ -430,7 +435,10 @@ internal sealed partial class RadarWidget : HudWidget
             new HudChoice(HaloStyle, "Halo", "Round, all the way around you, with the cars straightened into lanes and a ring that lights up toward close cars. Works without a track map")),
         HudOption.Number("range", "Range", 20, 8, 80, 1, Units.M, "How far around you cars show"),
         HudOption.Bool("distances", "Distances", true, "To the nearest car ahead and behind"),
+        HudOption.Bool("tickLabels", "Distance labels", true),
         HudOption.Bool("rings", "Distance rings", true),
+        HudOption.Bool("sideMarks", "Red edge for a car beside you", true),
+        HudOption.Bool("word", "Car left / right word", true, "Car left, Car right or 3 wide under the radar"),
         HudOption.Bool("sideLanes", "Cars beside you in a lane", true, "From iRacing's car left / car right warning. A car keeps the side it came alongside on; two cars arriving level at once may swap"),
         HudOption.Bool("offTrack", "Off-track cars", true, "Ringed in amber. iRacing says a car is off the track, not where it went, so it stays on the track's line"),
         HudOption.Bool("glow", "Glow toward close cars", true, "On the rim, in the direction of each car within range"),
@@ -514,20 +522,22 @@ internal sealed partial class RadarWidget : HudWidget
         SideWash(p, cx - laneW, laneW, area, leftK);
         SideWash(p, cx + laneW, laneW, area, rightK);
         var sides = f.Sides;
-        if (sides is CarSides.Left or CarSides.LeftRight or CarSides.TwoLeft) SideBar(p, Math.Max(p.Bounds.X + 2 * p.Density, cx - laneW * 1.5f - 1), area, sides == CarSides.TwoLeft);
-        if (sides is CarSides.Right or CarSides.LeftRight or CarSides.TwoRight) SideBar(p, Math.Min(p.Bounds.Right - 2 * p.Density, cx + laneW * 1.5f + 1) - BarWidth(p, sides == CarSides.TwoRight), area, sides == CarSides.TwoRight);
+        bool marks = v.Options.Bool("sideMarks");
+        if (marks && sides is CarSides.Left or CarSides.LeftRight or CarSides.TwoLeft) SideBar(p, Math.Max(p.Bounds.X + 2 * p.Density, cx - laneW * 1.5f - 1), area, sides == CarSides.TwoLeft);
+        if (marks && sides is CarSides.Right or CarSides.LeftRight or CarSides.TwoRight) SideBar(p, Math.Min(p.Bounds.Right - 2 * p.Density, cx + laneW * 1.5f + 1) - BarWidth(p, sides == CarSides.TwoRight), area, sides == CarSides.TwoRight);
         var guide = HudPalette.Alpha(p.P.LineStrong, 230);
         p.Line(cx - laneW / 2, area.Y, cx - laneW / 2, area.Bottom, guide);
         p.Line(cx + laneW / 2, area.Y, cx + laneW / 2, area.Bottom, guide);
         double tick = range <= 30 ? 5 : 10;
         var tiny = p.Tiny;
         float th = p.LineHeight(tiny), labelRoom = cx - laneW / 2 - 4 * p.Density - area.X;
+        bool tickLabels = v.Options.Bool("tickLabels");
         for (double m = tick; m <= range; m += tick)
         {
             float up = cy - (float)(m * scale), down = cy + (float)(m * scale);
             Tick(p, cx, laneW, up);
             Tick(p, cx, laneW, down);
-            if (Math.Abs(m % 10) > 1e-6) continue;
+            if (!tickLabels || Math.Abs(m % 10) > 1e-6) continue;
             string label = PooledText.Number("", m, "0", Inv);
             if (p.Measure(label, tiny) + 2 > labelRoom) continue;
             if (up - th / 2 >= area.Y) p.Text(label, tiny, p.P.Faint, new RectangleF(area.X, up - th / 2, labelRoom, th), HAlign.Left, VAlign.Center, false);
@@ -578,7 +588,7 @@ internal sealed partial class RadarWidget : HudWidget
     internal static (RectangleF Radar, RectangleF Word) WordParts(HudPainter p, HudView v, string group, RectangleF area)
     {
         float wordH = WordHeight(p);
-        bool word = area.Height >= wordH * 4;
+        bool word = v.Options.Bool("word") && area.Height >= wordH * 4;
         Span<RectangleF> boxes = stackalloc RectangleF[2];
         p.Arrange(v, group, area, false, 4 * p.Density, WordIds, stackalloc float[] { 0, word ? wordH : -1 }, boxes);
         return (word ? boxes[0] : area, word ? boxes[1] : RectangleF.Empty);

@@ -38,6 +38,8 @@ internal sealed class HudPalette
         FlagBlue = Color.FromArgb(0x1F, 0x6F, 0xEB), FlagRed = Color.FromArgb(0xE0, 0x24, 0x24), FlagWhite = Color.FromArgb(0xF2, 0xF2, 0xF2),
         FlagBlack = Color.FromArgb(0x10, 0x10, 0x10), FlagOrange = Color.FromArgb(0xF2, 0x7A, 0x1A);
 
+    public static readonly Color MedalGold = Color.FromArgb(0xE6, 0xB4, 0x22), MedalSilver = Color.FromArgb(0xB8, 0xC0, 0xCC), MedalBronze = Color.FromArgb(0xC2, 0x76, 0x3E);
+
     private static int _themeAccent;
 
     public static Color? ThemeAccent

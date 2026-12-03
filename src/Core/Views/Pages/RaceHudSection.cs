@@ -1310,7 +1310,11 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
                 "Lane plus standing time, used for strategy notes."),
             Ui.SettingRow("Longest stint", "0 = no limit.", Box(fuel.MaxStintMinutes, "min", 0, 600, 5, 0, v => fuel.MaxStintMinutes = v),
                 D(() => fuel.MaxStintMinutes == std.MaxStintMinutes, () => fuel.MaxStintMinutes = std.MaxStintMinutes, "no limit"),
-                "The Stint time alert warns before it.")));
+                "The Stint time alert warns before it."),
+            Ui.SettingRow("Pit exit by league tier", "In PRO / AM or Gold / Silver / Bronze leagues, pit exit position counts only your tier.",
+                Ui.Switch(fuel.PitExitByLeague, on => { fuel.PitExitByLeague = on; Changed(); }),
+                D(() => fuel.PitExitByLeague == std.PitExitByLeague, () => fuel.PitExitByLeague = std.PitExitByLeague, "On"),
+                "Uses the same tags as the standings: P2 means second among the cars of your class and tier. Off counts the whole class.")));
 
         _formulas = new UniformGrid { Margin = new Thickness(0, 3, 0, 0) };
         _formulas.SizeChanged += (_, e) => FitFormulaColumns(e.NewSize.Width);
@@ -1474,6 +1478,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         yield return ("hud-cars-done", () => { _window.CloseModal(false); return Task.CompletedTask; });
         yield return ("hud-widgets", () => { _widgets?.Select("relative"); return Task.CompletedTask; });
         yield return ("hud-standings", () => { _widgets?.Select("standings"); return Task.CompletedTask; });
+        yield return ("hud-map", () => { _widgets?.Select("map"); return Task.CompletedTask; });
         yield return ("hud-standings-every-column", () =>
         {
             var all = Core.SimRacing.Hud.Widgets.StandingsWidget.Options.First(o => o.Key == "columns").Choices!.Select(c => c.Id);

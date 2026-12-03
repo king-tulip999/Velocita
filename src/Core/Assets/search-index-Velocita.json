@@ -2196,6 +2196,17 @@
     "kind": "row"
   },
   {
+    "title": "Pit exit by league tier",
+    "page": "hud",
+    "section": null,
+    "anchor": "simracing.hud",
+    "tabs": [
+      "Fuel"
+    ],
+    "where": "iRacing Overlay › Fuel",
+    "kind": "row"
+  },
+  {
     "title": "Longest stint",
     "page": "hud",
     "section": null,

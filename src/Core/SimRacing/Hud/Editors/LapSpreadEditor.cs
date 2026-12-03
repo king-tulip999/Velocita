@@ -9,7 +9,8 @@ internal static class LapSpreadEditor
     {
         Groups = new HudGroup[]
         {
-            new("main", null, HudTab.Layout, true, O("style"), O("titleRow")),
+            new("main", null, HudTab.Layout, true, O("style"), O("titleRow"),
+                O("youLabel") with { ShowIf = o => o.Choice("style") == LapSpreadWidget.Histogram }),
             new("pace", "Lap times", HudTab.Content, true, O("basis"),
                 O("laps") with { ShowIf = o => o.Choice("basis") == LapSpreadWidget.Pace }),
             new("cars", "Classes shown", HudTab.Content, true,

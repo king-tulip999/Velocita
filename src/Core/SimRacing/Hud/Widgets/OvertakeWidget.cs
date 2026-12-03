@@ -26,6 +26,8 @@ internal sealed class OvertakeWidget : HudWidget
         TitleRow,
         HudOption.Number("within", "Show a car within", 1.0, 0.3, 3, 0.1, Units.S, "Shows while a car behind is this close and catching you"),
         HudOption.Bool("sameClass", "Only my class", true),
+        HudOption.Bool("gain", "Gaining a lap", true, "How much the car behind gains on you each lap, beside the gap"),
+        HudOption.Bool("likely", "Where they reach you", true, "The corner the car behind will likely reach you in, beside their name"),
         HudOption.Choice("edge", "Screen edge", RightEdge,
             new HudChoice(RightEdge, "Right", "Place the widget on the right edge of the screen"),
             new HudChoice(LeftEdge, "Left", "Place the widget on the left edge of the screen")),
@@ -209,7 +211,7 @@ internal sealed class OvertakeWidget : HudWidget
         bool showWord = inner.Width >= chipW + gap + figW + gap + minName;
         if (!showWord) chipW = MathF.Ceiling(icon + 20 * d);
         bool showName = inner.Width >= chipW + gap + figW + gap + minName;
-        bool showGain = gain is not null && inner.Width >= chipW + gap + figW * 2 + gap * 2 + minName * 2.2f;
+        bool showGain = gain is not null && v.Options.Bool("gain") && inner.Width >= chipW + gap + figW * 2 + gap * 2 + minName * 2.2f;
         string gapNum = GapText(t);
         if (inner.Width < chipW + gap + figW)
         {
@@ -236,7 +238,7 @@ internal sealed class OvertakeWidget : HudWidget
             if ((i == 2 || showGain) && parts[i].X > inner.X + 1) p.Divider(parts[i].X - gap / 2, inner.Y + 4 * d, inner.Bottom - 4 * d);
         if (!showName) return;
         var line = parts[1].Inflated(-6 * d, 0);
-        string note = t.Alongside ? "" : CatchAt(v, t, lap);
+        string note = t.Alongside || !v.Options.Bool("likely") ? "" : CatchAt(v, t, lap);
         float noteW = 0;
         if (t.Alongside)
         {

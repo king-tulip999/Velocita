@@ -7,6 +7,8 @@ internal static class NotesEditor
     public static readonly HudEditorDef Def = new()
     {
         Groups = new HudGroup[] { new("main", null, HudTab.Layout, true, O("style"), O("titleRow") with { ShowIf = o => o.Choice("style") != Widgets.NotesWidget.Ticker }, O("ahead"),
-            O("onlyNext") with { ShowIf = o => o.Choice("style") != Widgets.NotesWidget.Ticker }, O("general")) },
+            O("onlyNext") with { ShowIf = o => o.Choice("style") != Widgets.NotesWidget.Ticker }, O("general"),
+            O("tag") with { ShowIf = o => o.Choice("style") != Widgets.NotesWidget.Ticker && o.Bool("titleRow") },
+            O("progress") with { ShowIf = o => o.Choice("style") is Widgets.NotesWidget.Countdown or Widgets.NotesWidget.Ticker }) },
     };
 }

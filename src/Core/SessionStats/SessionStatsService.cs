@@ -411,7 +411,7 @@ internal sealed partial class SessionStatsService : IDisposable
         }
     }
 
-    private const string RereadKey = "recorder_reread", RereadVersion = "official-lap-times-differs-grid-class-finish-car-settings-off-track-weather-ranges-lap-places";
+    private const string RereadKey = "recorder_reread", RereadVersion = "official-lap-times-differs-grid-class-finish-car-settings-off-track-weather-ranges-lap-places-league-tiers";
 
     private void Reread(StatsStore store, string folder, bool traces, TraceRetention retention, CancellationToken cancel)
     {

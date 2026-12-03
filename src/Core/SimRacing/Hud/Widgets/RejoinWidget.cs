@@ -26,6 +26,10 @@ internal sealed class RejoinWidget : HudWidget
         TitleRow,
         HudOption.Number("gap", "Gap needed", 3, 1, 10, 0.5, Units.S, "How much room to the next car you want before rejoining"),
         HudOption.Number("slow", "Shows below", 30, 5, 100, 5, Units.Kmh, "Also shows when you're on track but slower than this"),
+        HudOption.Bool("advice", "Plan in words", true, "When to go and the gap you'll get, in a line under the widget"),
+        HudOption.Bool("highlight", "Highlight the next car", true),
+        HudOption.Bool("fasterNote", "Faster class note", true),
+        HudOption.Bool("scaleLabels", "Scale labels", true),
     };
 
     private struct Row
@@ -190,8 +194,9 @@ internal sealed class RejoinWidget : HudWidget
         var area = p.HeaderBody();
         var footFont = p.Small;
         float footH = p.LineHeight(footFont) + 8 * d, gap = 6 * d;
-        p.NeedBelow(area, 108 * d + gap + footH);
-        bool footer = area.Height >= 70 * d + gap + footH;
+        bool advice = v.Options.Bool("advice");
+        p.NeedBelow(area, 108 * d + (advice ? gap + footH : 0));
+        bool footer = advice && area.Height >= 70 * d + gap + footH;
         float ring = Math.Max(0, Math.Min(Math.Min(150 * d, area.Width * 0.4f), area.Height - (footer ? footH + gap : 0)));
         float mainH = Math.Max(ring, area.Height - (footer ? footH + gap : 0));
         Span<RectangleF> parts = stackalloc RectangleF[2];
@@ -208,7 +213,7 @@ internal sealed class RejoinWidget : HudWidget
         }
         else RingDial.Draw(p, dial, fraction, p.P.Warn, Bare(_plan.Wait), Units.S + " to wait", p.P.Heading, true);
 
-        DrawTable(p, new RectangleF(halves[1].X, parts[0].Y, halves[1].Width, mainH), needed);
+        DrawTable(p, new RectangleF(halves[1].X, parts[0].Y, halves[1].Width, mainH), needed, v.Options.Bool("highlight"), v.Options.Bool("fasterNote"));
 
         if (!footer) return;
         var foot = new RectangleF(area.X, parts[1].Y, area.Width, footH);
@@ -276,7 +281,7 @@ internal sealed class RejoinWidget : HudWidget
         }
     }
 
-    private void DrawTable(HudPainter p, RectangleF r, double needed)
+    private void DrawTable(HudPainter p, RectangleF r, double needed, bool highlight, bool fasterNote)
     {
         float d = p.Density;
         var rowFont = p.Font(12.5f, true);
@@ -285,7 +290,7 @@ internal sealed class RejoinWidget : HudWidget
         float numW = Math.Max(p.Measure("#000", rowFont), 40 * d), gapW = Math.Max(Math.Max(p.Measure("00.0", rowFont), p.Measure(p.LabelText("Reaches you"), head)), 40 * d), col = 8 * d;
         float classW = Math.Max(0, r.Width - numW - gapW - col * 2);
         float pillW = Math.Min(classW, Math.Max(p.Measure("LMP2", p.SmallBold), p.Measure("GT3", p.SmallBold)) + 12 * d);
-        bool words = classW - pillW - col >= p.Measure("faster class", p.Small);
+        bool words = fasterNote && classW - pillW - col >= p.Measure("faster class", p.Small);
         p.Text(p.LabelText("Car"), head, p.LabelColor, new RectangleF(r.X, r.Y, numW, headH), HAlign.Left, VAlign.Center, false);
         if (classW > 24 * d) p.Text(p.LabelText("Class"), head, p.LabelColor, new RectangleF(r.X + numW + col, r.Y, classW, headH), HAlign.Left, VAlign.Center, false);
         p.Text(p.LabelText("Reaches you"), head, p.LabelColor, new RectangleF(r.Right - gapW - 20 * d, r.Y, gapW + 20 * d, headH), HAlign.Right, VAlign.Center, false);
@@ -302,7 +307,7 @@ internal sealed class RejoinWidget : HudWidget
             if (y + rowH > r.Bottom + 1) break;
             ref var row = ref _rows[i];
             var band = new RectangleF(r.X - 4 * d, y, r.Width + 4 * d, rowH);
-            if (i == 0 && !_plan.Go)
+            if (highlight && i == 0 && !_plan.Go)
             {
                 p.Gradient(band, HudPalette.Alpha(p.P.Warn, 46), HudPalette.Alpha(p.P.Warn, 0));
                 p.Fill(new RectangleF(band.X, y, 3 * d, rowH), p.P.Warn);
@@ -373,8 +378,9 @@ internal sealed class RejoinWidget : HudWidget
         var small = p.Small;
         var label = p.Label;
         float lineH = p.LineHeight(p.SmallBold) + 10 * d + 26 * d + p.LineHeight(p.Tiny) + p.LineHeight(p.SmallBold) + 14 * d, sayH = p.LineHeight(small) + 10 * d;
-        p.NeedBelow(area, lineH + gap + sayH);
-        bool say = area.Height >= lineH + gap + sayH - 1;
+        bool advice = v.Options.Bool("advice");
+        p.NeedBelow(area, lineH + (advice ? gap + sayH : 0));
+        bool say = advice && area.Height >= lineH + gap + sayH - 1;
         if (!say) lineH = Math.Max(0, area.Height);
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "rejoin.line", area, false, gap, LineParts, stackalloc float[] { Math.Max(lineH, float.Epsilon), say ? sayH : -1 }, parts);
@@ -402,8 +408,9 @@ internal sealed class RejoinWidget : HudWidget
         var tiny = p.Tiny;
         float th = p.LineHeight(tiny), tickY = barY + 14 * d;
         double step = span <= 10 ? 2 : span <= 20 ? 5 : 10;
-        for (double t = step; t <= span + 1e-6; t += step)
-            p.Text(PooledText.Number("", t, "0", Inv, SecondsUnit), tiny, p.P.Faint, new RectangleF(X(t) - 18 * d, tickY, 36 * d, th), HAlign.Center, VAlign.Center, false);
+        if (v.Options.Bool("scaleLabels"))
+            for (double t = step; t <= span + 1e-6; t += step)
+                p.Text(PooledText.Number("", t, "0", Inv, SecondsUnit), tiny, p.P.Faint, new RectangleF(X(t) - 18 * d, tickY, 36 * d, th), HAlign.Center, VAlign.Center, false);
         float numY = tickY + th + 2 * d, numH = p.LineHeight(p.SmallBold);
         if (p.P.Dark) p.Dot(youX, barY, youR + 4 * d, HudPalette.Alpha(p.P.Player, 60));
         p.Dot(youX, barY, youR + 1.5f * d, p.P.Heading);

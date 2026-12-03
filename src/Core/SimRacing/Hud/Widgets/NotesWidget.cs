@@ -23,6 +23,8 @@ internal sealed class NotesWidget : HudWidget
         HudOption.Int("ahead", "Corner notes from", 300, 50, 2000, Services.CapsUnits.M, "How far before the corner its note lights up"),
         HudOption.Bool("general", "Notes for the whole track", true),
         HudOption.Bool("onlyNext", "Only the next corner's note", false),
+        HudOption.Bool("tag", "Title tag", true, "Coming up or Next note (Countdown), the next corner and its distance (Approach strip), the track (Distance list)"),
+        HudOption.Bool("progress", "Closing-in bar", true, "Fills as the next corner comes closer"),
     };
 
     public static bool Moves(HudOptions o) => o.Choice("style") != List;
@@ -238,13 +240,13 @@ internal sealed class NotesWidget : HudWidget
         float gap = 10 * s, tile = 44 * s, barH = 5 * s, lineH = 18 * s;
         Span<float> sizes = stackalloc float[4];
         sizes[0] = any ? tile : -1;
-        sizes[1] = any ? barH : -1;
+        sizes[1] = any && v.Options.Bool("progress") ? barH : -1;
         sizes[2] = any && Shown(v, 2) > 1 ? lineH : -1;
         sizes[3] = general ? GeneralHeight(s, any) : -1;
         float total = Total(sizes, gap), bodyH = total + 24 * s - 12 * p.Density;
         p.NeedBelow(p.HeaderBody(), bodyH);
         bool near = any && _corners[0].Metres <= ahead;
-        var body = p.Header("Notes", any ? near ? "Coming up" : "Next note" : null, near ? p.P.AccentText : p.P.Muted, bodyH).Inflated(8 * p.Density, 6 * p.Density);
+        var body = p.Header("Notes", any && v.Options.Bool("tag") ? near ? "Coming up" : "Next note" : null, near ? p.P.AccentText : p.P.Muted, bodyH).Inflated(8 * p.Density, 6 * p.Density);
         var inner = body.Inflated(-12 * s, -12 * s);
         Span<RectangleF> parts = stackalloc RectangleF[4];
         p.Arrange(v, "notes.countdown", new RectangleF(inner.X, inner.Y, inner.Width, total), false, gap, CountdownParts, sizes, parts);
@@ -265,7 +267,7 @@ internal sealed class NotesWidget : HudWidget
             p.Text(dist, distFont, lit ? p.P.Heading : p.P.Text, new RectangleF(cells[2].X, dy, cells[2].Width, dh), HAlign.Right);
             p.Text(p.LabelText("To go"), p.Label, p.P.Muted, new RectangleF(cells[2].X, dy + dh, cells[2].Width, ch), HAlign.Right);
             TwoLines(p, note.Text, lit ? p.Bold : p.Body, lit ? p.P.Heading : p.P.Text, cells[1], 18.75f * s, true);
-            p.Bar(parts[1], Closing(metres, ahead), lit ? p.P.AccentText : HudPalette.Alpha(p.P.Muted, 160));
+            if (sizes[1] > 0) p.Bar(parts[1], Closing(metres, ahead), lit ? p.P.AccentText : HudPalette.Alpha(p.P.Muted, 160));
             if (sizes[2] > 0)
             {
                 var (next, nextMetres) = _corners[1];
@@ -313,7 +315,7 @@ internal sealed class NotesWidget : HudWidget
             Badge(p, chip, turn, lit, 13);
             p.Text(dist, distFont, p.P.AccentText, cells[2], HAlign.Right);
             p.Text(note.Text, p.Font(12.5f, lit), lit ? p.P.Heading : p.P.Text, cells[1], HAlign.Left);
-            float done = Closed(metres, ahead);
+            float done = v.Options.Bool("progress") ? Closed(metres, ahead) : 0;
             if (done > 0)
             {
                 var clip = p.ClipEnds(row, p.Look.Corner, false, true);
@@ -341,7 +343,7 @@ internal sealed class NotesWidget : HudWidget
         bool any = _corners.Count > 0;
         bool lit = any && _corners[0].Metres <= ahead;
         string? right = null;
-        if (any)
+        if (any && v.Options.Bool("tag"))
         {
             string turn = Turn(_corners[0].Note, v), dist = Distance(_corners[0].Metres, v);
             if (!ReferenceEquals(turn, _stripRight.Turn) || !ReferenceEquals(dist, _stripRight.Distance)) _stripRight = (turn, dist, PooledText.Concat(turn, " in ", dist));
@@ -397,7 +399,7 @@ internal sealed class NotesWidget : HudWidget
         sizes[1] = count > 0 ? count * (lineH + gap) + (shown > 0 ? 6 * s + 1 : -gap) : -1;
         float total = Total(sizes, gap), bodyH = total + 14 * s - 12 * p.Density;
         p.NeedBelow(p.HeaderBody(), bodyH);
-        var body = p.Header("Notes", v.Frame.Session.TrackDisplayName, null, bodyH).Inflated(8 * p.Density, 6 * p.Density);
+        var body = p.Header("Notes", v.Options.Bool("tag") ? v.Frame.Session.TrackDisplayName : null, null, bodyH).Inflated(8 * p.Density, 6 * p.Density);
         var inner = RectangleF.FromLTRB(body.X + 8 * s, body.Y + 6 * s, body.Right - 8 * s, body.Bottom - 8 * s);
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "notes.list", new RectangleF(inner.X, inner.Y, inner.Width, total), false, gap, ListParts, sizes, parts);

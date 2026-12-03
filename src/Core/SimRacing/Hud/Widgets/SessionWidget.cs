@@ -36,6 +36,7 @@ internal sealed class SessionWidget : HudWidget
             new HudChoice("consistency", "Consistency", "Half the spread of your last 5 clean laps"),
             new HudChoice("trend", "Track temperature trend", "Change over the last 10 minutes (needs 5 minutes of readings)")),
         HudOption.Bool("progress", "Progress bar", true),
+        HudOption.Bool("status", "Session status", true, "Racing, Caution, Red flag, Final lap or Checkered, with a colored dot"),
     };
 
     public override void Draw(HudPainter p, HudView v)
@@ -52,6 +53,7 @@ internal sealed class SessionWidget : HudWidget
         string track = f.Session.TrackDisplayName;
         Collect(p, v);
         (_status, _statusColor, _statusDot) = Status(p, f);
+        if (!v.Options.Bool("status")) _status = "";
         bool bar = v.Options.Bool("progress");
         double? done = session?.Laps is > 0 and var total && f.LapCompleted is { } lc ? (lc + (f.LapDistPct ?? 0)) / total
             : f.SessionTimeTotal is > 0 && f.SessionTimeRemain is { } rem ? 1 - rem / f.SessionTimeTotal.Value : null;

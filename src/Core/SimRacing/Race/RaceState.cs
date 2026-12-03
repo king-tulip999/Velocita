@@ -479,7 +479,7 @@ internal sealed class RaceState
             UpdateFuel(f, s);
             CheckAlerts(f, s);
         }
-        if (!f.IsReplayPlaying) _pitExit.Update(f, Fuel, Tank);
+        if (!f.IsReplayPlaying) _pitExit.Update(f, Fuel, Tank, s.Fuel.PitExitByLeague);
         Alerts.Visible(Now);
     }
 

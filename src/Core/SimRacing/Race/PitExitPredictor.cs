@@ -13,6 +13,7 @@ internal sealed class PitExitFrame
     public bool[] OnPitRoad = new bool[64];
     public int[] TrackSurface = new int[64];
     public int[] ClassId = new int[64];
+    public int[] Group = new int[64];
     public int[] FastRepairsUsed = new int[64];
     public bool[] Penalty = new bool[64];
     public bool[] Meatball = new bool[64];
@@ -287,7 +288,7 @@ internal sealed class PitExitPredictor
         r.Valid = true;
 
         double myT = T(f.LapDistPct[me]);
-        int cls = f.ClassId[me];
+        int cls = f.ClassId[me], group = f.Group[me];
         r.CurrentClassPos = r.ProjectedClassPos = 1;
 
         for (int i = 0; i < 64; i++)
@@ -298,7 +299,7 @@ internal sealed class PitExitPredictor
             gap -= RemainingStopLoss(f, i, lane);
             double after = gap + r.PitLoss;
 
-            if (f.ClassId[i] == cls)
+            if (f.ClassId[i] == cls && f.Group[i] == group)
             {
                 if (gap > 0) r.CurrentClassPos++;
                 if (after > 0)

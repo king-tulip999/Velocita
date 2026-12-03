@@ -10,7 +10,8 @@ internal static class RadarEditor
     {
         Groups = new HudGroup[]
         {
-            new("main", null, HudTab.Layout, true, O("style"), O("range"), O("distances") with { ShowIf = o => !Round(o) }, O("rings") with { ShowIf = Round }),
+            new("main", null, HudTab.Layout, true, O("style"), O("range"), O("distances") with { ShowIf = o => !Round(o) },
+                O("tickLabels") with { ShowIf = o => !Round(o) }, O("rings") with { ShowIf = Round }, O("sideMarks"), O("word")),
             new("cars", "Cars", HudTab.Content, true, O("sideLanes") with { ShowIf = Round }, O("offTrack") with { ShowIf = Round }, O("carColors") with { ShowIf = Round },
                 O("glow") with { ShowIf = Round }, O("arrows") with { ShowIf = Round }),
         },

@@ -24,7 +24,7 @@ internal sealed class PitExitFeed
         _nextAt = double.NegativeInfinity;
     }
 
-    public void Update(TelemetryFrame f, FuelPlan? plan, double? tank)
+    public void Update(TelemetryFrame f, FuelPlan? plan, double? tank, bool byLeague = false)
     {
         if (f.Session.Player is not { } player || f.Session.TrackId is not { } track || f.SessionTime is not { } now || (uint)f.PlayerCarIdx >= TelemetryFrame.MaxCars)
         {
@@ -41,11 +41,11 @@ internal sealed class PitExitFeed
         }
         if (!f.OnPitRoad && now < _nextAt && now > _nextAt - Interval * 25) return;
         _nextAt = now + Interval;
-        Fill(f, plan, tank, player);
+        Fill(f, plan, tank, player, byLeague);
         Latest = predictor.Update(_frame);
     }
 
-    private void Fill(TelemetryFrame f, FuelPlan? plan, double? tank, DriverEntry player)
+    private void Fill(TelemetryFrame f, FuelPlan? plan, double? tank, DriverEntry player, bool byLeague)
     {
         var x = _frame;
         x.SessionTime = f.SessionTime ?? 0;
@@ -59,6 +59,7 @@ internal sealed class PitExitFeed
             x.OnPitRoad[i] = f.CarOnPitRoad[i];
             x.TrackSurface[i] = racing ? (int)f.CarSurface[i] : -1;
             x.ClassId[i] = racing ? d!.ClassId : -1;
+            x.Group[i] = racing && byLeague ? (int)ProAm.TierOf(f.Session, d!, TierModes.All) : 0;
             x.FastRepairsUsed[i] = f.CarFastRepairsUsed[i];
             x.Penalty[i] = (f.CarFlags[i] & RaceFlags.Black) != 0;
             x.Meatball[i] = (f.CarFlags[i] & RaceFlags.Repair) != 0;

@@ -17,6 +17,9 @@ internal sealed partial class MapWidget : HudWidget
         HudOption.Number("zoom", "Zoom", 1, 1, 8, 0.5, null, "1 shows the whole track; above that the map closes in on your car"),
         HudOption.Bool("rotate", "Turn with my car", false, "Your direction of travel points up"),
         HudOption.Bool("turns", "Turn numbers", true, "Numbers that would overlap are left out"),
+        HudOption.Bool("nextTurn", "Next turn", true, "The name of the next corner above the map"),
+        HudOption.Bool("gaps", "Ahead and behind gaps", true, "Seconds to the car ahead and behind, under the map"),
+        HudOption.Bool("rivalRings", "Ring the cars ahead and behind", true, "Blue ring on the car ahead, orange on the car behind"),
         HudOption.Number("trackWidth", "Track width", 100, 40, 400, 10, "%", "100 is the track's real width, drawn to scale"),
         HudOption.Number("edgeWidth", "Border width", 1, 0, 10, 0.5, "px", "0 for no border"),
         MapTrackLook.Look,
@@ -125,7 +128,9 @@ internal sealed partial class MapWidget : HudWidget
         }
         float d = p.Density;
         _now = v.Now;
-        _rivals = Rivals.Of(v);
+        _rivals = v.Options.Bool("gaps") || v.Options.Bool("rivalRings") ? Rivals.Of(v) : (-1, -1);
+        _rivalRings = v.Options.Bool("rivalRings");
+        _gapTags = v.Options.Bool("gaps");
         _tagBoxes.Clear();
         area = Parts(p, v, area);
         float side = Math.Min(area.Width, area.Height);
@@ -172,6 +177,7 @@ internal sealed partial class MapWidget : HudWidget
     private readonly RectangleF[] _partBoxes = new RectangleF[4];
     private double _now;
     private (int Ahead, int Behind) _rivals = (-1, -1);
+    private bool _rivalRings, _gapTags;
     private object? _headerTrack;
     private int? _headerLap;
     private string _headerText = "";
@@ -196,9 +202,9 @@ internal sealed partial class MapWidget : HudWidget
         float d = p.Density, row = MapMarks.TagHeight(p) + 2 * d, gap = 6 * d;
         var tracker = v.Race.Laps;
         bool times = v.Options.Choice("sectors") == SectorTimes && tracker.SectorStarts.Count >= 2;
-        string? next = NextText(v);
+        string? next = v.Options.Bool("nextTurn") ? NextText(v) : null;
         bool close = v.Options.Number("closeGap") > 0;
-        bool gaps = close || _rivals.Ahead >= 0 || _rivals.Behind >= 0;
+        bool gaps = close || _gapTags && (_rivals.Ahead >= 0 || _rivals.Behind >= 0);
         _partSizes[0] = next is null ? -1 : row;
         _partSizes[1] = 0;
         _partSizes[2] = gaps ? row : -1;
@@ -266,7 +272,7 @@ internal sealed partial class MapWidget : HudWidget
 
     private void RivalRing(HudPainter p, int car, float x, float y, float r)
     {
-        if (_closeGap > 0 || car < 0) return;
+        if (!_rivalRings || _closeGap > 0 || car < 0) return;
         if (car == _rivals.Ahead) MapMarks.Ring(p, x, y, r + 3.5f * p.Density, p.P.Attack, 2 * p.Density);
         else if (car == _rivals.Behind) MapMarks.Ring(p, x, y, r + 3.5f * p.Density, p.P.Defend, 2 * p.Density);
     }

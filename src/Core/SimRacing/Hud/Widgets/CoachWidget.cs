@@ -29,6 +29,10 @@ internal sealed class CoachWidget : HudWidget
         HudOption.Bool("next", "Show the turn coming up", true, "A small map of the next turn with your best's brake points"),
         HudOption.Bool("boards", "Show brake boards", true, "150, 100 and 50 counting down to where your best brakes"),
         HudOption.Bool("result", "Show the result after each turn", true),
+        HudOption.Bool("key", "Show the Now and Best key", true, "The marker key in the title row"),
+        HudOption.Bool("cost", "Show what the turn costs", true, "The time the call's turn costs a lap, beside the turn's name"),
+        HudOption.Bool("offset", "Show how far off your best line", true, "In the title row"),
+        HudOption.Bool("turnsDone", "Show turns done", true),
         HudOption.Choice("callSize", "Call size", "normal", new HudChoice("normal", "Normal"), new HudChoice("large", "Large")),
         HudOption.Choice("direction", "Map direction", "turn", new HudChoice("turn", "Turns with the car"), new HudChoice("north", "North up")),
         HudOption.Choice("zoom", "Zoom", "auto", new HudChoice("auto", "Auto", "Zooms out as you speed up"), new HudChoice("close", "Close"), new HudChoice("far", "Far")),
@@ -474,7 +478,7 @@ internal sealed class CoachWidget : HudWidget
         float s = p.Density;
         var o = v.Options;
         p.Header("Coach");
-        Legend(p, "Coach", "Your best");
+        if (v.Options.Bool("key")) Legend(p, "Coach", "Your best");
         float top = p.TitleRowShown ? p.PillHeight + 1 : 0;
         var b = RectangleF.FromLTRB(p.Bounds.X, p.Bounds.Y + top, p.Bounds.Right, p.Bounds.Bottom);
         bool result = o.Bool("result") && b.Height >= 150 * s;
@@ -553,7 +557,7 @@ internal sealed class CoachWidget : HudWidget
         p.Arrange(v, "coach.call", r, false, gap, CallIds, _sizes.AsSpan(0, 3), _boxes.AsSpan(0, 3));
         var head = _boxes[0];
         string turn = TurnHead(p, v, live, phase);
-        float costW = paused is null && cost.Length > 0 ? p.Measure(cost, Lb) + 2 : 0;
+        float costW = paused is null && cost.Length > 0 && v.Options.Bool("cost") ? p.Measure(cost, Lb) + 2 : 0;
         if (costW > 0 && p.Measure(turn, Lb) + 12 * s + costW > head.Width) costW = 0;
         p.Text(turn, Lb, phase == "Approach" ? p.P.Muted : p.P.AccentText, new RectangleF(head.X, head.Y, head.Width - costW, head.Height));
         if (costW > 0) p.Text(cost, Lb, p.P.Faint, new RectangleF(head.Right - costW, head.Y, costW, head.Height), HAlign.Right);
@@ -790,7 +794,7 @@ internal sealed class CoachWidget : HudWidget
         var plan = _plan!;
         var refLap = plan.TurnAt(_d).Reference;
         double off = _hasLine && _xs is not null ? plan.Offset(_xs, _ys!, Math.Min(_d, _filled), refLap) : double.NaN;
-        string right = double.IsNaN(off) ? "Your line isn't available" : Side(off);
+        string? right = !o.Bool("offset") ? null : double.IsNaN(off) ? "Your line isn't available" : Side(off);
         var body = p.Header("Racing line", right, double.IsNaN(off) ? p.P.Muted : Math.Abs(off) < OnLineM ? p.P.GoodText : p.P.WarnText);
         var full = new RectangleF(p.Bounds.X, body.Y, p.Bounds.Width, body.Bottom - body.Y);
         _sizes[0] = 0;
@@ -1001,7 +1005,7 @@ internal sealed class CoachWidget : HudWidget
             else used += _sizes[i];
         }
         var body = p.Header("Compare with your best", bodyHeight: used - RowGap * s + 4 * s);
-        Legend(p, "Compare with your best", "Your best here");
+        if (o.Bool("key")) Legend(p, "Compare with your best", "Your best here");
         p.Arrange(v, "coach.compare", new RectangleF(body.X, body.Y + 2 * s, body.Width, body.Height), false, 0, CompareIds, _sizes.AsSpan(0, 6), _boxes.AsSpan(0, 6));
         var you = Pick(v, "you", p.P.AccentText);
         var best = Pick(v, "best", p.P.Heading);
@@ -1248,7 +1252,7 @@ internal sealed class CoachWidget : HudWidget
             p.Text(gained, _gainedTurns == 0 ? Tx : TxB, _gainedTurns == 0 ? p.P.Muted : gainedColor, new RectangleF(x, y, w, sh));
             y += sh + 4 * s;
         }
-        if (y + sh > r.Bottom + 1) return;
+        if (!v.Options.Bool("turnsDone") || y + sh > r.Bottom + 1) return;
         int done = 0;
         foreach (var t in _plan!.Turns) if (_d >= t.To) done++;
         p.Text(p.LabelText("Turns done"), Lb, p.P.Muted, new RectangleF(r.X, y, key, sh));

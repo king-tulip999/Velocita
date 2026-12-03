@@ -748,6 +748,8 @@ public sealed class HudFuelSettings
 
     public double PitLaneLossSeconds { get; set; } = 25;
 
+    public bool PitExitByLeague { get; set; } = true;
+
     public void Clamp()
     {
         Window = Math.Clamp(Window, 1, 30);

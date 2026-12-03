@@ -11,6 +11,8 @@ internal static class OvertakeEditor
             new("main", null, HudTab.Layout, true, O("style"),
                 O("titleRow") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Card },
                 O("within"), O("sameClass"),
+                O("gain") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Banner },
+                O("likely") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Banner },
                 O("edge") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Edge },
                 O("length") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Edge }),
         },

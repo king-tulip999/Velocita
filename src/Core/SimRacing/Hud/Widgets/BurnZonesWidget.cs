@@ -22,6 +22,16 @@ internal sealed class BurnZonesWidget : HudWidget
             new HudChoice(Bar, "Lap bar", "The lap as a colored bar with fuel per sector and a tip saying where to lift"),
             new HudChoice(Gears, "Gear economy", "Time and share of fuel in each gear, with the rpm you shift at")),
         TitleRow,
+        HudOption.Bool("target", "Fuel target tag", true, "How much to save a lap, or On target, in the title row"),
+        HudOption.Bool("turns", "Turn names", true),
+        HudOption.Bool("share", "Thirstiest stretch share", true, "The share of a lap's fuel used on the stretch that uses the most"),
+        HudOption.Bool("legend", "Color legend", true),
+        HudOption.Bool("tiles", "Per lap, target and save", true),
+        HudOption.Bool("sectors", "Fuel per sector", true),
+        HudOption.Bool("tip", "Lift tip", true),
+        HudOption.Bool("rate", "Fuel per minute", true),
+        HudOption.Bool("shift", "Shift at", true, "The average rpm you upshift at in each gear"),
+        HudOption.Bool("foot", "Footnote", true),
     };
 
     private readonly double[] _fuel = new double[Pieces];
@@ -112,7 +122,7 @@ internal sealed class BurnZonesWidget : HudWidget
     private static RectangleF TargetHeader(HudPainter p, HudView v, string title, FuelSaveTarget? t, string fallback, float body)
     {
         var area = p.Header(title, null, null, body);
-        HudBits.HeaderTag(p, TargetText(v, t, fallback), TargetColor(p, t), t is not null);
+        if (v.Options.Bool("target")) HudBits.HeaderTag(p, TargetText(v, t, fallback), TargetColor(p, t), t is not null);
         return area;
     }
 
@@ -123,22 +133,24 @@ internal sealed class BurnZonesWidget : HudWidget
     private void DrawMap(HudPainter p, HudView v)
     {
         float d = p.Density;
-        float mapH = 160 * d, legendH = 18 * d, tileH = StatHeight(p), gap = 6 * d;
+        bool legendOn = v.Options.Bool("legend"), tilesOn = v.Options.Bool("tiles");
+        float mapH = 160 * d, legendH = legendOn ? 18 * d : 0, tileH = tilesOn ? StatHeight(p) : 0, gap = tilesOn ? 6 * d : 0;
         float body = mapH + legendH + gap + tileH;
         p.NeedWidth(220 * d);
         p.NeedBelow(p.HeaderBody(), body);
         var area = p.Header("Fuel burn", LapsText(v), p.P.Muted, body);
-        bool tiles = area.Height >= 80 * d + legendH + gap + tileH;
+        bool tiles = (legendOn || tilesOn) && area.Height >= 80 * d + legendH + gap + tileH;
         Span<RectangleF> boxes = stackalloc RectangleF[3];
-        p.Arrange(v, "burn.map", area, false, 0, MapParts, stackalloc float[] { 0, tiles ? legendH : -1, tiles ? gap + tileH : -1 }, boxes);
+        p.Arrange(v, "burn.map", area, false, 0, MapParts, stackalloc float[] { 0, tiles && legendOn ? legendH : -1, tiles && tilesOn ? gap + tileH : -1 }, boxes);
         var room = boxes[0];
         bool learned = v.Race.Burn.CleanLaps > 0;
         var map = _maps.Get(p, v.Frame);
         if (!learned) Learning(p, room);
-        else if (map is null) Strip(p, v, new RectangleF(room.X, room.Y + room.Height / 2 - 14 * d, room.Width, 18 * d), true);
+        else if (map is null) Strip(p, v, new RectangleF(room.X, room.Y + room.Height / 2 - 14 * d, room.Width, 18 * d), v.Options.Bool("turns"));
         else HeatMap(p, v, map, room);
         if (!tiles) return;
-        Legend(p, boxes[1]);
+        if (legendOn) Legend(p, boxes[1]);
+        if (!tilesOn) return;
         var row = boxes[2];
         float y = row.Y <= area.Y ? row.Y : row.Bottom - tileH;
         Span<RectangleF> cells = stackalloc RectangleF[3];
@@ -215,7 +227,7 @@ internal sealed class BurnZonesWidget : HudWidget
         var start = MapPoint(0, out var sn);
         p.Line(start.X - sn.X * 9 * d, start.Y - sn.Y * 9 * d, start.X + sn.X * 9 * d, start.Y + sn.Y * 9 * d, p.P.Heading, 2.5f * d);
         _labels.Clear();
-        if (BurnZones.Hottest(_fuel) is var (first, len, fuel) && _lap > 0)
+        if (v.Options.Bool("share") && BurnZones.Hottest(_fuel) is var (first, len, fuel) && _lap > 0)
         {
             var at = MapPoint((first + len / 2.0) / Pieces, out var nrm);
             string share = PooledText.Number("", fuel / _lap * 100, "0", Inv, "%");
@@ -228,7 +240,7 @@ internal sealed class BurnZonesWidget : HudWidget
             p.Text(share, font, p.P.DangerText, label, HAlign.Center, VAlign.Center, false);
         }
         var turns = v.Race.Turns.All;
-        int named = room.Height >= 110 * d ? turns.Count : 0;
+        int named = room.Height >= 110 * d && v.Options.Bool("turns") ? turns.Count : 0;
         for (int i = 0; i < named; i++)
         {
             var (pct, name) = turns[i];
@@ -283,10 +295,13 @@ internal sealed class BurnZonesWidget : HudWidget
     private void DrawBar(HudPainter p, HudView v)
     {
         float d = p.Density, gap = 8 * d;
-        float barH = 30 * d, turnsH = p.LineHeight(p.Tiny) + 4 * d, legendH = 18 * d, tileH = StatHeight(p);
+        var o = v.Options;
+        bool turnsOn = o.Bool("turns"), legendOn = o.Bool("legend"), sectorsOn = o.Bool("sectors"), tipOn = o.Bool("tip");
+        float barH = 30 * d, turnsH = turnsOn ? p.LineHeight(p.Tiny) + 4 * d : 4 * d, legendH = legendOn ? 18 * d : 0, tileH = StatHeight(p);
         float footH = p.LineHeight(p.Bold) + p.LineHeight(p.Small) + 14 * d;
         float stripH = 6 * d + barH + turnsH;
-        float body = stripH + legendH + gap + tileH + gap + footH;
+        float sectorsH = sectorsOn ? gap + tileH : 0, tipH = tipOn ? gap + footH : 0;
+        float body = stripH + legendH + sectorsH + tipH;
         p.NeedWidth(260 * d);
         p.NeedBelow(p.HeaderBody(), body);
         var t = Target(v);
@@ -297,13 +312,13 @@ internal sealed class BurnZonesWidget : HudWidget
             Learning(p, new RectangleF(area.X, area.Y + 4 * d, area.Width, body - 4 * d));
             return;
         }
-        bool legend = area.Height >= stripH + legendH + gap + tileH + gap + footH - 1;
+        bool legend = legendOn && area.Height >= stripH + legendH + sectorsH + tipH - 1;
         Span<RectangleF> boxes = stackalloc RectangleF[4];
-        p.Arrange(v, "burn.bar", area, false, 0, BarParts, stackalloc float[] { stripH, legend ? legendH : -1, gap + tileH, gap + footH }, boxes);
-        Strip(p, v, new RectangleF(area.X, boxes[0].Y + 6 * d, area.Width, barH), true);
+        p.Arrange(v, "burn.bar", area, false, 0, BarParts, stackalloc float[] { stripH, legend ? legendH : -1, sectorsOn ? sectorsH : -1, tipOn ? tipH : -1 }, boxes);
+        Strip(p, v, new RectangleF(area.X, boxes[0].Y + 6 * d, area.Width, barH), turnsOn);
         if (legend) Legend(p, boxes[1]);
-        if (boxes[2].Height > 0) Sectors(p, v, new RectangleF(area.X, boxes[2].Y + gap / 2, area.Width, tileH));
-        if (boxes[3].Height > 0) Tip(p, v, t, new RectangleF(area.X, boxes[3].Y + gap / 2, area.Width, footH));
+        if (sectorsOn && boxes[2].Height > 0) Sectors(p, v, new RectangleF(area.X, boxes[2].Y + gap / 2, area.Width, tileH));
+        if (tipOn && boxes[3].Height > 0) Tip(p, v, t, new RectangleF(area.X, boxes[3].Y + gap / 2, area.Width, footH));
     }
 
     private void Sectors(HudPainter p, HudView v, RectangleF r)
@@ -384,7 +399,7 @@ internal sealed class BurnZonesWidget : HudWidget
         float body = headH + rowH * gears + 2 * d;
         p.NeedWidth(250 * d);
         p.NeedBelow(p.HeaderBody(), body);
-        bool foot = burn.GearTimeTotal > 0 && p.HeaderBody().Height >= body + footH;
+        bool foot = v.Options.Bool("foot") && burn.GearTimeTotal > 0 && p.HeaderBody().Height >= body + footH;
         if (foot) body += footH;
         var t = burn.GearTimeTotal > 0 ? Target(v) : null;
         var area = TargetHeader(p, v, "Gear economy", t, "This session", body);
@@ -394,8 +409,10 @@ internal sealed class BurnZonesWidget : HudWidget
             return;
         }
         float gearW = 44 * d, timeW = 44 * d, rateW = 52 * d, shareW = 46 * d, shiftW = 58 * d, gap = 8 * d;
-        bool shift = area.Width - gearW - timeW - rateW - shareW - shiftW - gap * 5 >= 70 * d;
-        bool rateCol = area.Width - gearW - timeW - rateW - shareW - gap * 4 >= 60 * d;
+        bool rateOn = v.Options.Bool("rate");
+        float rateRoom = rateOn ? rateW + gap : 0;
+        bool shift = v.Options.Bool("shift") && area.Width - gearW - timeW - rateRoom - shareW - shiftW - gap * 4 >= 70 * d;
+        bool rateCol = rateOn && area.Width - gearW - timeW - rateW - shareW - gap * 4 >= 60 * d;
         float right = area.Right;
         float shiftX = right - (shift ? shiftW : 0);
         float shareX = shiftX - (shift ? gap : 0) - shareW;

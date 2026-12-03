@@ -37,6 +37,7 @@ internal sealed class LedBoardWidget : HudWidget
             HudOption.Choice("frame", "Frame color", "yellow",
                 new HudChoice("yellow", "Yellow"), new HudChoice("white", "White"), new HudChoice("custom", "Custom"),
                 new HudChoice("off", "Off", "The number fills the board")),
+            HudOption.Bool("word", "Word under the number", true, "Gear, lap, pos or left in small dots"),
             HudOption.Color("frameColor", "Frame color", "Until one is picked, the overlay's accent color"),
             HudOption.Choice("change", "When the number changes", Pop,
                 new HudChoice(Pop, "Pop", "The new number lands with a glow and a quick flash"),
@@ -128,7 +129,7 @@ internal sealed class LedBoardWidget : HudWidget
         int lo = framed ? 4 : 1, hi = framed ? 26 : strip ? 28 : 29;
         string word = WordOf(show);
         var (box, pitch) = Geometry(p);
-        _hasWord = word.Length > 0 && box.Width >= 90 * p.Density;
+        _hasWord = word.Length > 0 && v.Options.Bool("word") && box.Width >= 90 * p.Density;
         int top = lo, height = hi - lo, wordTop = -1;
         if (_hasWord)
         {

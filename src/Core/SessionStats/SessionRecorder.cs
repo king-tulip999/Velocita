@@ -293,7 +293,8 @@ internal sealed class SessionRecorder
             _fieldInfo = f.Session;
             if (ClassField(f.Session, me) is > 0 and var field) row.Field = Math.Max(row.Field ?? 0, field);
         }
-        bool proAm = f.Session.HasProAm && f.Session.ByCar.ContainsKey(me);
+        var myTier = f.Session.HasLeagueTiers ? SimRacing.Race.ProAm.TierOf(f.Session, me, SimRacing.Race.TierModes.All) : SimRacing.Race.LeagueTier.None;
+        bool proAm = myTier is not (SimRacing.Race.LeagueTier.None or SimRacing.Race.LeagueTier.Unrated);
         if (f.Session.GridClassPositions.TryGetValue(me, out var grid) && grid > 0)
         {
             row.StartPos = grid;
@@ -301,7 +302,7 @@ internal sealed class SessionRecorder
         }
         bool over = f.Phase is SessionPhase.Checkered or SessionPhase.CoolDown;
         var result = over && f.LapCompleted is { } done && f.Session.ResultOf(f.SessionNum, me) is { ClassPosition: > 0 } r && r.LapsComplete >= done ? r : null;
-        if (proAm) row.Tier = SimRacing.Race.ProAm.Tier(SimRacing.Race.ProAm.IsPro(f.Session, me));
+        if (proAm) row.Tier = SimRacing.Race.ProAm.Tier(myTier);
         if (result is not null)
         {
             row.FinishPos = result.ClassPosition;

@@ -27,6 +27,8 @@ internal sealed class TyresWidget : HudWidget
         HudOption.Bool("pressure", "Pressures", true),
         HudOption.Bool("temps", "Temperatures", true),
         HudOption.Bool("wear", "Wear", true),
+        HudOption.Bool("source", "Reading tag", true, "Live in the pit box, or the lap of the last reading, in the title row"),
+        HudOption.Bool("key", "Color key", true, "Cold / right / warm / hot under the tires"),
         HudOption.Int("low", "Cold below", 70, 20, 120, "°C"),
         HudOption.Int("high", "Hot above", 105, 60, 160, "°C"),
         HudOption.Int(StayKey, "Stays after the pits", 30, 0, 300),
@@ -38,7 +40,7 @@ internal sealed class TyresWidget : HudWidget
     {
         float head = o.Bool(TitleRow.Key) ? HeaderRoom : 0;
         bool temps = o.Bool("temps"), wear = o.Bool("wear"), pressure = o.Bool("pressure");
-        float key = temps ? KeyRoom : 0;
+        float key = temps && o.Bool("key") ? KeyRoom : 0;
         float tile = 12 + 24 + (temps ? 25 : 0) + (wear ? 11 : 0) + (pressure ? 20 : 0);
         return o.Choice("look") switch
         {
@@ -141,8 +143,11 @@ internal sealed class TyresWidget : HudWidget
         var f = v.Frame;
         var area = p.Header("Tires");
         string source = Source(f);
-        if (f.InPitStall) HudBits.HeaderTag(p, "Live in the pit box", p.P.GoodText);
-        else HudBits.HeaderTag(p, source, p.P.Muted, false);
+        if (v.Options.Bool("source"))
+        {
+            if (f.InPitStall) HudBits.HeaderTag(p, "Live in the pit box", p.P.GoodText);
+            else HudBits.HeaderTag(p, source, p.P.Muted, false);
+        }
         if (!Any(f.TyreColdPressure) && !Any(f.TyreTempMiddle) && !Any(f.TyreWearMiddle))
         {
             p.Text("This car doesn't report tire data", p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center);
@@ -151,7 +156,7 @@ internal sealed class TyresWidget : HudWidget
         float d = p.Density;
         bool temps = v.Options.Bool("temps");
         float keyH = p.LineHeight(p.Label) + 6 * d;
-        bool key = temps && area.Height >= keyH + 70 * d;
+        bool key = temps && v.Options.Bool("key") && area.Height >= keyH + 70 * d;
         Span<RectangleF> top = stackalloc RectangleF[2];
         p.Arrange(v, "tyres", area, false, 0, TopParts, stackalloc float[] { 0, key ? keyH : -1 }, top);
         var body = top[0];

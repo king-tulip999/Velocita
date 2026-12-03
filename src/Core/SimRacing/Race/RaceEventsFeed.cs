@@ -60,16 +60,22 @@ internal sealed class DemoRaceEvents : IRaceEventsFeed
     private readonly TelemetryFrame _frame = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly object _gate = new();
+    private readonly object _view = new();
+    private Task? _warm;
     private double _fed = HistoryFrom;
     private double? _replayAt;
     private double _replayClock;
     private int? _camera;
 
-    public Task Warm() => Task.Run(() => FeedTo(0));
+    public DemoRaceEvents() => Warm();
 
-    private void FeedTo(double since)
+    public Task Warm() => _warm ??= Task.Run(() => FeedTo(0));
+
+    private void FeedTo(double since, bool wait = true)
     {
-        lock (_gate)
+        if (wait) Monitor.Enter(_gate);
+        else if (!Monitor.TryEnter(_gate)) return;
+        try
         {
             while (_fed + FrameStep <= since)
             {
@@ -79,6 +85,7 @@ internal sealed class DemoRaceEvents : IRaceEventsFeed
                 _recorder.Feed(_frame);
             }
         }
+        finally { Monitor.Exit(_gate); }
     }
 
     private static void AddOffTracks(TelemetryFrame f)
@@ -94,10 +101,10 @@ internal sealed class DemoRaceEvents : IRaceEventsFeed
 
     public RaceEventsSnapshot Snapshot()
     {
-        FeedTo(_clock.Elapsed.TotalSeconds);
+        FeedTo(_clock.Elapsed.TotalSeconds, wait: Services.ScreenshotRunner.Active);
         var s = _recorder.Snapshot();
         double? replay = null;
-        lock (_gate)
+        lock (_view)
             if (_replayAt is { } at)
             {
                 replay = Math.Min(s.Now, at + (_clock.Elapsed.TotalSeconds - _replayClock));
@@ -108,7 +115,7 @@ internal sealed class DemoRaceEvents : IRaceEventsFeed
 
     public bool JumpTo(double time, int? car)
     {
-        lock (_gate)
+        lock (_view)
         {
             _replayAt = Math.Max(0, time);
             _replayClock = _clock.Elapsed.TotalSeconds;
@@ -119,13 +126,13 @@ internal sealed class DemoRaceEvents : IRaceEventsFeed
 
     public bool Watch(int car)
     {
-        lock (_gate) _camera = car;
+        lock (_view) _camera = car;
         return true;
     }
 
     public bool ToLive()
     {
-        lock (_gate) _replayAt = null;
+        lock (_view) _replayAt = null;
         return true;
     }
 }

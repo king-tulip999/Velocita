@@ -10,6 +10,9 @@ internal static class TickerStandingsEditor
         Groups = new HudGroup[]
         {
             new("main", null, HudTab.Layout, true, O("style"), O("titleRow"),
+                O("names") with { ShowIf = o => o.Choice("style") == TickerStandingsWidget.Ticker },
+                O("fastest") with { ShowIf = o => o.Choice("style") == TickerStandingsWidget.Ticker },
+                O("myLastLap") with { ShowIf = o => o.Choice("style") == TickerStandingsWidget.Around },
                 O("perClass") with { ShowIf = o => o.Choice("style") == TickerStandingsWidget.Classes }),
             new("cars", "Classes shown", HudTab.Content, true,
                 new ClassFilterSetting() { ShowIf = o => o.Choice("style") != TickerStandingsWidget.Around }),

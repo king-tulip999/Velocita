@@ -31,7 +31,7 @@ internal sealed class DemoTelemetry
     private readonly int[] _bestLaps = new int[Cars];
     private readonly int[] _order = Enumerable.Range(1, Cars - 1).ToArray();
 
-    public DemoTelemetry(bool proAm = false) => _session = BuildSession(proAm);
+    public DemoTelemetry(bool proAm = false, bool medals = false) => _session = BuildSession(proAm, medals);
 
     public void Restart() => _start = Stopwatch.GetTimestamp();
 
@@ -51,7 +51,9 @@ internal sealed class DemoTelemetry
     private static readonly string[] ProtoPaths = { "porsche963gtp", "cadillacvseriesrgtp", "bmwlmdh", "acuraarx06gtp" };
     private static readonly string[] GtPaths = { "bmwm4gt3", "ferrari296gt3", "porsche992rgt3", "mercedesamgevogt3", "fordmustanggt3", "mclaren720sgt3", "chevyvettez06rgt3" };
 
-    private static SessionInfo BuildSession(bool proAm)
+    private static readonly string[] Medals = { "[G]", "[S]", "[B]" };
+
+    private static SessionInfo BuildSession(bool proAm, bool medals)
     {
         var drivers = new List<DriverEntry>();
         for (int i = 0; i < Cars; i++)
@@ -61,7 +63,7 @@ internal sealed class DemoTelemetry
             drivers.Add(new DriverEntry
             {
                 CarIdx = i,
-                Name = pro ? ProAm.Prefix + Names[i] : Names[i],
+                Name = pro ? ProAm.Prefix + Names[i] : medals && !proto && !lmp2 && i > 0 ? Medals[i % Medals.Length] + Names[i] : Names[i],
                 AbbrevName = Names[i],
                 TeamName = i == 0 ? "" : $"Team {Names[i].Split(' ')[^1]}",
                 UserId = 1000 + i,

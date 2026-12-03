@@ -10,7 +10,7 @@ internal static class SessionEditor
         Groups = new HudGroup[]
         {
             new("style", "Style", HudTab.Layout, true, O("style")),
-            new("main", null, HudTab.Layout, true, O("titleRow"), O("progress")),
+            new("main", null, HudTab.Layout, true, O("titleRow"), O("progress"), O("status")),
             new("fields", "Shows", HudTab.Content, true, new PickerSetting("fields", new HudCategory[]
             {
                 new("Time", "remain", "lapsleft", "elapsed", "clock", "finish"),

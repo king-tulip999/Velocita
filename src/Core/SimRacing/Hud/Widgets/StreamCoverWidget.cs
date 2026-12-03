@@ -17,6 +17,13 @@ internal sealed class StreamCoverWidget : HudWidget
             new HudChoice(Wordmark, "Wordmark", "The Velocita wordmark with session info under it"),
             new HudChoice(Hatched, "Hatched", "A hatched cover with a lock, the session and a clock"),
             new HudChoice(Card, "Driver card", "Your number, license, iRating and best lap")),
+        HudOption.Bool("info", "Session tiles", true, "Session, time left and track temperature under the wordmark"),
+        HudOption.Bool("live", "Live tag", true),
+        HudOption.Bool("clock", "Clock", true),
+        HudOption.Bool("lock", "Lock", true),
+        HudOption.Bool("license", "License and iRating", true),
+        HudOption.Bool("stats", "Best lap, laps and incidents", true),
+        HudOption.Bool("footer", "Garage footer", true, "“In the garage” with the session and time left"),
     };
 
     private static readonly string[] Letters = { "V", "E", "L", "O", "C", "I", "T", "A" };
@@ -86,8 +93,9 @@ internal sealed class StreamCoverWidget : HudWidget
     {
         float d = p.Density, pad = 10 * d;
         float tileH = CarPanelKit.StatHeight(p, p.Font(19f, true)) + 4 * d;
-        p.Need(b.Width, 130 * d + tileH + pad);
-        bool showStrip = b.Height - tileH - pad >= 70 * d;
+        bool info = v.Options.Bool("info");
+        p.Need(b.Width, 130 * d + (info ? tileH + pad : 0));
+        bool showStrip = info && b.Height - tileH - pad >= 70 * d;
         float stripH = tileH + pad;
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "cover.wordmark", b, false, 0, WordmarkParts, stackalloc float[] { 0, showStrip ? stripH : -1 }, parts);
@@ -148,23 +156,31 @@ internal sealed class StreamCoverWidget : HudWidget
         string live = p.LabelText("Live");
         float ch = p.LineHeight(chipFont) + 6 * d, dotR = 3 * d;
         float cw = p.Measure(live, chipFont) + 20 * d + dotR * 2;
-        var chip = new RectangleF(b.X + pad, b.Y + pad, cw, ch);
-        p.Fill(chip, p.P.Accent, p.CornerRadius(5));
-        p.Dot(chip.X + 10 * d, chip.Y + ch / 2, dotR, p.P.OnAccent);
-        p.Text(live, chipFont, p.P.OnAccent, new RectangleF(chip.X + 10 * d + dotR + 5 * d, chip.Y, cw - 15 * d - dotR, ch), HAlign.Left, VAlign.Center, false);
-        string clock = Clock(v);
-        var clockFont = p.Font(14f, true);
-        float clockW = p.Measure(clock, clockFont) + 14 * d;
-        var clockBox = new RectangleF(b.Right - pad - clockW, b.Y + pad, clockW, ch);
-        p.Fill(clockBox, HudPalette.Alpha(p.P.Bg, 150), p.CornerRadius(4));
-        p.Text(clock, clockFont, p.P.Heading, clockBox, HAlign.Center, VAlign.Center, false);
+        bool showLive = v.Options.Bool("live"), showClock = v.Options.Bool("clock");
+        if (showLive)
+        {
+            var chip = new RectangleF(b.X + pad, b.Y + pad, cw, ch);
+            p.Fill(chip, p.P.Accent, p.CornerRadius(5));
+            p.Dot(chip.X + 10 * d, chip.Y + ch / 2, dotR, p.P.OnAccent);
+            p.Text(live, chipFont, p.P.OnAccent, new RectangleF(chip.X + 10 * d + dotR + 5 * d, chip.Y, cw - 15 * d - dotR, ch), HAlign.Left, VAlign.Center, false);
+        }
+        if (showClock)
+        {
+            string clock = Clock(v);
+            var clockFont = p.Font(14f, true);
+            float clockW = p.Measure(clock, clockFont) + 14 * d;
+            var clockBox = new RectangleF(b.Right - pad - clockW, b.Y + pad, clockW, ch);
+            p.Fill(clockBox, HudPalette.Alpha(p.P.Bg, 150), p.CornerRadius(4));
+            p.Text(clock, clockFont, p.P.Heading, clockBox, HAlign.Center, VAlign.Center, false);
+        }
+        if (!showLive && !showClock) ch = 0;
 
         const float px = 28f;
         float titleH = p.DisplaySize("Sh", px).Height + 12 * d, subH = p.LineHeight(p.Small) + 8 * d;
         float room = b.Height - pad * 2 - ch * 2;
         float badge = Math.Clamp(room - titleH - subH - 10 * d, 0, 64 * d);
         p.Need(b.Width, pad * 2 + ch * 2 + 40 * d + titleH + subH + 10 * d);
-        bool lockShown = badge >= 28 * d;
+        bool lockShown = v.Options.Bool("lock") && badge >= 28 * d;
         float lockH = lockShown ? badge + 10 * d : -1;
         float block = (lockShown ? lockH : 0) + titleH + subH;
         var area = new RectangleF(b.X + pad, Math.Max(b.Y + (b.Height - block) / 2, b.Y + pad + ch + 4 * d), b.Width - pad * 2, block);
@@ -219,11 +235,12 @@ internal sealed class StreamCoverWidget : HudWidget
         int me = f.PlayerCarIdx;
         var driver = f.Session.Player;
         var inner = b.Inflated(-pad, -pad);
-        float tileH = CarPanelKit.StatHeight(p, p.Font(19f, true)) + 4 * d, footH = p.LineHeight(p.SmallBold) + 14 * d;
-        p.Need(b.Width, pad * 2 + 86 * d + gap + tileH + gap + footH);
+        bool statsOn = v.Options.Bool("stats"), footOn = v.Options.Bool("footer");
+        float tileH = statsOn ? CarPanelKit.StatHeight(p, p.Font(19f, true)) + 4 * d : 0, footH = p.LineHeight(p.SmallBold) + 14 * d;
+        p.Need(b.Width, pad * 2 + 86 * d + (statsOn ? gap + tileH : 0) + (footOn ? gap + footH : 0));
         float headMin = 54 * d;
-        bool showFoot = inner.Height - tileH - gap - footH + pad >= headMin;
-        bool showTiles = inner.Height - (showFoot ? footH - pad : 0) - tileH - gap >= headMin;
+        bool showFoot = footOn && inner.Height - (statsOn ? tileH + gap : 0) - footH + pad >= headMin;
+        bool showTiles = statsOn && inner.Height - (showFoot ? footH - pad : 0) - tileH - gap >= headMin;
         Span<RectangleF> parts = stackalloc RectangleF[3];
         p.Arrange(v, "cover.card", RectangleF.FromLTRB(b.X, inner.Y, b.Right, b.Bottom), false, gap, CardParts, stackalloc float[] { 0, showTiles ? tileH : -1, showFoot ? footH : -1 }, parts);
         var foot = new RectangleF(b.X, parts[2].Y, b.Width, footH);
@@ -254,7 +271,7 @@ internal sealed class StreamCoverWidget : HudWidget
 
         var card = new RectangleF(sides[1].X, head.Y, sides[1].Width, head.Height);
         var text = card.Inflated(-4 * d, -4 * d);
-        float badgeH = p.LineHeight(p.Tiny) + 8 * d, carH = p.LineHeight(p.Small);
+        float badgeH = v.Options.Bool("license") ? p.LineHeight(p.Tiny) + 8 * d : 0, carH = p.LineHeight(p.Small);
         var nameFont = p.Fitting("Ag", 9999, text.Height - badgeH - carH - 4 * d, p.Font(22f, true), p.Big, p.Bold, p.SmallBold);
         float nameH = p.LineHeight(nameFont);
         float stack = nameH + badgeH + carH + 4 * d;
@@ -262,7 +279,7 @@ internal sealed class StreamCoverWidget : HudWidget
         string name = driver is { } dname ? RaceFormat.Name(dname.Name.Length > 0 ? dname.Name : dname.TeamName, "full") : RaceFormat.Missing;
         p.Text(name, nameFont, p.P.Heading, new RectangleF(text.X, y, text.Width, nameH), HAlign.Left, VAlign.Center);
         y += nameH + 2 * d;
-        if (driver is { } dl && y + badgeH <= text.Bottom + 1)
+        if (driver is { } dl && v.Options.Bool("license") && y + badgeH <= text.Bottom + 1)
         {
             HudTable.Badge(p, new RectangleF(text.X, y, text.Width, badgeH), dl.License, dl.IRating, "both", false);
             y += badgeH + 2 * d;
@@ -275,16 +292,18 @@ internal sealed class StreamCoverWidget : HudWidget
             p.Text(line, p.Small, p.P.Muted, new RectangleF(text.X, y, text.Width, carH), HAlign.Left, VAlign.Center);
         }
 
-        if (!showTiles) return;
-        Span<RectangleF> cells = stackalloc RectangleF[3];
-        p.Arrange(v, "cover.card.stats", tiles, true, 6 * d, CardStats, stackalloc float[] { 0, 0, 0 }, cells);
-        var statFont = p.Font(19f, true);
-        double? best = (uint)me < TelemetryFrame.MaxCars && f.CarBestLap[me] > 0 ? f.CarBestLap[me] : f.LapBest is > 0 ? f.LapBest : null;
-        CarPanelKit.Stat(p, cells[0], RaceFormat.LapTime(best), "Best lap", best is null ? p.P.Muted : p.P.Fastest, statFont, true, HAlign.Center);
-        string laps = f.LapCompleted is { } lc && lc >= 0 ? PooledText.Number("", lc) : RaceFormat.Missing;
-        CarPanelKit.Stat(p, cells[1], laps, "Laps", null, statFont, true, HAlign.Center);
-        string inc = f.Incidents is { } i ? PooledText.Number("", i, "x") : RaceFormat.Missing;
-        CarPanelKit.Stat(p, cells[2], inc, "Incidents", null, statFont, true, HAlign.Center);
+        if (showTiles)
+        {
+            Span<RectangleF> cells = stackalloc RectangleF[3];
+            p.Arrange(v, "cover.card.stats", tiles, true, 6 * d, CardStats, stackalloc float[] { 0, 0, 0 }, cells);
+            var statFont = p.Font(19f, true);
+            double? best = (uint)me < TelemetryFrame.MaxCars && f.CarBestLap[me] > 0 ? f.CarBestLap[me] : f.LapBest is > 0 ? f.LapBest : null;
+            CarPanelKit.Stat(p, cells[0], RaceFormat.LapTime(best), "Best lap", best is null ? p.P.Muted : p.P.Fastest, statFont, true, HAlign.Center);
+            string laps = f.LapCompleted is { } lc && lc >= 0 ? PooledText.Number("", lc) : RaceFormat.Missing;
+            CarPanelKit.Stat(p, cells[1], laps, "Laps", null, statFont, true, HAlign.Center);
+            string inc = f.Incidents is { } i ? PooledText.Number("", i, "x") : RaceFormat.Missing;
+            CarPanelKit.Stat(p, cells[2], inc, "Incidents", null, statFont, true, HAlign.Center);
+        }
 
         if (!showFoot) return;
         p.Fill(foot, HudPalette.Alpha(p.P.Warn, p.P.Dark ? 45 : 60));

@@ -60,6 +60,11 @@ internal sealed class LapsWidget : HudWidget
         HudOption.Int("window", "Laps in the statistics", 10, 3, 50),
         HudOption.Bool("fuel", "Fuel used", true),
         HudOption.Bool("stats", "Statistics", true),
+        HudOption.Bool("top", "Best lap tiles", true, "Your best and optimal lap above the list"),
+        HudOption.Bool("live", "Lap in progress", true, "A row for the lap you're on, at the top"),
+        HudOption.Bool("tags", "Lap notes", true, "Pit, yellow, incidents and off-track tags"),
+        HudOption.Bool("optimal", "Optimal lap row", true),
+        HudOption.Bool("legend", "Color key", true),
     };
 
     public static SizeF Natural(HudOptions o) => new(NaturalW, NaturalH - (o.Bool(TitleRow.Key) ? 0 : HeaderRoom));
@@ -190,6 +195,7 @@ internal sealed class LapsWidget : HudWidget
     private enum Tag : byte { Pit, Yellow, Incidents, Off }
 
     private readonly List<(Tag Kind, string Text)> _tags = new(4);
+    private static readonly List<(Tag Kind, string Text)> NoTags = new(0);
 
     private List<(Tag Kind, string Text)> Tags(LapRecord lap, HudView v)
     {
@@ -311,28 +317,29 @@ internal sealed class LapsWidget : HudWidget
         var laps = v.Race.Laps.Laps;
         var f = v.Frame;
         float d = p.Density, gap = 6 * d, rowH = 27 * d;
-        bool fuel = v.Options.Bool("fuel"), stats = v.Options.Bool("stats");
+        bool fuel = v.Options.Bool("fuel"), stats = v.Options.Bool("stats"), showTop = v.Options.Bool("top"), notesOn = v.Options.Bool("tags");
         var topFont = p.Font(19f, true);
-        float topH = StatTileHeight(p, topFont), headH = p.LineHeight(p.Tiny) + 4 * d;
-        bool live = f.LapCurrent is > 0 && f.Lap is > 0;
+        float topH = showTop ? StatTileHeight(p, topFont) : 0, headH = p.LineHeight(p.Tiny) + 4 * d;
+        float topRoom = showTop ? topH + gap : 0;
+        bool live = v.Options.Bool("live") && f.LapCurrent is > 0 && f.Lap is > 0;
         int rows = Shown(v) + (live ? 1 : 0);
-        p.NeedBelow(area, topH + gap + headH + rowH * Math.Min(3, rows));
-        area = Head(p, "Laps", _headRight, topH + gap + headH + rows * rowH);
+        p.NeedBelow(area, topRoom + headH + rowH * Math.Min(3, rows));
+        area = Head(p, "Laps", _headRight, topRoom + headH + rows * rowH);
         area = RectangleF.FromLTRB(area.X - 8 * d, area.Y, area.Right + 8 * d, area.Bottom);
 
         Span<RectangleF> parts = stackalloc RectangleF[3];
-        p.Arrange(v, "bars", area, false, gap, BarsParts, stackalloc float[] { topH, 0, -1 }, parts);
-        Top(p, v, parts[0].Inflated(-8 * d, 0), s, stats, topFont);
+        p.Arrange(v, "bars", area, false, gap, BarsParts, stackalloc float[] { showTop ? topH : -1, 0, -1 }, parts);
+        if (showTop) Top(p, v, parts[0].Inflated(-8 * d, 0), s, stats, topFont);
         var rest = parts[1];
 
         var timeFont = p.Font(16f, true);
-        float lapW = 44 * d, timeW = TimeWidth(p, timeFont, 70 * d) + 10 * d, fuelW = fuel ? 48 * d : 0, notesW = 96 * d, pad = 10 * d;
+        float lapW = 44 * d, timeW = TimeWidth(p, timeFont, 70 * d) + 10 * d, fuelW = fuel ? 48 * d : 0, notesW = notesOn ? 96 * d : 0, pad = 10 * d;
         var hr = rest.Top(headH, out rest);
         hr = hr.Inflated(-pad, 0);
         p.Text("LAP", p.Tiny, p.LabelColor, hr.Left(lapW, out hr), HAlign.Left);
         p.Text("TIME", p.Tiny, p.LabelColor, hr.Left(timeW, out hr), HAlign.Left);
         if (fuel) p.Text(FuelHead(v), p.Tiny, p.LabelColor, hr.Right(fuelW, out hr), HAlign.Right);
-        p.Text("NOTES", p.Tiny, p.LabelColor, RectangleF.FromLTRB(hr.Right - notesW, hr.Y, hr.Right - 8 * d, hr.Bottom), HAlign.Right);
+        if (notesOn) p.Text("NOTES", p.Tiny, p.LabelColor, RectangleF.FromLTRB(hr.Right - notesW, hr.Y, hr.Right - 8 * d, hr.Bottom), HAlign.Right);
         hr = RectangleF.FromLTRB(hr.X, hr.Y, hr.Right - notesW, hr.Bottom);
         p.Text("TO YOUR BEST", p.Tiny, p.LabelColor, hr, HAlign.Left);
 
@@ -379,7 +386,7 @@ internal sealed class LapsWidget : HudWidget
             LapTimeText(p, RaceFormat.LapTime(lap.Time), timeFont, Fade(TimeColor(p, best, invalid), a), r.Left(timeW, out r), HAlign.Left, invalid);
             if (fuel) p.Text(FuelNumber(lap.FuelUsed, v), lapFont, Fade(p.LabelColor, a), r.Right(fuelW, out r), HAlign.Right);
             var notes = r.Right(notesW, out r);
-            var tags = Tags(lap, v);
+            var tags = notesOn ? Tags(lap, v) : NoTags;
             if (tags.Count > 0) DrawTags(p, tags, notes.Right - 8 * d, notes.Y + notes.Height / 2, a, notes.X);
             double off = s.Best is { } b ? lap.Time - b : 0;
             string label = best ? "your best lap" : s.Best is null ? RaceFormat.Missing : Slower(off);
@@ -516,7 +523,7 @@ internal sealed class LapsWidget : HudWidget
                     p.G.DrawEllipse(p.Pen(Fade(p.P.Fastest, 0.9f * (1 - c)), 1.5f), px - ring, py - ring, ring * 2, ring * 2);
                 }
             }
-            if (flagged || lap.PitLap)
+            if ((flagged || lap.PitLap) && v.Options.Bool("tags"))
             {
                 string word = lap.PitLap ? "pit" : lap.Caution ? "yellow" : Marks(lap, v);
                 float my = clipped ? bottom + 2 * d : py - 8 * d - sh;
@@ -557,7 +564,7 @@ internal sealed class LapsWidget : HudWidget
         float ha = In(0, 0.6f);
         hero.Y += 8 * d * (1 - ha);
         p.Text(PooledText.Number("LAST LAP · LAP ", last.Lap), p.Label, Fade(p.LabelColor, ha), new RectangleF(hero.X, hero.Y, hero.Width, labelH), HAlign.Left, VAlign.Center, false);
-        var tags = Tags(last, v);
+        var tags = v.Options.Bool("tags") ? Tags(last, v) : NoTags;
         if (tags.Count > 0) DrawTags(p, tags, hero.X + p.Measure(PooledText.Number("LAST LAP · LAP ", last.Lap), p.Label) + 8 * d + TagsWidth(p, tags), hero.Y + labelH / 2, ha);
         var big = new RectangleF(hero.X, hero.Y + labelH + 4 * d, hero.Width, hero.Height - labelH - 4 * d);
         string time = RaceFormat.LapTime(last.Time);
@@ -625,7 +632,7 @@ internal sealed class LapsWidget : HudWidget
             var line1 = inner.Top(lineT, out var r);
             string lapLabel = PooledText.Number("LAP ", lap.Lap);
             p.Text(lapLabel, tinyBold, Fade(best ? BestText(p) : p.LabelColor, e), line1, HAlign.Left, VAlign.Center, false);
-            var lapTags = Tags(lap, v);
+            var lapTags = v.Options.Bool("tags") ? Tags(lap, v) : NoTags;
             if (lapTags.Count > 0) DrawTags(p, lapTags, line1.Right, line1.Y + line1.Height / 2, e, line1.X + p.Measure(lapLabel, tinyBold) + 4 * d);
             var line2 = r.Top(p.LineHeight(lapTime), out r);
             LapTimeText(p, RaceFormat.LapTime(lap.Time), lapTime, Fade(TimeColor(p, best, !lap.Clean), e), line2, HAlign.Left, !lap.Clean);
@@ -649,7 +656,8 @@ internal sealed class LapsWidget : HudWidget
         float inner = area.Width + 16 * d - pad * 2;
         float cellW = (inner - lapW - timeW - tailW - gap * (count + (tailW > 0 ? 2 : 1))) / count;
         if (cellW < 6 * d) return false;
-        float headH = p.LineHeight(p.Tiny) + 8 * d, rowH = 26 * d, optH = 28 * d, legendH = p.LineHeight(p.Tiny) + 10 * d;
+        bool optimal = v.Options.Bool("optimal"), legendOn = v.Options.Bool("legend");
+        float headH = p.LineHeight(p.Tiny) + 8 * d, rowH = 26 * d, optH = optimal ? 28 * d : 0, legendH = legendOn ? p.LineHeight(p.Tiny) + 10 * d : 0;
         p.NeedBelow(area, headH + rowH * Math.Min(3, laps.Count) + optH + legendH);
         area = Head(p, "Laps by sector", _headShort, headH + Shown(v) * rowH + optH + legendH);
         area = RectangleF.FromLTRB(area.X - 8 * d, area.Y, area.Right + 8 * d, area.Bottom);
@@ -659,7 +667,7 @@ internal sealed class LapsWidget : HudWidget
         float radius = p.CornerRadius(3);
 
         Span<RectangleF> parts = stackalloc RectangleF[3];
-        p.Arrange(v, "sectors", area, false, 0, SectorsParts, stackalloc float[] { 0, optH, legendH }, parts);
+        p.Arrange(v, "sectors", area, false, 0, SectorsParts, stackalloc float[] { 0, optimal ? optH : -1, legendOn ? legendH : -1 }, parts);
         var legend = parts[2].Inflated(-pad, 0);
         var opt = parts[1];
         var hr = parts[0].Top(headH, out var rest).Inflated(-pad, 0);
@@ -735,13 +743,17 @@ internal sealed class LapsWidget : HudWidget
             else p.Text(FuelNumber(lap.FuelUsed, v), lapFont, Fade(p.LabelColor, ra), tail, HAlign.Right);
         }
 
-        p.Line(opt.X, opt.Y, opt.Right, opt.Y, HudPalette.Alpha(p.P.LineStrong, 140), 1);
-        var orow = new RectangleF(opt.X + pad, opt.Y + 2 * d, opt.Width - pad * 2, opt.Height - 2 * d);
-        p.Text("OPT", p.Label, p.LabelColor, orow.Left(lapW, out var or), HAlign.Left);
-        p.Text(RaceFormat.LapTime(s.Optimal), timeFont, BestText(p), RectangleF.FromLTRB(or.X, or.Y, or.X + timeW - 6 * d, or.Bottom), HAlign.Left, VAlign.Center, false);
-        if (!colorOnly)
-            for (int k = 0; k < count; k++)
-                p.Text(best[k] is { } bv ? SectorTime(bv, times ? 3 : 2) : RaceFormat.Missing, cellFont, BestText(p), new RectangleF(cx0 + k * (cellW + gap), orow.Y, cellW, orow.Height), HAlign.Center, VAlign.Center, false);
+        if (optimal)
+        {
+            p.Line(opt.X, opt.Y, opt.Right, opt.Y, HudPalette.Alpha(p.P.LineStrong, 140), 1);
+            var orow = new RectangleF(opt.X + pad, opt.Y + 2 * d, opt.Width - pad * 2, opt.Height - 2 * d);
+            p.Text("OPT", p.Label, p.LabelColor, orow.Left(lapW, out var or), HAlign.Left);
+            p.Text(RaceFormat.LapTime(s.Optimal), timeFont, BestText(p), RectangleF.FromLTRB(or.X, or.Y, or.X + timeW - 6 * d, or.Bottom), HAlign.Left, VAlign.Center, false);
+            if (!colorOnly)
+                for (int k = 0; k < count; k++)
+                    p.Text(best[k] is { } bv ? SectorTime(bv, times ? 3 : 2) : RaceFormat.Missing, cellFont, BestText(p), new RectangleF(cx0 + k * (cellW + gap), orow.Y, cellW, orow.Height), HAlign.Center, VAlign.Center, false);
+        }
+        if (!legendOn) return true;
 
         float lx = legend.X, sw = 9 * d;
         lx = Swatch(p, lx, legend, HudPalette.Alpha(p.P.Fastest, 140), "your best sector", sw);

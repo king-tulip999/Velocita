@@ -11,6 +11,7 @@ internal static class FuelEditor
         Groups = new HudGroup[]
         {
             new("look", "Title and edges", HudTab.Layout, true, O("title"), O("statusEdge")),
+            new("gauge", "Laps of fuel", HudTab.Layout, true, O("verdict") with { ShowIf = Has("parts", "gauge") }, O("tankCaption") with { ShowIf = Has("parts", "gauge") }),
             new("rates", "Rates", HudTab.Layout, true, O("avgLaps") with { ShowIf = o => Has("parts", "grid")(o) && Has("gridRows", "avgN")(o) }),
             new("parts", "Sections", HudTab.Content, true, new PickerSetting("parts", NoCategories)),
             new("shows", "In the sections", HudTab.Content, true,

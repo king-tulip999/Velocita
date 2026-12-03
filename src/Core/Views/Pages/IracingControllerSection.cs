@@ -697,7 +697,7 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
         {
             if (!results.IsVisible) return;
             results.IsVisibleChanged -= FirstShown;
-            Motion.InTurns(results.Children.Cast<UIElement>().Skip(FirstCards));
+            Motion.InTurns(results.Children.Cast<UIElement>().Skip(wide.Children.Count > 0 ? 0 : FirstCards));
         }
         results.IsVisibleChanged += FirstShown;
 

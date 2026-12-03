@@ -6,6 +6,6 @@ internal static class EventsEditor
 {
     public static readonly HudEditorDef Def = new()
     {
-        Groups = new HudGroup[] { new("main", null, HudTab.Layout, true, O("titleRow"), O("count")) },
+        Groups = new HudGroup[] { new("main", null, HudTab.Layout, true, O("titleRow"), O("count"), O("timeLeft"), O("newest"), O("fade")) },
     };
 }

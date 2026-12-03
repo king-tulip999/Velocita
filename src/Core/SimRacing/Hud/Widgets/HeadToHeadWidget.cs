@@ -27,6 +27,8 @@ internal sealed class HeadToHeadWidget : HudWidget
         TitleRow,
         HudOption.Number("within", "Show a car within", 2, 0.5, 10, 0.1, Units.S, "A car shows once the gap to it is this small, and goes again a little after it grows past it"),
         HudOption.Choice("cars", "Cars", "both", new HudChoice("both", "Ahead and behind"), new HudChoice("ahead", "Only the car ahead"), new HudChoice("behind", "Only the car behind")),
+        HudOption.Bool("colorKey", "Color key", true, "A line under the rows that says what the sector colors mean"),
+        HudOption.Bool("zones", "Attack and defend zones", true, "The shaded zones each side of you on the line, with their names"),
         HudOption.Choice("sectors", "Sectors", "all", new HudChoice("all", "Every sector line"), new HudChoice("3", "Merge to 3", "Joins iRacing's sector lines into three parts of the lap")),
     };
 
@@ -446,8 +448,8 @@ internal sealed class HeadToHeadWidget : HudWidget
         p.NeedWidth(fixedW + nameMin + 16 * d);
         float keyH = MathF.Ceiling(p.LineHeight(p.Small) + 8 * d);
         float full = headH + (rowH + subH) * 2 + rowH;
-        p.NeedBelow(p.HeaderBody(), full + keyH);
-        bool key = !none && p.HeaderBody().Height >= content + keyH - 1;
+        p.NeedBelow(p.HeaderBody(), full + (v.Options.Bool("colorKey") ? keyH : 0));
+        bool key = !none && v.Options.Bool("colorKey") && p.HeaderBody().Height >= content + keyH - 1;
         var area = p.Header("Head to head", LapOf(v) ?? WithinText(v), null, content + (key ? keyH : 0));
         Span<RectangleF> blocks = stackalloc RectangleF[2];
         p.Arrange(v, "headtohead.rows.parts", new RectangleF(area.X, area.Y, area.Width, content + (key ? keyH : 0)), false, 0, RowsBlocks, stackalloc float[] { content, key ? keyH : -1 }, blocks);
@@ -993,12 +995,15 @@ internal sealed class HeadToHeadWidget : HudWidget
         float X(double s) => cx + (float)(s / span) * half;
         float lineY = top + 46 * d, zoneH = 24 * d;
         float zone = X(Math.Min(InRange, span)) - cx;
-        p.Gradient(new RectangleF(cx, lineY - zoneH / 2, zone, zoneH), HudPalette.Alpha(p.P.Attack, 0), HudPalette.Alpha(p.P.Attack, 90));
-        p.Gradient(new RectangleF(cx - zone, lineY - zoneH / 2, zone, zoneH), HudPalette.Alpha(p.P.Defend, 90), HudPalette.Alpha(p.P.Defend, 0));
         var label = p.Label;
         float lh = p.LineHeight(label);
-        p.Text(p.LabelText("Attack zone"), label, p.P.Attack, new RectangleF(cx + 30 * d, top, area.Right - 8 * d - cx - 30 * d, lh), HAlign.Right, VAlign.Center, false);
-        p.Text(p.LabelText("Defend zone"), label, p.P.Defend, new RectangleF(area.X + 8 * d, top, cx - 30 * d - area.X - 8 * d, lh), HAlign.Left, VAlign.Center, false);
+        if (v.Options.Bool("zones"))
+        {
+            p.Gradient(new RectangleF(cx, lineY - zoneH / 2, zone, zoneH), HudPalette.Alpha(p.P.Attack, 0), HudPalette.Alpha(p.P.Attack, 90));
+            p.Gradient(new RectangleF(cx - zone, lineY - zoneH / 2, zone, zoneH), HudPalette.Alpha(p.P.Defend, 90), HudPalette.Alpha(p.P.Defend, 0));
+            p.Text(p.LabelText("Attack zone"), label, p.P.Attack, new RectangleF(cx + 30 * d, top, area.Right - 8 * d - cx - 30 * d, lh), HAlign.Right, VAlign.Center, false);
+            p.Text(p.LabelText("Defend zone"), label, p.P.Defend, new RectangleF(area.X + 8 * d, top, cx - 30 * d - area.X - 8 * d, lh), HAlign.Left, VAlign.Center, false);
+        }
         p.Line(area.X + 8 * d, lineY, area.Right - 8 * d, lineY, HudPalette.Alpha(p.P.Muted, 90));
         var tiny = p.Tiny;
         float th = p.LineHeight(tiny);

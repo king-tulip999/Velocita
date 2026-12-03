@@ -13,7 +13,7 @@ namespace Core.Views;
 
 internal static class ChangelogDialog
 {
-    private const double TitleSize = 28, ShortWidth = 560, LongWidth = 640, Side = 21, Gutter = 8, ShortEntries = 8, OpenAllUpTo = 24, ShownDetails = 3, TitleLength = 70;
+    private const double TitleSize = 28, NotesScale = 1.18, ShortWidth = 720, LongWidth = 880, Side = 21, Gutter = 8, ShortEntries = 8, OpenAllUpTo = 24, ShownDetails = 3, TitleLength = 70;
 
     private sealed record Release(ReleaseInfo Info, ReleaseNoteSet Notes);
 
@@ -81,6 +81,7 @@ internal static class ChangelogDialog
         DockPanel.SetDock(footer, Dock.Bottom);
 
         var body = new StackPanel { Margin = new Thickness(Side, 0, Side - Gutter, 4) };
+        body.LayoutTransform = new ScaleTransform(NotesScale, NotesScale);
         var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, Gutter, 0), Focusable = false };
 
         var card = new Tile

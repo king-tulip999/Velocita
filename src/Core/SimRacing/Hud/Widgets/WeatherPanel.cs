@@ -24,10 +24,10 @@ internal sealed partial class WeatherWidget
         float rowH = Math.Max(p.LineHeight(p.Small) + 9 * d, p.LineHeight(p.Bold) + 5 * d);
         float wetH = track ? p.LineHeight(p.SmallBold) + 18 * d : 0;
         float skyH = 44 * d;
-        float wordH = p.LineHeight(p.SmallBold) + 2 * d, speedH = p.DisplaySize("0", SpeedPx).Height + 10 * d;
+        float wordH = v.Options.Bool("windWord") ? p.LineHeight(p.SmallBold) + 2 * d : 0, speedH = p.DisplaySize("0", SpeedPx).Height + 10 * d;
         float listH = rowH * rows.Count;
         float rest = area.Height - listH;
-        bool sky = rest >= skyH;
+        bool sky = v.Options.Bool("sky") && rest >= skyH;
         if (sky) rest -= skyH;
         bool wet = track && rest >= wetH;
         if (wet) rest -= wetH;
@@ -62,7 +62,7 @@ internal sealed partial class WeatherWidget
                 case "rubber":
                     var (rubber, carried) = f.Session.RubberFor(f.SessionNum);
                     string rubberText = Rubber(rubber);
-                    if (carried && rubberText != RaceFormat.Missing)
+                    if (carried && rubberText != RaceFormat.Missing && v.Options.Bool("carried"))
                     {
                         string full = rubberText + ", carried over";
                         rubberText = p.Measure(full, p.Bold) + p.Measure("Rubber", p.Small) + 16 * d <= parts[2].Width ? full : rubberText;
@@ -119,10 +119,13 @@ internal sealed partial class WeatherWidget
         var color = WindArrow.ColorOf(p, relation, "headtail");
         double? bearing = toward is { } tw ? tw - heading : null;
         var dialBox = new RectangleF(r.X + (r.Width - side) / 2, r.Y + 2 * d, side, side);
-        _dial.Draw(p, dialBox, bearing, color, !turn || f.YawNorth is not null, heading);
+        _dial.Draw(p, dialBox, bearing, color, v.Options.Bool("north") && (!turn || f.YawNorth is not null), heading);
         var wordBox = new RectangleF(r.X, dialBox.Bottom + 2 * d, r.Width, wordH);
-        string word = WindDial.Fit(p, p.SmallBold, wordBox.Width, f.WindSpeed is null || toward is null ? null : relation, bearing);
-        p.Text(word, p.SmallBold, color, wordBox, HAlign.Center, VAlign.Center, false);
+        if (wordH > 0)
+        {
+            string word = WindDial.Fit(p, p.SmallBold, wordBox.Width, f.WindSpeed is null || toward is null ? null : relation, bearing);
+            p.Text(word, p.SmallBold, color, wordBox, HAlign.Center, VAlign.Center, false);
+        }
         string number = f.WindSpeed is { } ws ? PooledText.Number("", RaceFormat.SpeedValue(ws, v.Units), "0", CultureInfo.InvariantCulture) : RaceFormat.Missing;
         string unit = RaceFormat.SpeedUnit(v.Units);
         var size = p.DisplaySize(number, SpeedPx);

@@ -133,6 +133,8 @@ internal sealed class SimRacingPlugin : Plugin
         Garage61 = new CompanionApp(app, CompanionApp.Garage61, () => app.Config.SimRacing.Garage61);
         TradingPaints.Start();
         Garage61.Start();
+        if (System.Windows.Application.Current?.Dispatcher is { } ui)
+            Views.Motion.WhenUserIdle(ui, () => IracingControllerSection.Preload(app));
     }
 
     protected override void OnStop(AppServices app)

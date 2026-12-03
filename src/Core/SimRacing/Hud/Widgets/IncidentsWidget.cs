@@ -19,6 +19,11 @@ internal sealed class IncidentsWidget : HudWidget
             new HudChoice(Timeline, "Race timeline", "Your count against the limit, then every incident pinned on the race by lap")),
         TitleRow,
         HudOption.Int("count", "Incidents listed", 5, 2, 12),
+        HudOption.Bool("titleLap", "Lap in the title", true),
+        HudOption.Bool("left", "How many are left", true, "Before the next incident limit"),
+        HudOption.Bool("budgetBar", "Budget bar", true),
+        HudOption.Bool("latest", "Latest incident", true),
+        HudOption.Bool("pinPoints", "Points on each incident", true),
     };
 
     private static readonly string[] Names = { "", "Off track", "Loss of control", "", "Car contact" };
@@ -112,7 +117,7 @@ internal sealed class IncidentsWidget : HudWidget
     private static string Where(HudView v, IncidentRecord e) =>
         e.Lap is { } lap ? PooledText.Concat(PooledText.Number("Lap ", lap, " · S", e.Sector + 1, " · "), Clock(v, e.SessionTime)) : PooledText.Concat(PooledText.Number("S", e.Sector + 1, " · "), Clock(v, e.SessionTime));
 
-    private static string LapRight(HudView v) => v.Frame.Lap is { } lap ? PooledText.Number("Lap ", lap) : "";
+    private static string LapRight(HudView v) => v.Options.Bool("titleLap") && v.Frame.Lap is { } lap ? PooledText.Number("Lap ", lap) : "";
 
     private static void Empty(HudPainter p, RectangleF r) => p.Text("No incidents", p.Small, p.P.Faint, r, HAlign.Center, VAlign.Center);
 
@@ -124,6 +129,7 @@ internal sealed class IncidentsWidget : HudWidget
 
     private static void Hero(HudPainter p, HudView v, RectangleF r)
     {
+        bool showLeft = v.Options.Bool("left");
         float d = p.Density;
         int total = Total(v);
         int? limit = Limit(v);
@@ -144,7 +150,7 @@ internal sealed class IncidentsWidget : HudWidget
             Baseline(p, of, ofFont, p.P.Muted, x, baseY, p.Measure(of, ofFont) + 2, HAlign.Left);
             x += p.Measure(of, ofFont) + 12 * d;
         }
-        Allowance(p, v, total, limit, state, RectangleF.FromLTRB(x, top, r.Right, baseY));
+        if (showLeft || limit is null) Allowance(p, v, total, limit, state, RectangleF.FromLTRB(x, top, r.Right, baseY));
     }
 
     private static void Baseline(HudPainter p, string text, Font font, Color color, float x, float baseY, float width, HAlign align)
@@ -237,13 +243,13 @@ internal sealed class IncidentsWidget : HudWidget
         var list = v.Race.Incidents;
         int total = Total(v);
         int? limit = Limit(v);
-        float heroH = HeroHeight(p), cellsH = CellsHeight(p), rowH = RowHeight(p);
+        float heroH = HeroHeight(p), cellsH = v.Options.Bool("budgetBar") ? CellsHeight(p) : 0, rowH = RowHeight(p);
         int count = v.Options.Int("count");
         p.NeedBelow(area, heroH + cellsH + rowH * Math.Min(count, 3));
         Span<RectangleF> boxes = stackalloc RectangleF[3];
-        p.Arrange(v, "incidents.budget", area, false, 0, BudgetParts, stackalloc float[] { heroH, cellsH, 0 }, boxes);
+        p.Arrange(v, "incidents.budget", area, false, 0, BudgetParts, stackalloc float[] { heroH, cellsH > 0 ? cellsH : -1, 0 }, boxes);
         Hero(p, v, boxes[0]);
-        DrawCells(p, v, list, total, limit, new RectangleF(area.X, boxes[1].Y + 4 * d, area.Width, 9 * d));
+        if (cellsH > 0) DrawCells(p, v, list, total, limit, new RectangleF(area.X, boxes[1].Y + 4 * d, area.Width, 9 * d));
         var rows = boxes[2];
         float y = rows.Y;
         if (list.Count == 0) { Empty(p, new RectangleF(area.X, y, area.Width, Math.Max(rowH, rows.Bottom - y))); return; }
@@ -278,12 +284,12 @@ internal sealed class IncidentsWidget : HudWidget
         var list = v.Race.Incidents;
         int total = Total(v);
         int? limit = Limit(v);
-        float heroH = HeroHeight(p), cellsH = CellsHeight(p), chipH = 22 * d;
+        float heroH = HeroHeight(p), cellsH = v.Options.Bool("budgetBar") ? CellsHeight(p) : 0, chipH = 22 * d;
         p.NeedBelow(area, heroH + cellsH + chipH + 4 * d);
         Span<RectangleF> boxes = stackalloc RectangleF[3];
-        p.Arrange(v, "incidents.chips", area, false, 0, ChipsParts, stackalloc float[] { heroH, cellsH, 0 }, boxes);
+        p.Arrange(v, "incidents.chips", area, false, 0, ChipsParts, stackalloc float[] { heroH, cellsH > 0 ? cellsH : -1, 0 }, boxes);
         Hero(p, v, boxes[0]);
-        DrawCells(p, v, list, total, limit, new RectangleF(area.X, boxes[1].Y + 4 * d, area.Width, 9 * d));
+        if (cellsH > 0) DrawCells(p, v, list, total, limit, new RectangleF(area.X, boxes[1].Y + 4 * d, area.Width, 9 * d));
         var room = boxes[2];
         if (list.Count == 0) { Empty(p, room); return; }
         Array.Clear(_kindTotals);
@@ -339,16 +345,16 @@ internal sealed class IncidentsWidget : HudWidget
         string leftValue = limit is { } l2 ? PooledText.Number("", Math.Abs(l2 - total), "x") : "";
         string leftWord = limit is { } l3 ? l3 - total >= 0 ? " left" : " over" : "";
         var leftFont = p.Font(16f, true);
-        float leftW = leftValue.Length > 0 ? p.Measure(leftValue, leftFont) + p.Measure(leftWord, p.Small) + 14 * d : -1;
+        float leftW = leftValue.Length > 0 && v.Options.Bool("left") ? p.Measure(leftValue, leftFont) + p.Measure(leftWord, p.Small) + 14 * d : -1;
         IncidentRecord? last = list.Count > 0 ? list[^1] : null;
         string latest = last is { } le
             ? PooledText.Concat(LatestPrefix, PooledText.Number("", le.Points, "x "), le.Lap is { } ll ? PooledText.Concat(LowerName(le.Points), PooledText.Number(", lap ", ll)) : LowerName(le.Points))
             : "No incidents yet";
         float latestW = p.Measure(latest, p.Small) + 14 * d;
         float barMin = 60 * d;
-        bool showLatest = area.Width - totalW - Math.Max(0, leftW) - latestW >= barMin;
+        bool showLatest = v.Options.Bool("latest") && area.Width - totalW - Math.Max(0, leftW) - latestW >= barMin;
         bool showLeft = leftW > 0 && area.Width - totalW - leftW >= barMin;
-        bool showBar = limit is not null && area.Width - totalW - (showLeft ? leftW : 0) - (showLatest ? latestW : 0) >= 30 * d;
+        bool showBar = limit is not null && v.Options.Bool("budgetBar") && area.Width - totalW - (showLeft ? leftW : 0) - (showLatest ? latestW : 0) >= 30 * d;
         Span<RectangleF> boxes = stackalloc RectangleF[4];
         p.Arrange(v, "incidents.line", area, true, 0, LineParts, stackalloc float[] { totalW, showBar ? 0 : -1, showLeft ? leftW : -1, showLatest ? latestW : -1 }, boxes);
         float cy = area.Y + area.Height / 2;
@@ -420,6 +426,7 @@ internal sealed class IncidentsWidget : HudWidget
         }
         float labelRight = float.NegativeInfinity;
         var ptsFont = p.Font(10.5f, true);
+        bool pinPoints = v.Options.Bool("pinPoints");
         foreach (var e in list)
         {
             if (e.Lap is not { } lap) continue;
@@ -430,6 +437,7 @@ internal sealed class IncidentsWidget : HudWidget
             float rad = (4 + Math.Min(e.Points, 4) * 1.5f) * d * s;
             if (p.P.Dark && !p.ReducedGlow) p.Dot(px, axisY, rad + 3 * d, HudPalette.Alpha(fill, 60));
             p.Dot(px, axisY, rad, fill);
+            if (!pinPoints) continue;
             string pts = PooledText.Number("", e.Points, "x");
             float tw = p.Measure(pts, ptsFont) + 2;
             float left = px - tw / 2;

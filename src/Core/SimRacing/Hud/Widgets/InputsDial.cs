@@ -215,7 +215,7 @@ internal sealed partial class InputsWidget
     {
         var font = p.Font(S(11), true);
         var word = p.Font(S(8), true);
-        float numbers = S(DialNumbers), labels = S(DialLabels);
+        float numbers = S(DialNumbers), labels = _pedalLabels ? S(DialLabels) : 0;
         float x = r.X;
         if (_clutch) One(live.Clutch, p.P.ClutchInput, 0);
         if (_brake) One(live.Brake, BrakeColor(p, live), 1);
@@ -235,7 +235,7 @@ internal sealed partial class InputsWidget
                 p.Glow(lit, color, radius);
                 p.Fill(lit, color, radius);
             }
-            p.Text(p.LabelText(PedalWords[which]), word, p.P.Faint, new RectangleF(x - S(6), bar.Bottom + S(2), S(DialBarW + 12), labels), HAlign.Center, VAlign.Center, false);
+            if (_pedalLabels) p.Text(p.LabelText(PedalWords[which]), word, p.P.Faint, new RectangleF(x - S(6), bar.Bottom + S(2), S(DialBarW + 12), labels), HAlign.Center, VAlign.Center, false);
             x += S(DialBarW + DialBarGap);
         }
     }

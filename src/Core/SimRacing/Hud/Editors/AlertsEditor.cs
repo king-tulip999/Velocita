@@ -6,6 +6,7 @@ internal static class AlertsEditor
 {
     public static readonly HudEditorDef Def = new()
     {
-        Groups = new HudGroup[] { new("main", null, HudTab.Layout, true, O("style"), O("max")) },
+        Groups = new HudGroup[] { new("main", null, HudTab.Layout, true, O("style"), O("max"), O("repeats") with { ShowIf = o => o.Choice("style") != Widgets.AlertsWidget.Log },
+            O("timeBar") with { ShowIf = o => o.Choice("style") != Widgets.AlertsWidget.Log }) },
     };
 }

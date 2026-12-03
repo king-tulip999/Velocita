@@ -16,9 +16,12 @@ internal sealed class AlertsWidget : HudWidget
             new HudChoice(Stripes, "Stripe stack", "One colored card per alert"),
             new HudChoice(Log, "Race log", "Lap and age; cleared alerts stay dimmed")),
         HudOption.Int("max", "Alerts at once", 3, 1, 8),
+        HudOption.Bool("repeats", "Repeat count", true, "×2, ×3 on an alert raised again while it still shows"),
+        HudOption.Bool("timeBar", "Time left bar", true),
     };
 
-    private float _fade = 1;
+    private float _fade = 1, _bar = TimeBar;
+    private bool _repeatCount = true, _timeLeft = true;
     private readonly List<HudAlert> _rows = new(), _merged = new();
     private readonly List<int> _repeats = new();
 
@@ -29,12 +32,15 @@ internal sealed class AlertsWidget : HudWidget
         var list = Merge(v.Race.Alerts.Visible(v.Now));
         int max = v.Options.Int("max");
         string style = v.Options.Choice("style");
+        _repeatCount = v.Options.Bool("repeats");
+        _timeLeft = v.Options.Bool("timeBar");
+        _bar = _timeLeft ? TimeBar : 0;
         float pad = 6 * p.Density;
         float natural = style switch
         {
             Stripes => StripeRowHeight(p) * max + 5 * p.Density * (max - 1),
             Log => LogRowHeight(p, true) * (max + 1) + 4 * p.Density,
-            _ => HeroHeight(p, true) + TimeBar * p.Density + (max > 1 ? ChipRowHeight(p) : 0),
+            _ => HeroHeight(p, true) + _bar * p.Density + (max > 1 ? ChipRowHeight(p) : 0),
         };
         p.Need(p.Bounds.Width, natural + pad * 2);
         if (list.Count == 0 && !p.IsPreview) return;
@@ -89,7 +95,7 @@ internal sealed class AlertsWidget : HudWidget
     private string? Repeats(HudAlert a)
     {
         int at = _merged.IndexOf(a);
-        return at >= 0 && _repeats[at] > 1 ? PooledText.Number("×", _repeats[at]) : null;
+        return _repeatCount && at >= 0 && _repeats[at] > 1 ? PooledText.Number("×", _repeats[at]) : null;
     }
 
     private static double TintOf(HudPainter p, AlertLevel level) => p.P.Night ? 0.1 : level switch
@@ -187,8 +193,8 @@ internal sealed class AlertsWidget : HudWidget
     {
         float d = p.Density;
         var top = list[0];
-        bool detail = top.Detail is { Length: > 0 } && area.Height >= HeroHeight(p, true) + TimeBar * d;
-        float heroH = Math.Min(area.Height, HeroHeight(p, detail) + TimeBar * d);
+        bool detail = top.Detail is { Length: > 0 } && area.Height >= HeroHeight(p, true) + _bar * d;
+        float heroH = Math.Min(area.Height, HeroHeight(p, detail) + _bar * d);
         float stack = list.Count > 1 && max > 1 ? StackHeight(p, list, max, area.Height - heroH) : 0;
         bool chips = stack <= 0 && list.Count > 1 && max > 1 && area.Height >= heroH + ChipRowHeight(p);
         float othersH = stack > 0 ? stack : chips ? ChipRowHeight(p) : 0;
@@ -206,15 +212,18 @@ internal sealed class AlertsWidget : HudWidget
         var (edge, _) = Level(p, top.Level);
         _fade = Entrance(p, v, top);
         float radius = Round(p, 6);
-        var card = new RectangleF(hero.X, hero.Y, hero.Width, hero.Height - TimeBar * d);
+        var card = new RectangleF(hero.X, hero.Y, hero.Width, hero.Height - _bar * d);
         CardBack(p, card, edge, top.Level, radius);
         var clip = p.ClipEnds(card, radius, true, true);
         Stripe(p, card, edge, 6 * d, top.Sticky ? Pulse(p, v, top) : 1);
         p.Unclip(clip);
-        var bar = new RectangleF(hero.X, card.Bottom, hero.Width, TimeBar * d);
-        p.Fill(bar, F(HudPalette.Alpha(p.P.Heading, 18)));
-        if (Remaining(v, top) is { } left) p.Fill(new RectangleF(bar.X, bar.Y, bar.Width * (float)left, bar.Height), F(edge));
-        else p.Fill(bar, F(HudPalette.Alpha(edge, 150)));
+        if (_timeLeft)
+        {
+            var bar = new RectangleF(hero.X, card.Bottom, hero.Width, _bar * d);
+            p.Fill(bar, F(HudPalette.Alpha(p.P.Heading, 18)));
+            if (Remaining(v, top) is { } left) p.Fill(new RectangleF(bar.X, bar.Y, bar.Width * (float)left, bar.Height), F(edge));
+            else p.Fill(bar, F(HudPalette.Alpha(edge, 150)));
+        }
         if (p.P.Night) p.Outline(new RectangleF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1, card.Height - 1), F(HudPalette.Alpha(edge, 200)), 1, radius);
         float x = card.X + 6 * d + 12 * d, w = Math.Max(0, card.Right - 12 * d - x);
         if (Repeats(top) is { } times)
@@ -337,7 +346,7 @@ internal sealed class AlertsWidget : HudWidget
             CardBack(p, r, edge, a.Level, radius);
             var clip = p.ClipEnds(r, radius, true, true);
             Stripe(p, r, edge, 5 * d, a.Sticky ? Pulse(p, v, a) : 1);
-            if (Remaining(v, a) is { } left)
+            if (_timeLeft && Remaining(v, a) is { } left)
                 p.Fill(new RectangleF(r.X, r.Bottom - 2 * d, r.Width * (float)left, 2 * d), F(HudPalette.Alpha(edge, 200)));
             p.Unclip(clip);
             float x = r.X + 5 * d + 12 * d, right = r.Right - 10 * d;
