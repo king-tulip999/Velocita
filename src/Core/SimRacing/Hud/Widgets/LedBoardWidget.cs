@@ -351,6 +351,8 @@ internal sealed class LedBoardWidget : HudWidget
         return (box, box.Width / LedBoard.Size);
     }
 
+    private static Color Neon(Color c) => c.GetSaturation() < 0.2f ? HudPalette.Mix(c, Color.White, 0.4) : HudPalette.Deep(c, 0.58f, 1f);
+
     private void Paint(HudPainter p, Color frame)
     {
         var b = p.Bounds;
@@ -383,6 +385,7 @@ internal sealed class LedBoardWidget : HudWidget
                     _ => Unlit,
                 };
                 if (_word[i] != LedDot.Off && _dots[i] == _word[i]) full = HudPalette.Mix(full, Color.White, 0.3);
+                if (full != Unlit) full = Neon(full);
                 float level = full == Unlit ? 0 : MathF.Round(_levels[i] * Levels) / Levels;
                 float cx = box.X + (x + 0.5f) * pitch, cy = box.Y + (y + 0.5f) * pitch;
                 if (level <= 0)
@@ -397,7 +400,8 @@ internal sealed class LedBoardWidget : HudWidget
                     p.Fill(RectangleF.FromLTRB(x0, y0, p.Snap(box.X + (x + 1) * pitch), p.Snap(box.Y + (y + 1) * pitch)), c);
                     continue;
                 }
-                if (level > 0.5f) p.Dot(cx, cy, r * 1.45f, HudPalette.Alpha(full, (int)(70 * (level - 0.5f) * 2)));
+                if (level > 0.5f) p.Dot(cx, cy, r * 2.1f, HudPalette.Alpha(full, (int)(45 * (level - 0.5f) * 2)));
+                if (level > 0.5f) p.Dot(cx, cy, r * 1.45f, HudPalette.Alpha(full, (int)(130 * (level - 0.5f) * 2)));
                 p.Dot(cx, cy, r, level >= 1 ? full : HudPalette.Mix(Unlit, full, level));
             }
     }

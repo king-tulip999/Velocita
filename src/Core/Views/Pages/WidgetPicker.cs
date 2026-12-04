@@ -3,7 +3,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Shapes;
 using Core.SimRacing.Hud;
 using Core.Theme;
 
@@ -22,7 +21,7 @@ internal sealed class WidgetPicker
     private readonly TextBox _search = Ui.Search(new TextBox { Tag = "Find a widget" });
     private readonly StackPanel _list = new();
     private readonly ScrollViewer _scroll;
-    private readonly UniformGrid _side = new() { Columns = 1 };
+    private readonly UniformGrid _side = new() { Columns = 1, VerticalAlignment = VerticalAlignment.Top };
     private readonly Image _image = new() { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly };
     private readonly TextBlock _name = TextFit.TipWhenTrimmed(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis });
     private readonly TextBlock _about = new() { TextWrapping = TextWrapping.Wrap };
@@ -146,7 +145,7 @@ internal sealed class WidgetPicker
         _list.Children.Clear();
         _sections.Clear();
         _cards.Clear();
-        int copies = Searching ? 1 : 3;
+        int copies = 1;
         for (int copy = 0; copy < copies; copy++)
             for (int c = 0; c < _groups.Count; c++)
             {
@@ -155,7 +154,7 @@ internal sealed class WidgetPicker
                 var head = Heading(group);
                 _list.Children.Add(head);
                 _sections.Add((copy, c, head));
-                var grid = new UniformGrid { Columns = 2, Margin = new Thickness(-1.5, 0, -1.5, 2) };
+                var grid = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
                 foreach (var def in group.Widgets) grid.Children.Add(Card(def, group.Colour));
                 _list.Children.Add(grid);
             }
@@ -175,18 +174,14 @@ internal sealed class WidgetPicker
         {
             int index = c;
             var group = _groups[c];
-            var dot = new Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-            dot.SetResourceReference(Shape.FillProperty, group.Colour);
-            var count = new TextBlock { Text = group.Widgets.Count.ToString(System.Globalization.CultureInfo.CurrentCulture), Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center };
-            var name = new TextBlock { Text = group.Name, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            var mark = new TextBlock { Text = ">", Style = Ui.Res<Style>("H2"), FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            mark.SetResourceReference(TextBlock.ForegroundProperty, group.Colour);
+            var name = new TextBlock { Text = group.Name.ToLowerInvariant(), Style = Ui.Res<Style>("H2"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             var row = new DockPanel();
-            DockPanel.SetDock(dot, Dock.Left);
-            DockPanel.SetDock(count, Dock.Right);
-            row.Children.Add(dot);
-            row.Children.Add(count);
+            DockPanel.SetDock(mark, Dock.Left);
+            row.Children.Add(mark);
             row.Children.Add(name);
-            var box = new Border { Child = row, Padding = new Thickness(12, 0, 10, 0), Margin = new Thickness(0, 0, 0, 6), MaxHeight = 46, BorderThickness = Hairline.Edges(), Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = Ui.Res<Style>("FocusRing") };
-            box.SetResourceReference(Border.CornerRadiusProperty, "R.Control");
+            var box = new Border { Child = row, Height = 38, Padding = new Thickness(10, 0, 10, 0), Margin = new Thickness(0, 0, 0, 2), Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = Ui.Res<Style>("FocusRing") };
             System.Windows.Automation.AutomationProperties.SetName(box, group.Name);
             box.MouseLeftButtonUp += (_, e) => { e.Handled = true; Jump(index); };
             box.KeyDown += (_, e) =>
@@ -207,20 +202,20 @@ internal sealed class WidgetPicker
         {
             var box = _sideRows[c];
             bool on = c == _category;
-            box.SetResourceReference(Border.BackgroundProperty, on ? "AccentSoft" : "Panel");
-            box.SetResourceReference(Border.BorderBrushProperty, on ? "Accent" : "InputEdge");
-            box.BorderThickness = on ? new Thickness(3, Hairline.Width, Hairline.Width, Hairline.Width) : Hairline.Edges();
+            if (on) box.SetResourceReference(Border.BackgroundProperty, "AccentSoft"); else box.Background = Brushes.Transparent;
+            box.SetResourceReference(Border.BorderBrushProperty, "Accent");
+            box.BorderThickness = new Thickness(on ? 3 : 0, 0, 0, 0);
             if (box.Child is DockPanel { Children: [_, _, TextBlock name] }) name.SetResourceReference(TextBlock.ForegroundProperty, on ? "Heading" : "TextMuted");
         }
     }
 
     private FrameworkElement Heading(AddWidgetCategory group)
     {
-        var name = new TextBlock { Text = group.Name, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+        var name = new TextBlock { Text = "# " + group.Name.ToLowerInvariant(), FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         name.SetResourceReference(TextBlock.ForegroundProperty, group.Colour);
-        var line = Hairline.Rule(new Border { Opacity = 0.4, VerticalAlignment = VerticalAlignment.Center });
-        line.SetResourceReference(Border.BackgroundProperty, group.Colour);
-        var head = new DockPanel { Margin = new Thickness(0, 7, 0, 3) };
+        var line = new Border { Height = Hairline.Width, VerticalAlignment = VerticalAlignment.Center };
+        line.SetResourceReference(Border.BackgroundProperty, "Line");
+        var head = new DockPanel { Margin = new Thickness(0, 12, 0, 4) };
         DockPanel.SetDock(name, Dock.Left);
         head.Children.Add(name);
         head.Children.Add(line);
@@ -229,18 +224,16 @@ internal sealed class WidgetPicker
 
     private FrameworkElement Card(HudWidgetDef def, string colour)
     {
-        var stripe = new Border { Width = 3, Margin = new Thickness(0, 1, 7, 1) };
-        stripe.SetResourceReference(Border.BackgroundProperty, colour);
-        stripe.SetResourceReference(Border.CornerRadiusProperty, "R.Tiny");
+        var mark = new TextBlock { Text = ">", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 8, 0) };
+        mark.SetResourceReference(TextBlock.ForegroundProperty, colour);
         var name = TextFit.TipWhenTrimmed(new TextBlock { Text = def.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         name.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
-        var about = TextFit.TipWhenTrimmed(new TextBlock { Text = def.Description, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
+        var about = new TextBlock { Text = def.Description, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 0) };
         var row = new DockPanel();
-        DockPanel.SetDock(stripe, Dock.Left);
-        row.Children.Add(stripe);
+        DockPanel.SetDock(mark, Dock.Left);
+        row.Children.Add(mark);
         row.Children.Add(new StackPanel { Children = { name, about } });
-        var card = new Border { Child = row, Padding = new Thickness(5, 3, 7, 3), Margin = new Thickness(1.5), BorderThickness = Hairline.Edges(), Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = Ui.Res<Style>("FocusRing") };
-        card.SetResourceReference(Border.CornerRadiusProperty, "R.Small");
+        var card = new Border { Child = row, Padding = new Thickness(8, 6, 8, 7), BorderThickness = Hairline.Edges(Sides.Bottom), Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = Ui.Res<Style>("FocusRing") };
         System.Windows.Automation.AutomationProperties.SetName(card, def.Name);
         card.MouseEnter += (_, _) => { if (_picked != def) card.SetResourceReference(Border.BackgroundProperty, "HoverRaised"); };
         card.MouseLeave += (_, _) => PaintCards();
@@ -264,8 +257,8 @@ internal sealed class WidgetPicker
         foreach (var (card, def, colour) in _cards)
         {
             bool on = def == _picked;
-            card.SetResourceReference(Border.BackgroundProperty, on ? colour + "Soft" : "Hover");
-            card.SetResourceReference(Border.BorderBrushProperty, on ? colour : "Line");
+            if (on) card.SetResourceReference(Border.BackgroundProperty, "AccentSoft"); else card.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            card.SetResourceReference(Border.BorderBrushProperty, "Line");
         }
     }
 
@@ -354,7 +347,7 @@ internal sealed class WidgetPicker
     {
         _category = category;
         PaintSide();
-        int copy = Searching ? 0 : 1;
+        int copy = 0;
         if (_sections.FirstOrDefault(s => s.Copy == copy && s.Category == category) is not { Head: { } head }) return;
         _quietUntil = Environment.TickCount64 + (long)JumpQuiet;
         Glide(Top(head));

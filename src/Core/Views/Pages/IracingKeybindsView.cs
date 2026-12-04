@@ -55,7 +55,7 @@ internal sealed class KeybindsBoard : StackPanel, ISearchFilter
 {
     private enum Filter { All, Set, Keyboard, NotSet, Changed, Wheel }
 
-    private const double RailWidth = 340, RowHeight = 36, SlotWidth = 26, GearWidth = 86;
+    private const double RailWidth = 352, RowHeight = 36, SlotWidth = 26, GearWidth = 86;
     private static string? _lastGroup;
 
     private readonly AppServices _app;
@@ -65,8 +65,8 @@ internal sealed class KeybindsBoard : StackPanel, ISearchFilter
     private readonly StackPanel _filters = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _rail = new();
     private readonly Border _pane = new();
-    private readonly TextBox _search = Ui.Search(new TextBox { Tag = "Search keybinds", Width = 300, VerticalAlignment = VerticalAlignment.Center });
-    private readonly HotkeyBox _findBox = new() { Placeholder = "Find a key", ForSearch = true, NumpadByPosition = true, Width = 150, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBox _search = Ui.Search(new TextBox { Tag = "Search keybinds", Width = 220, VerticalAlignment = VerticalAlignment.Center });
+    private readonly HotkeyBox _findBox = new() { Placeholder = "Find a key", ForSearch = true, NumpadByPosition = true, Width = 140, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _setNumber = SetNumber();
 
     private static TextBlock SetNumber()
@@ -570,7 +570,7 @@ internal sealed class KeybindsBoard : StackPanel, ISearchFilter
         }
         if (blocks.Count > 0)
         {
-            var columns = new MasonryPanel { MinColumnWidth = 340, MaxColumns = 2, Gap = 18, Stable = true, Margin = new Thickness(0, 12, 0, 0) };
+            var columns = new MasonryPanel { MinColumnWidth = 260, MaxColumns = 2, Gap = 18, Stable = true, Margin = new Thickness(0, 12, 0, 0) };
             bool titled = blocks.Count > 1 && blocks.Any(b => b.Title is not null);
             foreach (var (title, items) in blocks)
             {

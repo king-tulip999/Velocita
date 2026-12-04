@@ -703,14 +703,14 @@ internal sealed class HeadToHeadWidget : HudWidget
             var c = s.Piece[i];
             if (c.State == DuelState.None) continue;
             float h = Math.Max(1, (float)Math.Min(1, Math.Abs(c.Value) / PieceScale) * half);
-            var color = Math.Abs(c.Value) < PieceEven ? p.P.Faint : c.Value < 0 ? p.P.Good : p.P.Danger;
+            var color = Math.Abs(c.Value) < PieceEven ? p.P.Faint : c.Value < 0 ? (p.Terminal ? p.P.GoodText : p.P.Good) : p.Terminal ? p.P.DangerText : p.P.Danger;
             bool ghost = c.State == DuelState.Ghost;
-            if (ghost) color = HudPalette.Alpha(color, 72);
+            if (ghost) color = HudPalette.Alpha(color, p.Terminal ? 215 : 72);
             var bar = new RectangleF(r.X + i * bw + 1.5f * d, c.Value < 0 ? mid - h : mid + 1, Math.Max(1, bw - 3 * d), h);
             if (!ghost && h > 3 * d && Math.Abs(c.Value) >= PieceEven)
             {
                 p.Glow(bar, color, 2);
-                p.Fill(bar, HudPalette.Mix(color, p.PanelColor, 0.4), 2);
+                p.Fill(bar, p.Terminal ? color : HudPalette.Mix(color, p.PanelColor, 0.4), 2);
                 float tip = bar.Height * 0.6f;
                 p.Fill(c.Value < 0 ? new RectangleF(bar.X, bar.Y, bar.Width, tip) : new RectangleF(bar.X, bar.Bottom - tip, bar.Width, tip), color, 2);
             }
@@ -719,8 +719,16 @@ internal sealed class HeadToHeadWidget : HudWidget
         float cur = r.X + s.CurrentPiece * bw;
         p.Outline(new RectangleF(cur + 0.75f, r.Y + 0.75f, bw - 1.5f, r.Height - 1.5f), p.P.Heading, 1.5f, 2);
         float lh = p.LineHeight(p.Tiny);
-        p.Text(p.LabelText("You gain"), p.Tiny, p.P.GoodText, new RectangleF(r.X + 5 * d, r.Y + 2 * d, r.Width / 3, lh), HAlign.Left, VAlign.Center, false);
-        p.Text(p.LabelText("You lose"), p.Tiny, p.P.DangerText, new RectangleF(r.X + 5 * d, r.Bottom - 2 * d - lh, r.Width / 3, lh), HAlign.Left, VAlign.Center, false);
+        Tag(p, p.LabelText("You gain"), p.P.GoodText, r.X + 5 * d, r.Y + 2 * d, lh);
+        Tag(p, p.LabelText("You lose"), p.P.DangerText, r.X + 5 * d, r.Bottom - 2 * d - lh, lh);
+    }
+
+    private static void Tag(HudPainter p, string text, Color color, float x, float y, float lh)
+    {
+        float w = p.Measure(text, p.Tiny) + 6 * p.Density;
+        var box = new RectangleF(x - 3 * p.Density, y, w, lh);
+        p.Fill(box, p.Solid(p.PanelColor, 235));
+        p.Text(text, p.Tiny, color, new RectangleF(x, y, w, lh), HAlign.Left, VAlign.Center, false);
     }
 
     private void TurnLabels(HudPainter p, HudView v, RectangleF r)
@@ -909,8 +917,8 @@ internal sealed class HeadToHeadWidget : HudWidget
                 {
                     var c = s.Piece[i];
                     if (c.State == DuelState.None) continue;
-                    var color = Math.Abs(c.Value) < PieceEven ? p.P.Faint : c.Value < 0 ? p.P.Good : p.P.Danger;
-                    if (c.State == DuelState.Ghost) color = HudPalette.Alpha(color, 80);
+                    var color = Math.Abs(c.Value) < PieceEven ? p.P.Faint : c.Value < 0 ? (p.Terminal ? p.P.GoodText : p.P.Good) : p.Terminal ? p.P.DangerText : p.P.Danger;
+                    if (c.State == DuelState.Ghost) color = HudPalette.Alpha(color, p.Terminal ? 215 : 80);
                     g.DrawLines(p.FlatPen(color, w), lanes[i]);
                 }
             }

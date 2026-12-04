@@ -19,6 +19,8 @@ internal sealed class HudThemeSource : ThemeSource
     private readonly List<ThemeEntry> _entries = new();
     private readonly ThemeColors _custom;
     private ThemeColors _customAtStart;
+    private ThemeColors? _classic;
+    private readonly ThemeColors? _classicAtStart;
     private readonly HudPainter _painter = new();
     private System.Drawing.Bitmap? _bitmap;
     private PreviewSource? _preview;
@@ -30,7 +32,10 @@ internal sealed class HudThemeSource : ThemeSource
         _look = look;
         _custom = look.Colors == HudAppearance.CustomColors ? look.Custom.Copy() : HudThemes.StartingColors(look);
         _customAtStart = look.Custom.Copy();
+        _classic = look.Classic?.Copy();
+        _classicAtStart = look.Classic?.Copy();
         Add(HudAppearance.DefaultColors, "Default", ThemeEntry.BuiltIn, null);
+        Add(HudAppearance.ClassicColors, "Classic", ThemeEntry.BuiltIn, null);
         Add(HudAppearance.AppColors, "Same as the app theme", ThemeEntry.BuiltIn, null);
         Add(HudAppearance.CustomColors, "Custom", ThemeEntry.BuiltIn, null);
         foreach (var family in CustomPalette.Families)
@@ -52,7 +57,7 @@ internal sealed class HudThemeSource : ThemeSource
         _entries.Add(new ThemeEntry(id, name, group, part, ThemeHues.Of(Palette(id).Accent)));
     }
 
-    private HudPalette Palette(string id) => HudThemes.For(new HudAppearance { Colors = id, Custom = _custom });
+    private HudPalette Palette(string id) => HudThemes.For(new HudAppearance { Colors = id, Custom = _custom, Classic = _classic });
 
     private HudHost? Host => _app.Plugins.Find(PluginIds.SimRacing) is SimRacingPlugin { Hud: { } hud } ? hud : null;
 
@@ -143,7 +148,10 @@ internal sealed class HudThemeSource : ThemeSource
         var stack = new StackPanel { Width = width };
         foreach (var widget in new[] { _relative, _fuel })
         {
-            if (Render(widget, palette, width, pixels) is not { } image) continue;
+            _painter.ClassicPreview = entry.Id == HudAppearance.ClassicColors;
+            var image = Render(widget, palette, width, pixels);
+            _painter.ClassicPreview = null;
+            if (image is null) continue;
             stack.Children.Add(new Image { Source = image, Stretch = Stretch.None, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) });
         }
         if (stack.Children.Count == 0)
@@ -191,7 +199,43 @@ internal sealed class HudThemeSource : ThemeSource
 
     public override FrameworkElement? Options(ThemeEntry entry, Action changed)
     {
+        if (entry.Id == HudAppearance.ClassicColors) return ClassicOptions(changed);
         if (entry.Id != HudAppearance.CustomColors) return null;
+        return ColorRows(_custom, changed);
+    }
+
+    private static string Hex(System.Drawing.Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+
+    private static readonly ThemeColors ClassicSeeds = new()
+    {
+        Background = Hex(HudPalette.Classic.Bg), Edges = Hex(HudPalette.Classic.LineStrong), Text = Hex(HudPalette.Classic.Text),
+        Accent = Hex(HudPalette.Classic.Accent), Highlight = Hex(HudPalette.Classic.Highlight ?? HudPalette.Classic.Accent), Success = Hex(HudPalette.Classic.Good),
+        Warning = Hex(HudPalette.Classic.Warn), Error = Hex(HudPalette.Classic.Danger),
+    };
+
+    private FrameworkElement ClassicOptions(Action changed)
+    {
+        var host = new StackPanel();
+        void Build()
+        {
+            host.Children.Clear();
+            var choices = new List<Choice> { new(HudAppearance.ClassicColors, "Classic") };
+            choices.AddRange(HudThemes.Presets.Select(p => new Choice(p.Name, p.Name)));
+            host.Children.Add(Ui.FieldRow("Start from", Ui.Combo(choices, null, c =>
+            {
+                _classic = c.Id == HudAppearance.ClassicColors ? null : HudThemes.Seeds(c.Id)?.Copy();
+                changed();
+                Build();
+            }), 80));
+            var shown = _classic ?? ClassicSeeds.Copy();
+            host.Children.Add(ColorRows(shown, () => { _classic = shown; changed(); }));
+        }
+        Build();
+        return host;
+    }
+
+    private static StackPanel ColorRows(ThemeColors _custom, Action changed)
+    {
         var rows = new StackPanel();
         foreach (var (label, get, set) in new (string, Func<string>, Action<string>)[]
         {
@@ -207,7 +251,8 @@ internal sealed class HudThemeSource : ThemeSource
         return rows;
     }
 
-    public override bool Changed(ThemeEntry entry) => entry.Id != Applied || entry.Id == HudAppearance.CustomColors && !_custom.SameAs(_customAtStart);
+    public override bool Changed(ThemeEntry entry) => entry.Id != Applied || entry.Id == HudAppearance.CustomColors && !_custom.SameAs(_customAtStart)
+        || entry.Id == HudAppearance.ClassicColors && !(_classic is null ? _classicAtStart is null : _classicAtStart is not null && _classic.SameAs(_classicAtStart));
 
     public override void Apply(ThemeEntry entry)
     {
@@ -216,6 +261,7 @@ internal sealed class HudThemeSource : ThemeSource
             _look.Custom = _custom.Copy();
             _customAtStart = _custom.Copy();
         }
+        if (entry.Id == HudAppearance.ClassicColors) _look.Classic = _classic?.Copy();
         _look.Colors = entry.Id;
     }
 

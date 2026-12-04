@@ -53,6 +53,18 @@ internal sealed class HudPalette
     public static HudPalette Default { get; } = new HudPalette
     {
         Dark = true,
+        Bg = Hex(0x0F0F0F), Surface = Hex(0x1A1A1A), SurfaceAlt = Hex(0x232323), Text = Hex(0xE2E2E2), Heading = Hex(0xF5F5F5),
+        Muted = Hex(0xC4C4C4), Faint = Hex(0xA4A4A4), Line = Hex(0x323232), LineStrong = Hex(0x3A3A3A),
+        Accent = Hex(0xFF3B93), AccentText = Hex(0xFF3B93), AccentSoft = Hex(0x2E0E1D), OnAccent = Color.White,
+        Good = Hex(0x7FC48E), GoodText = Hex(0x9ED4A8), GoodSoft = Hex(0x24352A), Warn = Hex(0xE8B04A), WarnText = Hex(0xF2CC80), WarnSoft = Hex(0x3A3020),
+        Danger = Hex(0xE5484D), DangerText = Hex(0xF07C7F), DangerSoft = Hex(0x42201F), Slate = Hex(0x7A7A7A), Plum = Hex(0xA855F7),
+        Player = Hex(0x2E0E1D), PlayerText = Hex(0xFFFFFF), Highlight = Hex(0x2E0E1D), HighlightEdge = Hex(0xFF3B93), SoftBands = true,
+        InputTrack = Hex(0x2A2A2A), TraceBack = Hex(0x171717), InputTicks = Hex(0x444444), RedZone = Hex(0x4A1E22), MapTrack = Hex(0x6A6A6A),
+    };
+
+    public static HudPalette Classic { get; } = new HudPalette
+    {
+        Dark = true,
         Bg = Hex(0x1E1E1E), Surface = Hex(0x161616), SurfaceAlt = Hex(0x303030), Text = Hex(0xE2E2E2), Heading = Hex(0xF5F5F5),
         Muted = Hex(0xC4C4C4), Faint = Hex(0xA4A4A4), Line = Hex(0x333333), LineStrong = Hex(0x3C3C3C),
         Accent = Hex(0xDB156B), AccentText = Hex(0xF5559A), AccentSoft = Hex(0x3A3A3A), OnAccent = Color.White,
@@ -79,6 +91,21 @@ internal sealed class HudPalette
         }
         static int Byte(float v) => (int)Math.Round(Math.Clamp(v, 0, 1) * 255);
         return Color.FromArgb(c.A, Byte(Channel(pp, q, h + 1 / 3f)), Byte(Channel(pp, q, h)), Byte(Channel(pp, q, h - 1 / 3f)));
+    }
+
+    public HudPalette Vivid()
+    {
+        var v = (HudPalette)MemberwiseClone();
+        static Color Pop(Color c, float light) => c.GetSaturation() < 0.15f ? c : Deep(c, light, Math.Max(c.GetSaturation(), 0.9f));
+        v.Good = Pop(Good, 0.55f); v.GoodText = Pop(GoodText, 0.66f);
+        v.Warn = Pop(Warn, 0.56f); v.WarnText = Pop(WarnText, 0.68f);
+        v.Danger = Pop(Danger, 0.58f); v.DangerText = Pop(DangerText, 0.68f);
+        v.Fastest = Pop(Fastest, 0.66f); v.Plum = Pop(Plum, 0.64f);
+        v.Lapping = Pop(Lapping, 0.64f); v.Lapped = Pop(Lapped, 0.64f);
+        v.Attack = Pop(Attack, 0.62f); v.Defend = Pop(Defend, 0.58f);
+        v.ThrottleInput = Pop(ThrottleInput, 0.55f); v.BrakeInput = Pop(BrakeInput, 0.58f);
+        v.ClutchInput = Pop(ClutchInput, 0.62f); v.AbsInput = Pop(AbsInput, 0.58f);
+        return v;
     }
 
     public static Color On(Color bg) => 0.2126 * Lin(bg.R) + 0.7152 * Lin(bg.G) + 0.0722 * Lin(bg.B) > 0.22 ? Color.FromArgb(0x12, 0x12, 0x12) : Color.White;
@@ -240,7 +267,10 @@ internal sealed class HudPainter : IDisposable
     {
         _g = g;
         P = palette;
+        Terminal = TerminalLook && ClassicPreview != true;
+        if (Terminal) P = palette = VividOf(palette);
         _basePalette = palette;
+        look = Terminal ? TerminalOf(look) : look.Corner == 0 ? ClassicOf(look) : look;
         Look = look;
         float textScale = look.FontScale / 100f;
         if (Math.Abs(textScale - _textScale) > 0.001f) { ClearFonts(); _textScale = textScale; }
@@ -281,6 +311,15 @@ internal sealed class HudPainter : IDisposable
 
     private HudPalette _basePalette = HudPalette.Default;
 
+    private HudPalette? _vividFrom, _vivid;
+
+    private HudPalette VividOf(HudPalette palette)
+    {
+        if (ReferenceEquals(palette, _vividFrom) && _vivid is not null) return _vivid;
+        _vividFrom = palette;
+        return _vivid = palette.Vivid();
+    }
+
     private HudFace _face = HudFonts.Face(HudFonts.Saira);
 
     public string FaceId => _face.Id;
@@ -298,8 +337,111 @@ internal sealed class HudPainter : IDisposable
     public void UseWidget(HudWidgetConfig config)
     {
         P = _basePalette;
-        UseFace(config.Font ?? Look.Font);
+        UseFace(Terminal ? HudFonts.Mono : config.Font ?? Look.Font);
     }
+
+    public static bool TerminalLook { get; set; }
+
+    public bool Terminal { get; private set; }
+
+    public bool? ClassicPreview { get; set; }
+
+    private readonly HudAppearance _classicLook = new();
+
+    private HudAppearance ClassicOf(HudAppearance look)
+    {
+        var t = _classicLook;
+        t.Colors = look.Colors;
+        t.Custom = look.Custom;
+        t.Classic = look.Classic;
+        t.Background = look.Background;
+        t.FontScale = look.FontScale;
+        t.Density = look.Density;
+        t.ReducedMotion = look.ReducedMotion;
+        t.Corner = 8;
+        t.Outline = look.Outline;
+        t.Font = look.Font;
+        return t;
+    }
+
+    private readonly HudAppearance _terminalLook = new();
+
+    private HudAppearance TerminalOf(HudAppearance look)
+    {
+        var t = _terminalLook;
+        t.Colors = look.Colors;
+        t.Custom = look.Custom;
+        t.Background = look.Background;
+        t.FontScale = look.FontScale;
+        t.Density = look.Density;
+        t.ReducedMotion = look.ReducedMotion;
+        t.Corner = 0;
+        t.Outline = false;
+        t.Font = HudFonts.Mono;
+        return t;
+    }
+
+    public void Plate(RectangleF r)
+    {
+        r = Snap(r);
+        if (r.Width <= 1 || r.Height <= 1) return;
+        if (PanelAlpha > 0) FillFresh(Brush(HudPalette.Alpha(PanelColor, PanelAlpha)), r);
+        PanelEdge(r);
+    }
+
+    private void PanelEdge(RectangleF r)
+    {
+        int edge = Math.Min(210, PanelAlpha);
+        if (edge <= 0) return;
+        Painted(r, 1);
+        var pen = Pen(HudPalette.Alpha(HudPalette.Mix(P.LineStrong, P.Muted, 0.35), edge), 1);
+        var t = _g.TransformElements;
+        float l = MathF.Floor((t.M31 + r.Left * t.M11)) + 0.5f, top = MathF.Floor((t.M32 + r.Top * t.M22)) + 0.5f;
+        float rt = MathF.Ceiling((t.M31 + r.Right * t.M11)) - 0.5f, b = MathF.Ceiling((t.M32 + r.Bottom * t.M22)) - 0.5f;
+        _g.ResetTransform();
+        _g.DrawRectangle(pen, l, top, rt - l, b - top);
+        _g.TransformElements = t;
+    }
+
+    private Pen? _bandPen;
+    private int _bandArgb;
+
+    public void TerminalBand(RectangleF r, string label, Color ink, string? pattern)
+    {
+        r = Snap(r);
+        FillFresh(Brush(HudPalette.Alpha(PanelColor, Math.Max(PanelAlpha, 220))), r);
+        if (_bandPen is null || _bandArgb != ink.ToArgb())
+        {
+            _bandPen?.Dispose();
+            _bandArgb = ink.ToArgb();
+            _bandPen = new Pen(ink, 1) { DashPattern = new[] { 3f, 3f } };
+        }
+        var t = _g.TransformElements;
+        float l = MathF.Floor(t.M31 + r.Left * t.M11) + 0.5f, top = MathF.Floor(t.M32 + r.Top * t.M22) + 0.5f;
+        float rt = MathF.Ceiling(t.M31 + r.Right * t.M11) - 0.5f, b = MathF.Ceiling(t.M32 + r.Bottom * t.M22) - 0.5f;
+        _g.ResetTransform();
+        _g.DrawRectangle(_bandPen, l, top, rt - l, b - top);
+        _g.TransformElements = t;
+
+        var font = Font(12.5f, true);
+        string text = Caps(label);
+        float open = Measure("[ ", font), close = Measure(" ]", font), mid = Measure(text, font);
+        float whole = open + mid + close, x = r.X + (r.Width - whole) / 2;
+        Text("[ ", font, P.Muted, new RectangleF(x, r.Y, open + 1, r.Height), HAlign.Left, VAlign.Center, false);
+        Text(text, font, ink, new RectangleF(x + open, r.Y, mid + 2, r.Height), HAlign.Left, VAlign.Center, false);
+        Text(" ]", font, P.Muted, new RectangleF(x + open + mid, r.Y, close + 1, r.Height), HAlign.Left, VAlign.Center, false);
+        if (pattern is null) return;
+        var small = Font(11f, true);
+        float cell = Measure(pattern, small), pad = 8;
+        if (cell <= 0) return;
+        int n = (int)MathF.Floor((x - r.X - 2 * pad) / cell);
+        if (n < 1) return;
+        string run = string.Concat(Enumerable.Repeat(pattern, n));
+        var dim = HudPalette.Alpha(ink, 150);
+        Text(run, small, dim, new RectangleF(r.X + pad, r.Y, n * cell + 2, r.Height), HAlign.Left, VAlign.Center, false);
+        Text(run, small, dim, new RectangleF(r.Right - pad - n * cell - 2, r.Y, n * cell + 2, r.Height), HAlign.Right, VAlign.Center, false);
+    }
+
 
     public int? Background { get; set; }
 
@@ -511,6 +653,12 @@ internal sealed class HudPainter : IDisposable
         _panelBottom = Math.Max(_panelBottom, bottom);
         if (FillHeight && _lastPanelBottom > 0 && Math.Abs(bottom - _lastPanelBottom) < 1 && Bounds.Bottom - r.Bottom > 1)
             r = RectangleF.FromLTRB(r.Left, r.Top, r.Right, Bounds.Bottom);
+        if (Terminal)
+        {
+            if (alpha > 0) FillFresh(Brush(HudPalette.Alpha(PanelColor, alpha)), r);
+            PanelEdge(r);
+            return;
+        }
         if (radius <= 0.5f)
         {
             if (alpha > 0) FillFresh(PanelBrush(r.Y, r.Height, alpha), r);
@@ -518,16 +666,70 @@ internal sealed class HudPainter : IDisposable
             PanelSheen(r, alpha, 0);
             return;
         }
-        var path = Shape(new SizeF(r.Width - 1, r.Height - 1), radius);
+        var shape = new SizeF(r.Width - 1, r.Height - 1);
+        var path = Shape(shape, radius);
         float ox = r.X + 0.5f, oy = r.Y + 0.5f;
         G.TranslateTransform(ox, oy);
-        if (alpha > 0) G.FillPath(PanelBrush(0, r.Height - 1, alpha), path);
-        if (Look.Outline)
+        Color? outline = Look.Outline ? HudPalette.Alpha(P.LineStrong, Math.Max(60, alpha * 2 / 3)) : null;
+        if (!StampPanel(path, shape, radius, alpha, outline))
         {
-            G.DrawPath(Pen(HudPalette.Alpha(P.LineStrong, Math.Max(60, alpha * 2 / 3)), 1), path);
+            if (alpha > 0) G.FillPath(PanelBrush(0, shape.Height, alpha), path);
+            if (outline is { } line) G.DrawPath(Pen(line, 1), path);
         }
         G.TranslateTransform(-ox, -oy);
         PanelSheen(r, alpha, radius);
+    }
+
+    private readonly record struct StampKey(float W, float H, float Radius, int Alpha, int Top, int Bottom, int Outline, float Scale, float X, float Y);
+
+    private const int MaxStamps = 16;
+    private readonly Dictionary<StampKey, Bitmap?> _stamps = new();
+
+    private bool StampPanel(GraphicsPath path, SizeF shape, float radius, int alpha, Color? outline)
+    {
+        var t = _g.TransformElements;
+        if (t.M12 != 0 || t.M21 != 0 || t.M11 != t.M22 || t.M11 <= 0) return false;
+        float s = t.M11;
+        int margin = (int)MathF.Ceiling(s) + 2;
+        int ix = (int)MathF.Floor(t.M31) - margin, iy = (int)MathF.Floor(t.M32) - margin;
+        float fx = t.M31 - ix, fy = t.M32 - iy;
+        var key = new StampKey(MathF.Round(shape.Width, 1), MathF.Round(shape.Height, 1), MathF.Round(radius, 1), alpha,
+            HudPalette.Alpha(PanelTop, alpha).ToArgb(), HudPalette.Alpha(PanelColor, alpha).ToArgb(), outline?.ToArgb() ?? 0, s, fx, fy);
+        if (!_stamps.TryGetValue(key, out var stamp))
+        {
+            if (_stamps.Count >= MaxStamps) ClearStamps();
+            _stamps[key] = null;
+            return false;
+        }
+        if (stamp is null)
+        {
+            int w = (int)MathF.Ceiling(shape.Width * s + fx) + margin, h = (int)MathF.Ceiling(shape.Height * s + fy) + margin;
+            stamp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            using (var sg = Graphics.FromImage(stamp))
+            {
+                sg.SmoothingMode = _g.SmoothingMode;
+                sg.PixelOffsetMode = _g.PixelOffsetMode;
+                sg.CompositingQuality = _g.CompositingQuality;
+                sg.TranslateTransform(fx, fy);
+                sg.ScaleTransform(s, s);
+                if (alpha > 0) sg.FillPath(PanelBrush(0, shape.Height, alpha), path);
+                if (outline is { } line) sg.DrawPath(Pen(line, 1), path);
+            }
+            _stamps[key] = stamp;
+        }
+        var interpolation = _g.InterpolationMode;
+        _g.ResetTransform();
+        _g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        _g.DrawImage(stamp, new Rectangle(ix, iy, stamp.Width, stamp.Height), 0, 0, stamp.Width, stamp.Height, GraphicsUnit.Pixel);
+        _g.InterpolationMode = interpolation;
+        _g.TransformElements = t;
+        return true;
+    }
+
+    private void ClearStamps()
+    {
+        foreach (var stamp in _stamps.Values) stamp?.Dispose();
+        _stamps.Clear();
     }
 
     private readonly Dictionary<(float, float, int, int), LinearGradientBrush> _panelBrushes = new();
@@ -630,6 +832,12 @@ internal sealed class HudPainter : IDisposable
     public void Gradient(RectangleF r, Color from, Color to, float radius = 0)
     {
         if (r.Width <= 0 || r.Height <= 0) return;
+        if (Terminal)
+        {
+            if (Math.Min(from.A, to.A) < Math.Max(from.A, to.A) / 4) return;
+            Fill(r, HudPalette.Mix(from, to, 0.5));
+            return;
+        }
         var key = (from.ToArgb(), to.ToArgb());
         if (!_gradients.TryGetValue(key, out var brush))
         {
@@ -679,6 +887,7 @@ internal sealed class HudPainter : IDisposable
 
     private GraphicsPath Shape(SizeF size, float radius)
     {
+        if (Terminal) radius = 0;
         var key = (MathF.Round(size.Width, 1), MathF.Round(size.Height, 1), MathF.Round(radius, 1));
         if (_shapes.TryGetValue(key, out var path)) return path;
         if (_shapes.Count >= MaxCached) { foreach (var s in _shapes.Values) s.Dispose(); _shapes.Clear(); }
@@ -731,6 +940,13 @@ internal sealed class HudPainter : IDisposable
 
     public void Bar(RectangleF r, double value, Color fill, Color? track = null)
     {
+        if (Terminal)
+        {
+            Fill(r, track ?? HudPalette.Alpha(P.LineStrong, 110));
+            float lw = (float)(Math.Clamp(value, 0, 1) * r.Width);
+            if (lw > 0.5f) Fill(new RectangleF(r.X, r.Y, lw, r.Height), fill);
+            return;
+        }
         float radius = Corner(Math.Min(3, r.Height / 2));
         Fill(r, track ?? HudPalette.Alpha(P.LineStrong, 110), radius);
         float w = (float)(Math.Clamp(value, 0, 1) * r.Width);
@@ -742,13 +958,19 @@ internal sealed class HudPainter : IDisposable
 
     public void Glow(RectangleF r, Color c, float radius = 0)
     {
-        if (!P.Dark || ReducedGlow) return;
+        if (!P.Dark || ReducedGlow || Terminal) return;
         Fill(r.Inflated(2, 2), HudPalette.Alpha(c, 26), radius + 2);
         Fill(r.Inflated(1, 1), HudPalette.Alpha(c, 46), radius + 1);
     }
 
     public void YouRow(RectangleF row)
     {
+        if (Terminal)
+        {
+            Fill(row, Solid(HudPalette.Mix(PanelColor, P.Accent, 0.22), 240));
+            Fill(new RectangleF(row.X, row.Y, 3, row.Height), P.Accent);
+            return;
+        }
         var deep = HudPalette.Deep(P.RowTint, 0.25f, 0.8f);
         var left = Solid(HudPalette.Mix(deep, P.Player, 0.45), 240);
         var right = Solid(HudPalette.Mix(deep, PanelColor, 0.3), 240);
@@ -759,12 +981,18 @@ internal sealed class HudPainter : IDisposable
 
     public void LitFill(RectangleF r, Color c, float radius = 0)
     {
-        if (r.Width < 6) { Fill(r, c, radius); return; }
+        if (r.Width < 6 || Terminal) { Fill(r, c, radius); return; }
         Gradient(r, HudPalette.Mix(c, Color.Black, 0.32), c, radius);
     }
 
     public void Pill(RectangleF r, string text, Color bg, Font font, Color? fg = null)
     {
+        if (Terminal)
+        {
+            Outline(r, bg);
+            Text(text, font, P.Dark ? HudPalette.Mix(bg, Color.White, 0.25) : bg, r, HAlign.Center, VAlign.Center);
+            return;
+        }
         Fill(r, bg, Corner(Math.Min(4, r.Height / 2)));
         Text(text, font, fg ?? HudPalette.On(bg), r, HAlign.Center, VAlign.Center);
     }
@@ -1018,6 +1246,7 @@ internal sealed class HudPainter : IDisposable
         TitleBand(r);
         var inner = r.Inflated(-8 * Density, 0);
         var font = LabelFont(11f);
+        if (Terminal) { TerminalTitle(r, inner, font, title, right, rightColor); return; }
         Mark(inner.X, r.Y + r.Height / 2);
         float x = inner.X + MarkSize + 6 * Density;
         string text = Caps(title);
@@ -1027,8 +1256,23 @@ internal sealed class HudPainter : IDisposable
         if (right is not null) Text(right, Small, rightColor ?? P.Muted, new RectangleF(x + titleW + 6, inner.Y, Math.Max(0, inner.Right - x - titleW - 6), inner.Height), HAlign.Right, VAlign.Center);
     }
 
+    private void TerminalTitle(RectangleF r, RectangleF inner, Font font, string title, string? right, Color? rightColor)
+    {
+        string text = Caps(title);
+        float open = Measure("[ ", font), close = Measure(" ]", font);
+        float room = Math.Max(0, inner.Width - open - close);
+        float titleW = Math.Min(Measure(text, font) + 2, room * (right is null ? 1 : 0.62f));
+        float x = inner.X;
+        Text("[ ", font, P.Muted, new RectangleF(x, inner.Y, open + 1, inner.Height), HAlign.Left, VAlign.Center, false);
+        Text(text, font, P.AccentText, new RectangleF(x + open, inner.Y, titleW, inner.Height), HAlign.Left, VAlign.Center);
+        Text(" ]", font, P.Muted, new RectangleF(x + open + titleW, inner.Y, close + 1, inner.Height), HAlign.Left, VAlign.Center, false);
+        float used = open + titleW + close + 6 * Density;
+        if (right is not null) Text(right, Small, rightColor ?? P.Muted, new RectangleF(x + used, inner.Y, Math.Max(0, inner.Width - used), inner.Height), HAlign.Right, VAlign.Center);
+    }
+
     public void TitleBand(RectangleF r)
     {
+        if (Terminal) { if (PanelAlpha >= 40) Line(r.X, r.Bottom - 0.5f, r.Right, r.Bottom - 0.5f, HudPalette.Alpha(P.LineStrong, 200), 1); return; }
         if (PanelAlpha < 40 || r.Width < 40) return;
         var state = ClipEnds(r, Look.Corner, true, false);
         float w = MathF.Round(r.Width * 0.5f);
@@ -1138,7 +1382,7 @@ internal sealed class HudPainter : IDisposable
         var key = (text, px);
         if (_display.TryGetValue(key, out var known)) return known;
         if (_display.Count >= MaxCached) { foreach (var x in _display.Values) x.Path.Dispose(); _display.Clear(); }
-        var path = new GraphicsPath();
+        var path = new GraphicsPath(FillMode.Winding);
         path.AddString(text, _face.DisplayFamily, (int)_face.DisplayStyle, px, PointF.Empty, StringFormat.GenericTypographic);
         var box = path.GetBounds();
         if (box.Width <= 0 || box.Height <= 0) box = new RectangleF(0, 0, Math.Max(1, text.Length * px * 0.5f), px * 0.7f);
@@ -1189,6 +1433,7 @@ internal sealed class HudPainter : IDisposable
     public void Dispose()
     {
         ClearFonts();
+        ClearStamps();
         foreach (var x in _display.Values) x.Path.Dispose();
         foreach (var b in _brushes.Values) b.Dispose();
         foreach (var p in _pens.Values) p.Dispose();

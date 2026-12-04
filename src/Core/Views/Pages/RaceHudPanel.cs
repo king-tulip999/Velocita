@@ -14,7 +14,7 @@ namespace Core.Views.Pages;
 
 internal sealed partial class RaceHudWidgets
 {
-    private const double WellPad = 8, WellMinHeight = 160, PreviewShare = 0.85, SettingsMin = 380, StackBelowWidth = 820;
+    private const double WellPad = 8, WellMinHeight = 160, PreviewShare = 1.2, SettingsMin = 470, StackBelowWidth = 820;
 
     internal readonly record struct PanelTarget(string? SettingId, string? Key, string? Id, string? Tab = null);
 
@@ -78,11 +78,11 @@ internal sealed partial class RaceHudWidgets
             Def = def, W = w, Frame = _section.Preview.Race.Frame, KnownClasses = S.KnownClasses,
             Set = values => SetValues(w, def, values), Rebuild = Fill, Pictures = (id, choices) => Pictures(w, def, id, choices),
         };
-        _preview = new Image { Stretch = Stretch.None, RenderTransform = _previewNudge };
+        _preview = new LiveImage { Stretch = Stretch.None, RenderTransform = _previewNudge };
         RenderOptions.SetBitmapScalingMode(_preview, BitmapScalingMode.NearestNeighbor);
         _previewMarks = new Canvas { IsHitTestVisible = false };
         _previewEdge = Hairline.Frame(new Border { Margin = new Thickness(-1), IsHitTestVisible = false, SnapsToDevicePixels = true });
-        _previewEdge.SetResourceReference(Border.BorderBrushProperty, "LineStrong");
+        _previewEdge.Visibility = Visibility.Collapsed;
         _previewHighlight = new Canvas { IsHitTestVisible = false };
         var previewHost = new Grid
         {
@@ -90,7 +90,7 @@ internal sealed partial class RaceHudWidgets
             Background = Brushes.Transparent, Children = { _preview, _previewEdge, _previewHighlight, _previewMarks },
         };
         _previewHost = previewHost;
-        HookPreviewDrag(previewHost, w);
+        if (!IsCustom(w)) HookPreviewDrag(previewHost, w);
         var scroll = new ScrollViewer
         {
             Content = previewHost, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -108,7 +108,7 @@ internal sealed partial class RaceHudWidgets
         _well.Background = Brushes.Transparent;
 
         var title = new TextBlock { Text = "Preview", Style = Ui.Res<Style>("H3"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-        _previewNote = new TextBlock { Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
+        _previewNote = TextFit.TipWhenTrimmed(new TextBlock { Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Right, Margin = new Thickness(10, 0, 0, 0) });
         _previewHidden = Ui.IconText("I.EyeOff", new TextBlock { Text = "Hidden in game", Style = Ui.Res<Style>("Caption") }, "TextMuted");
         _previewHidden.VerticalAlignment = VerticalAlignment.Center;
         _previewHidden.Margin = new Thickness(0, 0, 10, 0);
@@ -135,6 +135,8 @@ internal sealed partial class RaceHudWidgets
             _previewActualSize = i == 1;
             DrawPreview(w);
         }, "hudpreviewzoom");
+        zoom.VerticalAlignment = VerticalAlignment.Center;
+        zoom.Margin = new Thickness(4, 0, 0, 0);
         zoom.ToolTip = "Fit the preview to this panel, or show it at the size it's drawn in game";
         var pause = Ui.IconButton(_previewPaused ? "I.Play" : "I.Pause", _previewPaused ? "Play the sample race" : "Pause the sample race", () => { }, "QuietIconButton");
         pause.VerticalAlignment = VerticalAlignment.Center;
@@ -147,15 +149,17 @@ internal sealed partial class RaceHudWidgets
             System.Windows.Automation.AutomationProperties.SetName(pause, (string)pause.ToolTip);
         };
         _previewPause = pause;
-        var tools = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), Children = { _previewSource, zoom, pause } };
-        var heading = new StackPanel { Children = { head, _previewNote, tools } };
-        var headBar = new Border { Padding = new Thickness(14, 10, 10, 2), Child = heading };
+        var toolButtons = new StackPanel { Orientation = Orientation.Horizontal, Children = { _previewSource, zoom, pause } };
+        DockPanel.SetDock(toolButtons, Dock.Left);
+        var tools = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = true, Children = { toolButtons, _previewNote } };
+        var heading = new StackPanel { Children = { head, tools } };
+        var headBar = new Tile { Style = Ui.Res<Style>("Inset"), Padding = new Thickness(14, 10, 10, 10), Child = heading, Margin = new Thickness(0, 0, 0, Ui.PanelSpacing) };
 
         var body = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(headBar, Dock.Top);
         body.Children.Add(headBar);
         body.Children.Add(_well);
-        var card = new Tile { Style = Ui.Res<Style>("Inset"), Padding = new Thickness(0), ClipToBounds = true, Child = body };
+        var card = new Border { Child = body };
         _previewWell = card;
         return card;
     }
@@ -185,6 +189,8 @@ internal sealed partial class RaceHudWidgets
             ShowTab();
             if (Motion.Flourish && _tabBody is { } shown) Motion.FadeIn(shown);
         }, "hudtab", compact: true);
+        _tabStrip.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _tabStrip.Margin = new Thickness(0, 0, 10, 0);
         _settings!.Child = new StackPanel { Children = { _tabStrip, _tabBody } };
         ShowTab();
     }
@@ -224,6 +230,7 @@ internal sealed partial class RaceHudWidgets
         var tabs = new List<EditorTab>();
         foreach (var page in editor.Pages.Where(p => !commonTabs.Contains(p) && Shows(p)))
             tabs.Add(new EditorTab(page, WidgetGroups(page)));
+        if (IsCustom(w)) tabs.Add(PartsEditorTab(w));
         foreach (var tab in commonTabs)
             tabs.Add(new EditorTab(tab, common.Where(c => c.Tab == tab).Select(c => new EditorGroup(c.Title, c.Rows, Array.Empty<string>())).Concat(WidgetGroups(tab)).ToList()));
         return tabs.OrderBy(t => TabRank(t.Title)).ToList();
@@ -231,9 +238,10 @@ internal sealed partial class RaceHudWidgets
 
     private static int TabRank(string title) => title switch
     {
+        PartsTab => -1,
         "Display" => 0,
         "Visibility" => 1,
-        "Header and footer" => 3,
+        "Bars" => 3,
         "Sections" => 4,
         "Placement" => 5,
         _ => 2,
@@ -298,6 +306,14 @@ internal sealed partial class RaceHudWidgets
         }
         _pin = (target.SettingId, target.Key is { } k && target.Id is { } id ? (k, id) : null);
         Highlight(_pin.Setting, _pin.Item);
+        if (_pin.Item is { } pinned)
+        {
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(() =>
+            {
+                if (_lit.FirstOrDefault(l => l.Setting == _pin.Setting && l.Key == pinned.Key && l.Id == pinned.Id).Box is { } lit) lit.BringIntoView();
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
         if (target.SettingId is { } setting && _rows.FirstOrDefault(r => string.Equals(r.Setting.Id, setting, StringComparison.OrdinalIgnoreCase)).Row is { } row)
             row.Dispatcher.BeginInvoke(() => row.BringIntoView(), System.Windows.Threading.DispatcherPriority.Loaded);
     }
@@ -368,6 +384,7 @@ internal sealed partial class RaceHudWidgets
                     RebuildTab();
                 });
                 string key = lanes[lane].Key;
+                tick = Lights(new Border { Child = tick, BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(6, 0, 4, 0), Background = Brushes.Transparent, BorderBrush = Brushes.Transparent }, setting.Id, key, id);
                 tick.MouseEnter += (_, _) => Highlight(setting.Id, (key, id));
                 tick.MouseLeave += (_, _) => { if (_hoverSetting == setting.Id) Highlight(setting.Id, laneMark); };
                 ticks.Add(tick);
@@ -394,7 +411,7 @@ internal sealed partial class RaceHudWidgets
             for (int i = 0; i < blocks.Count; i++)
             {
                 var stack = new StackPanel { Margin = new Thickness(0, i < columns ? 0 : 10, 0, 0) };
-                if (blocks[i].Item1 is { } title) stack.Children.Add(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), Margin = new Thickness(0, 0, 0, 4) });
+                if (blocks[i].Item1 is { } title) stack.Children.Add(TerminalFx.Prompted(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), Margin = new Thickness(0, 0, 0, 4) }));
                 foreach (var tick in blocks[i].Item2)
                 {
                     if (tick.Parent is Panel old) old.Children.Remove(tick);

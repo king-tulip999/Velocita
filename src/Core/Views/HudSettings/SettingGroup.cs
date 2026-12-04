@@ -18,7 +18,7 @@ internal sealed class SettingGroup : StackPanel
         _body.Child = _rows;
         if (title is not null && !foldable)
         {
-            Children.Add(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), Margin = new Thickness(5, 9, 0, 6) });
+            Children.Add(TerminalFx.Prompted(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), Margin = new Thickness(5, 9, 0, 6) }));
             open = true;
         }
         else if (title is not null)
@@ -27,7 +27,7 @@ internal sealed class SettingGroup : StackPanel
             _chevron.SetResourceReference(Control.ForegroundProperty, "TextMuted");
             var line = new DockPanel { LastChildFill = true };
             line.Children.Add(_chevron);
-            line.Children.Add(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), VerticalAlignment = VerticalAlignment.Center });
+            line.Children.Add(TerminalFx.Prompted(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), VerticalAlignment = VerticalAlignment.Center }));
             var bar = new Button { Style = Ui.Res<Style>("QuietButton"), Content = line, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(5, 6, 8, 6), Margin = new Thickness(0, 3, 0, 0) };
             ClickGuard.SetAllowRepeat(bar, true);
             System.Windows.Automation.AutomationProperties.SetName(bar, title);

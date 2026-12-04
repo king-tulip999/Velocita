@@ -31,10 +31,23 @@ internal sealed partial class InputsWidget
         return new SizeF(Math.Max(60, dial + content), h);
     }
 
+    private float _traceW = DialTraceW;
+
     private void DrawDial(HudPainter p, HudView v, in Live live, bool traceOnly)
     {
         var extras = traceOnly ? Array.Empty<string>() : v.Options.Columns("extras");
         var size = traceOnly ? BareSize(_on) : DialSize(_on, extras.Count > 0);
+        _traceW = DialTraceW;
+        var b = p.Bounds;
+        if (_on.TraceGraph && b.Height > 0)
+        {
+            float spare = b.Width * (size.Height + Pad * 2) / b.Height - (size.Width + Pad * 2);
+            if (spare > 0)
+            {
+                _traceW += spare;
+                size = new SizeF(size.Width + spare, size.Height);
+            }
+        }
         Fit(p, size.Width + Pad * 2, size.Height + Pad * 2);
         p.Panel();
         _ox += S(Pad);
@@ -81,14 +94,14 @@ internal sealed partial class InputsWidget
             if (rpmBar) ShiftLights(p, live, parts[0], DialLights, S(3));
         }
         float pedalsW = traceOnly ? 0 : DialPedalsW(_on);
-        RectangleF trace = new(main.X, main.Y, S(DialTraceW), main.Height), pedals = new(main.X, main.Y, S(pedalsW), main.Height);
+        RectangleF trace = new(main.X, main.Y, S(_traceW), main.Height), pedals = new(main.X, main.Y, S(pedalsW), main.Height);
         if (_on.TraceGraph && pedalsW > 0)
         {
             Span<RectangleF> boxes = stackalloc RectangleF[2];
             Span<float> sizes = stackalloc float[2];
-            sizes[0] = S(DialTraceW);
+            sizes[0] = S(_traceW);
             sizes[1] = S(pedalsW);
-            p.Arrange(v, "inputs.dial.row", new RectangleF(main.X, main.Y, S(DialTraceW + 8 + pedalsW), main.Height), true, S(8), DialRowParts, sizes, boxes);
+            p.Arrange(v, "inputs.dial.row", new RectangleF(main.X, main.Y, S(_traceW + 8 + pedalsW), main.Height), true, S(8), DialRowParts, sizes, boxes);
             trace = boxes[0];
             pedals = boxes[1];
         }
@@ -130,9 +143,10 @@ internal sealed partial class InputsWidget
 
     private void DialGraph(HudPainter p, RectangleF r, double now)
     {
-        bool glow = p.P.Dark && !p.ReducedGlow;
-        if (_throttle) Area(p, r, now, TraceSeconds, 0, HudPalette.Alpha(p.P.ThrottleInput, p.P.Night ? 28 : 50));
-        if (_brake) Area(p, r, now, TraceSeconds, 1, HudPalette.Alpha(p.P.BrakeInput, 60));
+        bool glow = p.P.Dark && !p.ReducedGlow && !p.Terminal;
+        if (p.Terminal) TerminalGrid(p, r);
+        else if (_throttle) Area(p, r, now, TraceSeconds, 0, HudPalette.Alpha(p.P.ThrottleInput, p.P.Night ? 28 : 50));
+        if (_brake && !p.Terminal) Area(p, r, now, TraceSeconds, 1, HudPalette.Alpha(p.P.BrakeInput, 60));
         if (_steering) Lines(p, r, now, TraceSeconds, 3, HudPalette.Alpha(p.P.SteerInput, 210), null, S(2f));
         if (_clutch) Lines(p, r, now, TraceSeconds, 2, p.P.ClutchInput, null, S(1.6f));
         if (_brake)
@@ -144,6 +158,22 @@ internal sealed partial class InputsWidget
         {
             if (glow) Lines(p, r, now, TraceSeconds, 0, HudPalette.Alpha(p.P.ThrottleInput, 60), null, S(5f));
             Lines(p, r, now, TraceSeconds, 0, p.P.ThrottleInput, null, S(2f));
+        }
+    }
+
+    private static void TerminalGrid(HudPainter p, RectangleF r)
+    {
+        var dot = HudPalette.Alpha(p.P.LineStrong, 150);
+        float step = Math.Max(4, p.Density * 4);
+        for (int q = 1; q < 4; q++)
+        {
+            float y = p.Snap(r.Y + r.Height * q / 4);
+            for (float x = r.X; x < r.Right; x += step) p.Line(x, y, Math.Min(r.Right, x + 1), y, dot, 1);
+        }
+        for (int q = 1; q < 6; q++)
+        {
+            float x = p.Snap(r.X + r.Width * q / 6);
+            for (float y = r.Y; y < r.Bottom; y += step) p.Line(x, y, x, Math.Min(r.Bottom, y + 1), dot, 1);
         }
     }
 
@@ -162,7 +192,7 @@ internal sealed partial class InputsWidget
             if (f > 0.005)
             {
                 var col = ArcColor(p, live);
-                if (p.P.Dark && !p.ReducedGlow) p.G.DrawArc(p.Pen(HudPalette.Alpha(col, 70), ring + S(5)), arc, 135, (float)(270 * f));
+                if (p.P.Dark && !p.ReducedGlow && !p.Terminal) p.G.DrawArc(p.Pen(HudPalette.Alpha(col, 70), ring + S(5)), arc, 135, (float)(270 * f));
                 p.G.DrawArc(p.Pen(col, ring), arc, 135, (float)(270 * f));
             }
         }
@@ -227,7 +257,7 @@ internal sealed partial class InputsWidget
             var ink = value is > 0.02 ? p.P.Heading : p.P.Muted;
             p.Text(value is { } pv ? PooledText.Number("", (long)Math.Round(pv * 100)) : RaceFormat.Missing, font, ink, label, HAlign.Center, VAlign.Center, false);
             var bar = new RectangleF(x, r.Y + numbers + S(2), S(DialBarW), r.Height - numbers - labels - S(4));
-            float radius = Round(p, S(4));
+            float radius = p.Terminal ? 0 : Round(p, S(4));
             p.Fill(bar, HudPalette.Alpha(p.P.LineStrong, 90), radius);
             if (value is { } fv && fv > 0.005)
             {

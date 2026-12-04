@@ -506,14 +506,14 @@ internal sealed class EventsWidget : HudWidget
         EventKind.Lost => p.P.Danger,
         EventKind.Best => p.P.Fastest,
         EventKind.Incident => e.Level == AlertLevel.Critical ? p.P.Danger : p.P.Warn,
-        EventKind.Pit => p.P.Accent,
+        EventKind.Pit => p.P.Slate,
         EventKind.Session => p.P.Good,
         EventKind.Flag => e.Level switch
         {
             AlertLevel.Critical => p.P.Danger,
             AlertLevel.Warning => p.P.Warn,
             AlertLevel.Good => p.P.Good,
-            _ => e.Text.StartsWith("Blue", StringComparison.Ordinal) ? p.P.Lapped : p.P.Heading,
+            _ => e.Text.StartsWith("Blue", StringComparison.Ordinal) ? HudPalette.FlagBlue : p.P.Heading,
         },
         _ => p.P.Accent,
     };
@@ -627,6 +627,7 @@ internal sealed class BlockWidget : HudWidget
     {
         var o = v.Options;
         var channel = HudChannels.Find(o.Choice("source")) ?? HudChannels.All[0];
+        if (p.Terminal && o.Choice("visual") != "graph") { DrawPlate(p, v, channel); return; }
         p.Panel();
         var b = p.Bounds;
         float d = p.Density;
@@ -677,6 +678,55 @@ internal sealed class BlockWidget : HudWidget
             p.Bar(new RectangleF(lower.X, lower.Y + (lower.Height - bh) / 2, lower.Width, bh), frac, tone);
         }
         if (visual == "graph") Graph(p, v, value, minV, maxV, lower, critical ? p.P.DangerText : warning ? p.P.WarnText : p.P.AccentText);
+    }
+
+    private static void DrawPlate(HudPainter p, HudView v, HudChannel channel)
+    {
+        var o = v.Options;
+        var b = p.Bounds;
+        float d = p.Density;
+        double? raw = v.Frame.Status == SimStatus.Connected ? channel.Read(v) : null;
+        double? value = raw is { } r ? HudChannels.Convert(r, channel.Unit, v.Units) : null;
+        string unit = HudChannels.UnitText(channel.Unit, v.Units);
+        int decimals = o.Int("decimals") is >= 0 and var dc ? dc : channel.Decimals;
+        string text = value is not { } x ? RaceFormat.Missing
+            : channel.Text is { } named ? named(x)
+            : channel.Unit == ChannelUnit.LapTime ? (channel.Id is "timeLeft" or "stint" ? RaceFormat.Clock(x) : RaceFormat.LapTime(x))
+            : x.ToString("F" + decimals, CultureInfo.InvariantCulture);
+        double warn = o.Number("warn"), crit = o.Number("crit");
+        bool above = o.Bool("above");
+        bool Past(double t) => t != 0 && value is { } vv && (above ? vv >= t : vv <= t);
+        bool critical = Past(crit), warning = !critical && Past(warn);
+        bool delta = channel.Id.StartsWith("delta", StringComparison.Ordinal) && value is { } dv && Math.Abs(dv) >= 0.005;
+        var color = critical ? p.P.DangerText : warning ? p.P.WarnText : delta ? (value < 0 ? p.P.GoodText : p.P.DangerText) : p.P.Heading;
+        var tone = critical ? p.P.Danger : warning ? p.P.Warn : p.P.Good;
+        bool bar = o.Choice("visual") == "bar";
+        float minV = (float)o.Number("min"), maxV = (float)o.Number("max");
+        double frac = value is { } fv && maxV > minV ? (fv - minV) / (maxV - minV) : 0;
+        float padX = 12 * d, padY = 5 * d, gap = 3 * d;
+        float headH = p.LineHeight(p.Label), barH = bar ? 5 * d : 0, barGap = bar ? 5 * d : 0;
+        string shownUnit = unit.Length > 0 && channel.Unit != ChannelUnit.LapTime && channel.Text is null ? unit : "";
+        float unitW = shownUnit.Length > 0 ? p.Measure(shownUnit, p.SmallBold) + 4 : 0;
+        float maxW = b.Width - 2 * padX - 2, maxH = b.Height - 2 * padY - headH - gap - barH - barGap - 2;
+        var font = p.Fitting(text, maxW - unitW, maxH + 4, p.Font(30f, true), p.Font(26f, true), p.Big, p.Bold);
+        float valueW = p.Measure(text, font) + unitW, valueH = Math.Min(p.LineHeight(font), Math.Max(0, maxH));
+        string open = "[ ", close = " ]";
+        float bracketW = p.Measure(open, p.Label) + p.Measure(close, p.Label);
+        string label = p.LabelText(p.Shortened(channel.Label, p.Label, maxW - bracketW));
+        float labelW = p.Measure(label, p.Label);
+        float contentW = Math.Max(Math.Max(labelW + bracketW, valueW), bar ? 60 * d : 0);
+        float w = Math.Min(b.Width - 2, contentW + 2 * padX), h = Math.Min(b.Height - 2, headH + gap + valueH + barGap + barH + 2 * padY);
+        var plate = new RectangleF(b.X + (b.Width - w) / 2, b.Y + (b.Height - h) / 2, w, h);
+        p.Plate(plate);
+        float y = plate.Y + padY;
+        float lx = plate.X + (plate.Width - labelW - bracketW) / 2;
+        float ow = p.Measure(open, p.Label);
+        p.Text(open, p.Label, p.P.Muted, new RectangleF(lx, y, ow + 1, headH), HAlign.Left, VAlign.Center, false);
+        p.Text(label, p.Label, p.P.AccentText, new RectangleF(lx + ow, y, labelW + 1, headH), HAlign.Left, VAlign.Center, false);
+        p.Text(close, p.Label, p.P.Muted, new RectangleF(lx + ow + labelW, y, bracketW - ow + 1, headH), HAlign.Left, VAlign.Center, false);
+        y += headH + gap;
+        p.Number(text, shownUnit, font, color, new RectangleF(plate.X + padX, y, plate.Width - 2 * padX, valueH), HAlign.Center, VAlign.Center);
+        if (bar) p.Bar(new RectangleF(plate.X + padX, y + valueH + barGap, plate.Width - 2 * padX, barH), frac, tone, p.PanelAlpha < 128 ? HudPalette.Alpha(p.P.Heading, 80) : null);
     }
 
     private void Graph(HudPainter p, HudView v, double? value, float minV, float maxV, RectangleF lower, Color line)

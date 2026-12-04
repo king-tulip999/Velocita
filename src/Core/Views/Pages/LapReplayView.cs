@@ -545,7 +545,7 @@ internal sealed class LapReplayView : Grid
         }
         _memory.Distance = _follow.Distance;
         _stage.Update();
-        _mini.Move(_follow.Px, _follow.Py);
+        _mini.Move(_follow.Px, _follow.Py, _follow.Distance);
         _scrubber.Value = _follow.Trace.LapTime > 0 ? _time / _follow.Trace.LapTime : 0;
         long now = Environment.TickCount64;
         if (!force && now - _lastReadout < ReadoutMs) return;
@@ -1544,7 +1544,7 @@ internal sealed class ReplayCard : Tile
         var swatch = new Border { Width = 3, Margin = new Thickness(0, 0, 8, 0) };
         swatch.SetResourceReference(Border.BackgroundProperty, car.Line.BrushKey);
         var name = TextFit.TipWhenTrimmed(new TextBlock { Text = car.Line.Driver.Length > 0 ? car.Line.Driver : car.Line.Short, Style = Ui.Res<Style>("Body"), FontSize = 12, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
-        var sub = TextFit.TipWhenTrimmed(new TextBlock { Text = car.Line.Driver.Length > 0 ? car.Line.Short : "", Style = Ui.Res<Style>("Caption"), FontSize = 12, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
+        var sub = TextFit.TipWhenTrimmed(new TextBlock { Text = car.Line.Driver.Length > 0 ? car.Line.Short : "", Style = Ui.Res<Style>("Caption"), FontSize = 11, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
         if (car.Line.Reference && !onlyOne) sub.Text = sub.Text.Length > 0 ? sub.Text + " · reference" : "Reference";
         sub.ToolTip = sub.Text;
         var time = new TextBlock { Text = StatFormat.LapTime(car.Trace.LapTime), Style = Ui.Res<Style>("Body"), FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Top };
@@ -1667,9 +1667,14 @@ internal sealed class ReplayMiniMap : FrameworkElement
     private readonly double _step, _minX, _maxY, _spanX, _spanY;
     private readonly VisualCollection _visuals;
     private readonly DrawingVisual _dot = new();
+    private readonly DrawingVisual _trail = new();
     private readonly TranslateTransform _dotAt = new();
+    private readonly Pen[] _trailPens = new Pen[TrailPieces];
     private int _sector;
-    private double _scale, _ox, _oy, _lastX, _lastY;
+    private double _scale, _ox, _oy, _lastX, _lastY, _lastDistance = double.NaN;
+
+    private const int TrailPieces = 10;
+    private const double TrailPx = 64, TrailWidth = 3.4, TrailStepPx = 2;
 
     public ReplayMiniMap((double[] X, double[] Y) line, double step, double[] starts)
     {
@@ -1680,8 +1685,19 @@ internal sealed class ReplayMiniMap : FrameworkElement
         _maxY = _y.Max();
         _spanX = Math.Max(10, _x.Max() - _minX);
         _spanY = Math.Max(10, _maxY - _y.Min());
-        _visuals = new VisualCollection(this) { _dot };
+        _visuals = new VisualCollection(this) { _trail, _dot };
         _dot.Transform = _dotAt;
+        var ink = ((SolidColorBrush)Ui.Res<Brush>("AccentText")).Color;
+        for (int k = 0; k < TrailPieces; k++)
+        {
+            var c = ink;
+            c.A = (byte)Math.Round(200.0 * (TrailPieces - k) / TrailPieces);
+            var brush = new SolidColorBrush(c);
+            brush.Freeze();
+            var pen = new Pen(brush, TrailWidth * (1 - 0.6 * k / TrailPieces)) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+            pen.Freeze();
+            _trailPens[k] = pen;
+        }
         using (var dc = _dot.RenderOpen()) dc.DrawEllipse(Ui.Res<Brush>("AccentText"), new Pen(Ui.Res<Brush>("Surface"), 2), new Point(0, 0), 5, 5);
     }
 
@@ -1704,7 +1720,7 @@ internal sealed class ReplayMiniMap : FrameworkElement
         _scale = Math.Max(0.001, Math.Min(w / _spanX, h / _spanY));
         _ox = Pad + (w - _spanX * _scale) / 2;
         _oy = Pad + (h - _spanY * _scale) / 2;
-        Move(_lastX, _lastY);
+        Move(_lastX, _lastY, _lastDistance);
     }
 
     public void SetSector(int sector)
@@ -1713,13 +1729,37 @@ internal sealed class ReplayMiniMap : FrameworkElement
         InvalidateVisual();
     }
 
-    public void Move(double x, double y)
+    public void Move(double x, double y, double distance)
     {
         _lastX = x;
         _lastY = y;
+        _lastDistance = distance;
         var p = At(x, y);
         _dotAt.X = p.X;
         _dotAt.Y = p.Y;
+        DrawTrail(p, distance);
+    }
+
+    private void DrawTrail(Point head, double distance)
+    {
+        using var dc = _trail.RenderOpen();
+        int n = _x.Length;
+        if (!Motion.Enabled || double.IsNaN(distance) || n < 2 || _scale <= 0.001) return;
+        int i = Math.Clamp((int)(distance / _step), 0, n - 1);
+        double piece = TrailPx / TrailPieces, run = 0;
+        var from = head;
+        for (int k = 0, guard = 0; k < TrailPieces && guard < n; guard++)
+        {
+            i = i == 0 ? n - 1 : i - 1;
+            var to = At(_x[i], _y[i]);
+            double step = (to - from).Length;
+            if (step > TrailPx) return;
+            if (step < TrailStepPx) continue;
+            dc.DrawLine(_trailPens[k], from, to);
+            from = to;
+            run += step;
+            if (run >= piece * (k + 1)) k++;
+        }
     }
 
     protected override void OnRender(DrawingContext dc)

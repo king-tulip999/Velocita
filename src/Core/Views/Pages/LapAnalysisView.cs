@@ -186,7 +186,6 @@ internal static class LapAnalysisView
         var right = new StackPanel();
         var summary = Summary(data, mine, s, compared, phrase, settings.Imperial);
         summary.Margin = new Thickness(0, 0, 0, Ui.PanelSpacing);
-        right.Children.Add(summary);
         right.Children.Add(tabRow);
         right.Children.Add(host);
 
@@ -199,7 +198,7 @@ internal static class LapAnalysisView
         root.Children.Add(list);
         root.Children.Add(right);
         Show(memory.Tab);
-        return root;
+        return new StackPanel { Children = { summary, root } };
     }
 
     internal static bool Same(LapTrace a, LapTrace b) => ReferenceEquals(a, b) || (a.LapTime == b.LapTime && a.Points == b.Points && a.LengthM == b.LengthM);
@@ -239,11 +238,7 @@ internal static class LapAnalysisView
         List<FrameworkElement> ticks, bool imperial)
     {
         var stack = new StackPanel();
-        var back = Ui.LabeledButton("I.ChevronLeft", "Back", actions.Back);
-        back.ToolTip = "Back to the session (Esc)";
-        var title = new TextBlock { Text = "Laps", Style = Ui.Res<Style>("H3"), VerticalAlignment = VerticalAlignment.Center };
-        var heading = Ui.SplitRow(title, back, 8);
-        heading.Margin = new Thickness(16, 0, 12, 0);
+        var heading = new TextBlock { Text = "Laps", Style = Ui.Res<Style>("H3"), VerticalAlignment = VerticalAlignment.Center, Height = 28, Margin = new Thickness(16, 0, 12, 0) };
         stack.Children.Add(heading);
         var cols = new[] { GridLength.Auto, new GridLength(30), new GridLength(1, GridUnitType.Star), new GridLength(38), new GridLength(54) };
         Grid Row()
@@ -356,9 +351,7 @@ internal static class LapAnalysisView
 
     private static FrameworkElement Summary(AnalysisData data, (int Lap, double Time, LapTrace Trace) mine, AnalysisState s, bool compared, string phrase, bool imperial)
     {
-        var grid = new Grid();
-        for (int i = 0; i < 5; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        var grid = new StackPanel { Orientation = Orientation.Horizontal };
         var lead = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 18, 0) };
         lead.Children.Add(new TextBlock { Text = $"Lap {mine.Lap}", Style = Ui.Res<Style>("Caption") });
         var lapTime = RaceParts.BigFigure(StatFormat.LapTime(mine.Time), 38, "Heading");
@@ -370,7 +363,7 @@ internal static class LapAnalysisView
         {
             var cell = Hairline.Frame(new Border { Child = body, Padding = new Thickness(12, 2, 12, 2), VerticalAlignment = VerticalAlignment.Center }, Sides.Left);
             cell.SetResourceReference(Border.BorderBrushProperty, "Line");
-            Grid.SetColumn(cell, col++);
+            col++;
             grid.Children.Add(cell);
             return cell;
         }
@@ -403,7 +396,7 @@ internal static class LapAnalysisView
             barGrid.Children.Add(b);
         }
         pedals.Children.Add(new Tile { CornerRadius = ThemeManager.Round(4), ClipChild = true, Child = barGrid });
-        var keys = new WrapPanel();
+        var keys = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var (label, (v, key)) in new[] { "Throttle", "Brake", "Neither" }.Zip(share))
         {
             var sw = new Border { Width = 8, Height = 8, CornerRadius = ThemeManager.Round(2), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -411,7 +404,7 @@ internal static class LapAnalysisView
             var t = new TextBlock { Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center };
             t.Inlines.Add(new Run(label + " "));
             t.Inlines.Add(new Run((v * 100).ToString("0", CultureInfo.CurrentCulture) + "%") { FontWeight = FontWeights.SemiBold, Foreground = Ui.Res<Brush>("Heading") });
-            keys.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 12, 0), Children = { sw, t } });
+            keys.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 0), Children = { sw, t } });
         }
         pedals.Children.Add(keys);
         Cell(pedals);
@@ -421,7 +414,7 @@ internal static class LapAnalysisView
             TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 0, 8),
         });
         about.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
-        return new Tile { Style = Ui.Res<Style>("Card"), Padding = new Thickness(20, 12, 8, 14), Child = new StackPanel { Children = { about, grid } } };
+        return new Tile { Style = Ui.Res<Style>("Card"), Padding = new Thickness(20, 12, 8, 14), Child = new StackPanel { Children = { about, new Viewbox { Child = grid, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left } } } };
     }
 
     private static FrameworkElement WholeLap(AnalysisData data, AnalysisState s, Config.SessionStatsSettings settings, AnalysisActions actions, ReplayMemory memory)
@@ -950,6 +943,7 @@ internal sealed class TraceChart : FrameworkElement
         Height = lanes.Sum(LaneHeight) + Axis;
         s.ZoomChanged += InvalidateVisual;
         ClipToBounds = true;
+        ChartReveal.Once(this);
         Focusable = false;
     }
 

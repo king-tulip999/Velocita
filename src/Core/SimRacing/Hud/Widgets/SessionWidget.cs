@@ -514,9 +514,10 @@ internal sealed class SessionWidget : HudWidget
         Span<RectangleF> boxes = stackalloc RectangleF[2];
         p.Arrange(v, "session.position", body, true, split, PositionParts, stackalloc float[] { leftW, 0 }, boxes);
         var block = new RectangleF(boxes[0].X, body.Y + (body.Height - leftH) / 2, leftW, leftH);
-        p.Gradient(block, HudPalette.Alpha(p.P.Accent, p.P.Dark ? 150 : 120), HudPalette.Alpha(p.P.Accent, p.P.Dark ? 45 : 35), p.CornerRadius(8));
-        p.Outline(block.Inflated(-0.5f, -0.5f), HudPalette.Alpha(p.P.AccentText, 130), 1, p.CornerRadius(8));
-        var onAccent = HudPalette.On(p.P.Accent);
+        if (p.Terminal) p.Fill(block, p.Solid(HudPalette.Mix(p.PanelColor, p.P.Accent, 0.16), 230));
+        else p.Gradient(block, HudPalette.Alpha(p.P.Accent, p.P.Dark ? 150 : 120), HudPalette.Alpha(p.P.Accent, p.P.Dark ? 45 : 35), p.CornerRadius(8));
+        p.Outline(block.Inflated(-0.5f, -0.5f), HudPalette.Alpha(p.P.AccentText, p.Terminal ? 255 : 130), 1, p.CornerRadius(8));
+        var onAccent = p.Terminal ? p.P.Heading : HudPalette.On(p.P.Accent);
         p.Display(big, PosPx, onAccent, new RectangleF(block.X + blockPad, block.Y + blockPad / 2, block.Width - blockPad * 2, pcap), HAlign.Left, VAlign.Bottom);
         if (sub.Length > 0) p.Text(sub, p.Small, HudPalette.Alpha(onAccent, 220), new RectangleF(block.X + blockPad, block.Y + blockPad / 2 + pcap + 6 * d, block.Width - blockPad * 2, p.LineHeight(p.Small)), HAlign.Left, VAlign.Top);
         p.Region("position", block);

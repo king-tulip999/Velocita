@@ -72,8 +72,8 @@ internal static class StatsEventsTab
                 var detail = await Task.Run(() => LoadDetail(s, store));
                 if (mine != version) return;
                 var view = Detail(detail, host, () => ShowRace(s, false), inline: false);
-                detailHost.Content = view;
-                if (animate) Motion.FadeIn(view);
+                if (animate) Dissolve.Swap(detailHost, view);
+                else detailHost.Content = view;
             }
         }
 
@@ -136,7 +136,7 @@ internal static class StatsEventsTab
 
     public static FrameworkElement Inline(SessionSummary s, StatsStore store, IStatsHost host)
     {
-        var holder = new ContentControl { Focusable = false, Content = StatsSections.Empty("Reading the race events…") };
+        var holder = new ContentControl { Focusable = false, Content = StatsSections.Reading("Reading the race events…") };
         void Show()
         {
             _ = Load();
@@ -213,7 +213,7 @@ internal static class StatsEventsTab
         head.Children.Add(big);
         var info = new StackPanel();
         info.Children.Add(new TextBlock { Text = "Race" + (s.ShownStart is > 0 and var st ? $" · started P{st}" : "") + " · " + StatsTabs.Laps(s.Laps), Style = Ui.Res<Style>("Eyebrow") });
-        info.Children.Add(TextFit.TipWhenTrimmed(new TextBlock { Text = s.Track, Style = Ui.Res<Style>("H1"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) }));
+        info.Children.Add(new Viewbox { Child = new TextBlock { Text = s.Track, Style = Ui.Res<Style>("H1"), Margin = new Thickness(0, 2, 0, 0) }, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left });
         string config = StatFormat.Config(s.Config);
         info.Children.Add(new TextBlock { Text = string.Join(" · ", new[] { config, s.Car, Dates.DayTime(s.StartUtc.ToLocalTime()) }.Where(x => x.Length > 0)), Style = Ui.Res<Style>("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
         Grid.SetColumn(info, 1);

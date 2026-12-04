@@ -40,16 +40,19 @@ internal static class SettingRows
         _ => new TextBlock { Text = s.Id },
     };
 
+    [ThreadStatic] public static bool Stacked;
+
     public static Grid Row(string label, string? help, bool inlineHelp, FrameworkElement control)
     {
-        var grid = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+        var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
         Ui.NameFor(control, label);
         if (ToggleCards.IsSwitch(control))
         {
-            grid.Margin = new Thickness(0, 3, 0, 3);
+            grid.Margin = new Thickness(0, 6, 0, 6);
             grid.Children.Add(ToggleCards.Row((CheckBox)control, ToggleCards.RowTitle(label), help));
             return grid;
         }
+        if (Stacked) return StackedRow(grid, label, help, inlineHelp, control);
         var labelColumn = new ColumnDefinition { Width = new GridLength(LabelWidth) };
         grid.ColumnDefinitions.Add(labelColumn);
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -83,10 +86,51 @@ internal static class SettingRows
         }
         else if (help is not null && inlineHelp)
         {
-            var text = new TextBlock { Text = help, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) };
+            var text = new TextBlock { Text = help, Style = Ui.Res<Style>("Caption"), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
+            text.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
             Grid.SetColumn(text, 1);
             Grid.SetRow(text, 1);
             grid.Children.Add(text);
+        }
+        return grid;
+    }
+
+    private static Grid StackedRow(Grid grid, string label, string? help, bool inlineHelp, FrameworkElement control)
+    {
+        grid.Margin = new Thickness(0, 4, 0, 6);
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int i = 0; i < 3; i++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var name = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), MinHeight = 28 };
+        name.Children.Add(new TextBlock { Text = label, Style = Ui.Res<Style>("Body"), VerticalAlignment = VerticalAlignment.Center });
+        if (help is not null && !inlineHelp) name.Children.Add(HelpTip.For(help, label));
+        grid.Children.Add(name);
+        control.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(control);
+        void Place(bool inline)
+        {
+            Grid.SetRow(control, inline ? 0 : 1);
+            Grid.SetColumn(control, inline ? 1 : 0);
+            Grid.SetColumnSpan(control, inline ? 1 : 2);
+            control.HorizontalAlignment = inline ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            control.Margin = new Thickness(0, inline ? 0 : 4, 0, 0);
+        }
+        Place(true);
+        grid.SizeChanged += (_, e) =>
+        {
+            if (!e.WidthChanged) return;
+            name.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            control.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Place(name.DesiredSize.Width + control.DesiredSize.Width <= e.NewSize.Width);
+        };
+        if (help is not null && inlineHelp)
+        {
+            FrameworkElement note = HelpTip.IsList(help) ? HelpTip.List(help) : new TextBlock { Text = help, Style = Ui.Res<Style>("Caption"), FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+            if (note is TextBlock t) t.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
+            note.Margin = new Thickness(0, 4, 0, 0);
+            Grid.SetRow(note, 2);
+            Grid.SetColumnSpan(note, 2);
+            grid.Children.Add(note);
         }
         return grid;
     }
@@ -151,7 +195,7 @@ internal static class SettingRows
         for (int i = 0; i < o.Choices.Count; i++)
         {
             int index = i;
-            var text = TextFit.TipWhenTrimmed(new TextBlock { Text = sample(o.Choices[i].Id), TextTrimming = TextTrimming.CharacterEllipsis });
+            var text = new Viewbox { Child = new TextBlock { Text = sample(o.Choices[i].Id) }, Stretch = System.Windows.Media.Stretch.Uniform, StretchDirection = StretchDirection.DownOnly };
             var tile = new RadioButton { Content = text, Style = Ui.Res<Style>("Segment"), GroupName = name, IsChecked = i == selected, Height = 40, Margin = new Thickness(3), Padding = new Thickness(10, 0, 10, 0), ToolTip = o.Choices[i].Label };
             System.Windows.Automation.AutomationProperties.SetName(tile, o.Choices[i].Label);
             tile.Checked += (_, _) => pick(index);

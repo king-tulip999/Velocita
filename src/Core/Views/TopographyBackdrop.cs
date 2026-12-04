@@ -15,6 +15,17 @@ internal sealed class TopographyBackdrop : Grid
     private static Color _pictureLine;
     private static double _pictureAlpha = -1;
     private static readonly object PictureGate = new();
+    private static BitmapSource? _pixels;
+    private static int _pixelsWidth;
+    private static Color _pixelsLine;
+    private const int PixelCell = 4;
+    private const double PixelAlpha = 0.10;
+    private const byte PixelThreshold = 31;
+    private const double BootMs = 1600;
+    private const double BootFadeMs = 450;
+    private static int[] _pixelCells = [];
+    private static bool _booted;
+    private System.Windows.Threading.DispatcherTimer? _boot;
 
     public static void Preload(Config.WindowBounds? saved) => LoadInBackground(StartWidth(saved), null);
 
@@ -56,7 +67,7 @@ internal sealed class TopographyBackdrop : Grid
         _resized.Tick += (_, _) => { _resized.Stop(); Refit(); };
         SizeChanged += (_, _) => { _resized.Stop(); _resized.Start(); };
         Loaded += (_, _) => { ThemeManager.Changed -= Apply; ThemeManager.Changed += Apply; _width = WantedWidth(); Apply(); };
-        Unloaded += (_, _) => { ThemeManager.Changed -= Apply; _resized.Stop(); };
+        Unloaded += (_, _) => { ThemeManager.Changed -= Apply; _resized.Stop(); _boot?.Stop(); _boot = null; };
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
@@ -71,6 +82,17 @@ internal sealed class TopographyBackdrop : Grid
     public static Color Line => ThemeManager.ColorOf(LineKey, Colors.Gray);
 
     private ResourceDictionary? _theme;
+
+    public bool Pixel
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            if (IsLoaded) Apply();
+        }
+    }
 
     public void UseTheme(ResourceDictionary? theme)
     {
@@ -103,10 +125,24 @@ internal sealed class TopographyBackdrop : Grid
 
     private void Apply()
     {
+        int width = _width > 0 ? _width : BackdropLook.MaxDecodeWidth;
+        RenderOptions.SetBitmapScalingMode(_image, Pixel ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
+        if (Pixel)
+        {
+            var pixels = Pixels(width, Own("NavAccent", ThemeManager.ColorOf("NavAccent", Line)));
+            if (pixels is not null && !_booted && Motion.Flourish)
+            {
+                _booted = true;
+                Boot(pixels);
+                return;
+            }
+            if (_boot is null) _image.Source = pixels;
+            return;
+        }
         var bg = Own("Bg", Bg);
         var line = Own(LineKey, Line);
         double alpha = BackdropLook.LineAlpha(line, bg);
-        _image.Source = Picture(_width > 0 ? _width : BackdropLook.MaxDecodeWidth, line, alpha);
+        _image.Source = Picture(width, line, alpha);
     }
 
     private static BitmapSource? Picture(int width, Color line, double alpha)
@@ -121,6 +157,80 @@ internal sealed class TopographyBackdrop : Grid
             }
             return _picture;
         }
+    }
+
+    private static BitmapSource? Pixels(int width, Color line)
+    {
+        lock (PictureGate)
+        {
+            if (_pixels is not null && _pixelsWidth == width && _pixelsLine == line) return _pixels;
+            if ((_picture is null || _pictureWidth != width) && !Decode(width)) return null;
+            if (_picture is not { } picture) return null;
+            int w = picture.PixelWidth, h = picture.PixelHeight;
+            var gray = new byte[w * h];
+            picture.CopyPixels(gray, w, 0);
+            var mask = new byte[w * h];
+            var cells = new List<int>();
+            for (int cy = 0; cy + PixelCell <= h; cy += PixelCell)
+                for (int cx = 0; cx + PixelCell <= w; cx += PixelCell)
+                {
+                    int sum = 0;
+                    for (int y = cy; y < cy + PixelCell; y++)
+                        for (int x = cx; x < cx + PixelCell; x++) sum += gray[y * w + x];
+                    if (sum / (PixelCell * PixelCell) <= PixelThreshold) continue;
+                    cells.Add(cy * w + cx);
+                    for (int y = cy; y < cy + PixelCell - 1; y++)
+                        for (int x = cx; x < cx + PixelCell - 1; x++) mask[y * w + x] = 255;
+                }
+            var source = BitmapSource.Create(w, h, 96, 96, PixelFormats.Gray8, null, mask, w);
+            _pixels = Indexed(source, line, PixelAlpha);
+            _pixelCells = [.. cells];
+            (_pixelsWidth, _pixelsLine) = (width, line);
+            return _pixels;
+        }
+    }
+
+    private void Boot(BitmapSource final)
+    {
+        int w = final.PixelWidth, h = final.PixelHeight;
+        var cells = _pixelCells;
+        var delays = new double[cells.Length];
+        for (int k = 0; k < delays.Length; k++)
+        {
+            double r = Random.Shared.NextDouble();
+            delays[k] = BootMs * (r * r * 0.35 + r * 0.65);
+        }
+        var levels = new byte[cells.Length];
+        var frame = new byte[w * h];
+        var bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Indexed8, final.Palette);
+        var whole = new Int32Rect(0, 0, w, h);
+        _image.Source = bitmap;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
+        timer.Tick += (_, _) =>
+        {
+            double t = clock.Elapsed.TotalMilliseconds;
+            bool changed = false;
+            for (int k = 0; k < cells.Length; k++)
+            {
+                double x = Math.Clamp((t - delays[k]) / BootFadeMs, 0, 1);
+                byte level = (byte)Math.Round(x * x * (3 - 2 * x) * 255);
+                if (level == levels[k]) continue;
+                levels[k] = level;
+                changed = true;
+                int top = cells[k];
+                for (int y = 0; y < PixelCell - 1; y++)
+                    for (int dx = 0; dx < PixelCell - 1; dx++) frame[top + y * w + dx] = level;
+            }
+            if (changed) bitmap.WritePixels(whole, frame, w, 0);
+            if (t < BootMs + BootFadeMs) return;
+            timer.Stop();
+            if (!ReferenceEquals(_boot, timer)) return;
+            _boot = null;
+            Apply();
+        };
+        _boot = timer;
+        timer.Start();
     }
 
     private static BitmapSource Indexed(BitmapSource source, Color line, double alpha)

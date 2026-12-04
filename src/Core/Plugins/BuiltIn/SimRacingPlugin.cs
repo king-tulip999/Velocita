@@ -125,6 +125,7 @@ internal sealed class SimRacingPlugin : Plugin
             Hud.SetActive(true);
             return;
         }
+        PreviewSource.Warm(() => app.Config.SimRacing.Hud);
         Liveries = new LiveryPictures(app);
         Liveries.SetActive(LiveryPictures.On(app));
         Hud = new HudHost(app);

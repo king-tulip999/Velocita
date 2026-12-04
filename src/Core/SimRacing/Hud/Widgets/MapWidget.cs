@@ -18,7 +18,7 @@ internal sealed partial class MapWidget : HudWidget
         HudOption.Bool("rotate", "Turn with my car", false, "Your direction of travel points up"),
         HudOption.Bool("turns", "Turn numbers", true, "Numbers that would overlap are left out"),
         HudOption.Bool("nextTurn", "Next turn", true, "The name of the next corner above the map"),
-        HudOption.Bool("gaps", "Ahead and behind gaps", true, "Seconds to the car ahead and behind, under the map"),
+        HudOption.Bool("gaps", "Ahead and behind gaps", false, "Seconds to the car ahead and behind, under the map"),
         HudOption.Bool("rivalRings", "Ring the cars ahead and behind", true, "Blue ring on the car ahead, orange on the car behind"),
         HudOption.Number("trackWidth", "Track width", 100, 40, 400, 10, "%", "100 is the track's real width, drawn to scale"),
         HudOption.Number("edgeWidth", "Border width", 1, 0, 10, 0.5, "px", "0 for no border"),
@@ -152,7 +152,7 @@ internal sealed partial class MapWidget : HudWidget
         _toScreen.Scale(_view.Scale, _view.Scale);
         _toScreen.Translate(-_view.Centre.X, -_view.Centre.Y);
         var pitColor = v.Options.ColorOf("pitColor") ?? p.P.MapPit ?? p.P.Lapped;
-        DrawTrackDirect(p, map, new TrackLook(track, edge, pitColor, widthScale, edgePx, v.Options.Bool("pitLane")));
+        DrawTrackLayer(p, map, new TrackLook(track, edge, pitColor, widthScale, edgePx, v.Options.Bool("pitLane")), area);
         if (v.Options.Choice("sectors") is var sectorMode && sectorMode != SectorsOff) Sectors(p, v, map, widthScale, edgePx, sectorMode == SectorTimes);
         Watch(p, v);
         if (v.Options.Bool("startLine") && map.StartLine is { } sf)
@@ -341,6 +341,66 @@ internal sealed partial class MapWidget : HudWidget
 
     private readonly record struct TrackLook(Color Track, Color Edge, Color Pit, float Width, float EdgePx, bool PitLane);
 
+    private readonly record struct TrackLayerKey(TrackMap Map, MapView View, TrackLook Look, RectangleF Area, System.Numerics.Matrix3x2 Device, float Density);
+
+    private TrackLayerKey? _layerKey;
+    private Bitmap? _layer;
+    private Rectangle _layerAt;
+
+    private void DrawTrackLayer(HudPainter p, TrackMap map, TrackLook look, RectangleF area)
+    {
+        var g = p.G;
+        var t = g.TransformElements;
+        if (t.M12 != 0 || t.M21 != 0 || t.M11 <= 0 || t.M22 <= 0)
+        {
+            DrawTrackDirect(p, map, look);
+            return;
+        }
+        var key = new TrackLayerKey(map, _view, look, area, t, p.Density);
+        if (_layerKey != key)
+        {
+            DropLayer();
+            _layerKey = key;
+            DrawTrackDirect(p, map, look);
+            return;
+        }
+        if (_layer is null)
+        {
+            _layerAt = Rectangle.FromLTRB((int)MathF.Floor(area.Left * t.M11 + t.M31), (int)MathF.Floor(area.Top * t.M22 + t.M32),
+                (int)MathF.Ceiling(area.Right * t.M11 + t.M31), (int)MathF.Ceiling(area.Bottom * t.M22 + t.M32));
+            if (_layerAt.Width < 1 || _layerAt.Height < 1)
+            {
+                DrawTrackDirect(p, map, look);
+                return;
+            }
+            _layer = new Bitmap(_layerAt.Width, _layerAt.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using var lg = Graphics.FromImage(_layer);
+            lg.SmoothingMode = g.SmoothingMode;
+            lg.PixelOffsetMode = g.PixelOffsetMode;
+            lg.CompositingQuality = g.CompositingQuality;
+            var shifted = t;
+            shifted.M31 -= _layerAt.X;
+            shifted.M32 -= _layerAt.Y;
+            lg.TransformElements = shifted;
+            lg.SetClip(area);
+            lg.MultiplyTransform(_toScreen);
+            DrawTrack(lg, p, map, look);
+        }
+        var interpolation = g.InterpolationMode;
+        g.ResetTransform();
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.DrawImage(_layer, _layerAt, 0, 0, _layerAt.Width, _layerAt.Height, GraphicsUnit.Pixel);
+        g.InterpolationMode = interpolation;
+        g.TransformElements = t;
+    }
+
+    private void DropLayer()
+    {
+        _layer?.Dispose();
+        _layer = null;
+        _layerKey = null;
+    }
+
     private void DrawTrackDirect(HudPainter p, TrackMap map, TrackLook look)
     {
         var g = p.G;
@@ -390,6 +450,7 @@ internal sealed partial class MapWidget : HudWidget
 
     public override void Dispose()
     {
+        DropLayer();
         foreach (var path in new[] { _surface, _centre, _pit, _pitLines, _pitLanes }) path?.Dispose();
         (_surface, _centre, _pit, _pitLines, _pitLanes) = (null, null, null, null, null);
         foreach (var path in _sectorPaths) path?.Dispose();

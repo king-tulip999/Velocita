@@ -12,6 +12,7 @@ namespace Core.Views.Pages;
 
 internal static class StatsSessionsTab
 {
+    private const int FirstRows = 16;
     private static readonly CultureInfo C = CultureInfo.CurrentCulture;
     private static readonly string?[] Types = { null, "Practice", "Qualify", "Race" };
     private static readonly string[] TypeNames = { "All", "Practice", "Qualifying", "Race" };
@@ -52,8 +53,8 @@ internal static class StatsSessionsTab
                 });
                 if (mine != version) return;
                 var view = DetailView(detail, data, host);
-                detailHost.Content = view;
-                if (animate) Motion.FadeIn(view);
+                if (animate) Dissolve.Swap(detailHost, view);
+                else detailHost.Content = view;
             }
         }
 
@@ -92,14 +93,20 @@ internal static class StatsSessionsTab
                 more.HorizontalAlignment = HorizontalAlignment.Left;
                 rows.Children.Add(more);
             }
+            Motion.InTurns(rows.Children.Cast<UIElement>().Skip(FirstRows));
             if (list.FirstOrDefault(s => s.Id == state.Session) is { } picked && picked.Id != shown) ShowDetail(picked, false);
         }
 
         var title = Ui.Text("Sessions", "H2");
+        title.HorizontalAlignment = HorizontalAlignment.Center;
+        title.VerticalAlignment = VerticalAlignment.Center;
         var gear = host.TraceButton();
         gear.VerticalAlignment = VerticalAlignment.Center;
-        var titleRow = Ui.SplitRow(title, gear);
-        var totals = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        gear.HorizontalAlignment = HorizontalAlignment.Right;
+        if (gear is Button button) button.Style = Ui.Res<Style>("QuietIconButton");
+        gear.Margin = new Thickness(0, -4, -6, -4);
+        var titleRow = new Grid { Children = { title, gear } };
+        var totals = new Grid { Margin = new Thickness(0, 8, 0, 0) };
         string?[] ids = { "pace.laps", "time.total", "race.wins", "race.irating" };
         string[] labels = { "Laps", "Driving", "Wins", "iRating" };
         for (int i = 0; i < ids.Length; i++)
@@ -107,12 +114,18 @@ internal static class StatsSessionsTab
             totals.ColumnDefinitions.Add(new ColumnDefinition());
             var stat = data.Get(ids[i]!);
             string value = stat is { Result: { NoData: false } r } ? r.Value : RaceFormat.Missing;
-            string brush = stat is { } st && StatsUi.ToneOf(st.Def, st.Result) is { } tone ? tone.Deep : "Heading";
+            string brush = stat is { } st && StatsUi.ToneOf(st.Def, st.Result) is { } tone ? tone.Deep : i < 2 ? "Mint" : "Heading";
             var figure = new StackPanel { ToolTip = stat is { } tipped ? StatsUi.TipOf(tipped.Def, tipped.Result, false) : null, Background = Brushes.Transparent };
-            figure.Children.Add(RaceParts.Big(value, 17, brush));
-            figure.Children.Add(new TextBlock { Text = labels[i], Style = Ui.Res<Style>("Caption") });
-            Grid.SetColumn(figure, i);
-            totals.Children.Add(figure);
+            figure.Children.Add(new Viewbox { Child = RaceParts.Big(value, 17, brush), Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center, Height = 24 });
+            figure.Children.Add(new TextBlock { Text = labels[i], Style = Ui.Res<Style>("Caption"), HorizontalAlignment = HorizontalAlignment.Center });
+            var cell = new Border { Child = figure, Padding = new Thickness(6, 0, 6, 0) };
+            if (i > 0)
+            {
+                cell.BorderThickness = Hairline.Edges(Sides.Left);
+                cell.SetResourceReference(Border.BorderBrushProperty, "Line");
+            }
+            Grid.SetColumn(cell, i);
+            totals.Children.Add(cell);
         }
         var search = StatsTabs.SearchBox(state.SessionSearch, "Search tracks and cars", text => { state.SessionSearch = text; state.SessionsShown = 60; Fill(); });
         search.Margin = new Thickness(0, 12, 0, 0);
@@ -128,13 +141,13 @@ internal static class StatsSessionsTab
 
     private static FrameworkElement SessionRow(SessionSummary s, DateTime local)
     {
-        var when = new StackPanel { Width = 66 };
+        var when = new StackPanel { Width = 72 };
         var time = new TextBlock { Text = Dates.Time(local), FontSize = 12.5, TextWrapping = TextWrapping.NoWrap };
         time.SetResourceReference(TextBlock.ForegroundProperty, "Text");
         System.Windows.Documents.Typography.SetNumeralAlignment(time, FontNumeralAlignment.Tabular);
         when.Children.Add(time);
-        var kind = new TextBlock { Text = StatsSessions.TypeName(s.Type), Style = Ui.Res<Style>("Caption"), Margin = new Thickness(0, 1, 0, 0) };
-        kind.SetResourceReference(TextBlock.ForegroundProperty, StatsSessions.TypeBrush(s.Type) == "Accent" ? "Heading" : StatsSessions.TypeBrush(s.Type));
+        var kind = new TextBlock { Text = StatsSessions.TypeName(s.Type), Style = Ui.Res<Style>("Caption"), Margin = new Thickness(0, 1, 0, 0), TextWrapping = TextWrapping.NoWrap };
+        kind.SetResourceReference(TextBlock.ForegroundProperty, Application.Current.TryFindResource("KindLabel") is not null ? "KindLabel" : StatsSessions.TypeBrush(s.Type) == "Accent" ? "Heading" : StatsSessions.TypeBrush(s.Type));
         when.Children.Add(kind);
         string config = StatFormat.Config(s.Config);
         FrameworkElement figure;
@@ -143,7 +156,7 @@ internal static class StatsSessionsTab
             int gain = s.Gained ?? 0;
             figure = StatsTabs.Figure("P" + s.ShownPos!.Value.ToString(C), s.Gained is null ? "Finished" : StatsTabs.Places(gain), s.Gained is null ? "TextFaint" : RaceParts.GainBrush(gain));
         }
-        else figure = StatsTabs.Figure(s.Best is { } best ? StatFormat.LapTime(best) : RaceFormat.Missing, StatsTabs.Laps(s.Laps));
+        else figure = StatsTabs.Figure(s.Best is { } best ? StatFormat.LapTime(best) : RaceFormat.Missing, StatsTabs.Laps(s.Laps), bigBrush: "Mint");
         return StatsTabs.TwoLines(s.Track, config.Length > 0 ? $"{config} · {s.Car}" : s.Car, figure, when);
     }
 
@@ -180,7 +193,8 @@ internal static class StatsSessionsTab
         kind.SetResourceReference(TextBlock.ForegroundProperty, s.Type == "Race" ? "Heading" : StatsSessions.TypeBrush(s.Type));
         info.Children.Add(kind);
         var track = TextFit.TipWhenTrimmed(new TextBlock { Text = s.Track, Style = Ui.Res<Style>("H1"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) });
-        info.Children.Add(track);
+        track.TextTrimming = TextTrimming.None;
+        info.Children.Add(new Viewbox { Child = track, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left });
         string config = StatFormat.Config(s.Config);
         info.Children.Add(new TextBlock { Text = string.Join(" · ", new[] { config, s.Car, Dates.DayTime(s.StartUtc.ToLocalTime()) }.Where(x => x.Length > 0)), Style = Ui.Res<Style>("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
         var chips = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
@@ -281,9 +295,9 @@ internal static class StatsSessionsTab
             legend.Children.Add(new TextBlock { Text = text, Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center });
         }
         string place = RaceParts.Place(s);
-        Key(place, "Clean", LapStrip.CleanOpacity);
-        Key("Coral", "Not clean", LapStrip.DirtyOpacity);
-        Key("Heading", "Best");
+        Key("Sage", "Clean", LapStrip.CleanOpacity);
+        Key("Danger", "Not clean", LapStrip.DirtyOpacity);
+        Key("Plum", "Best");
         DockPanel.SetDock(legend, Dock.Right);
         lapHead.Children.Add(legend);
         int dirty = laps.Count(l => !l.Clean);
@@ -444,7 +458,7 @@ internal static class StatsSessionsTab
             back.SetResourceReference(Border.BackgroundProperty, "MeterTrack");
             track.Children.Add(back);
             var fill = new Border { CornerRadius = ThemeManager.Round(3), HorizontalAlignment = HorizontalAlignment.Left, Opacity = lap.Clean ? 1 : LapStrip.DirtyOpacity };
-            fill.SetResourceReference(Border.BackgroundProperty, isBest ? "Heading" : lap.Clean ? "Knob" : "Coral");
+            fill.SetResourceReference(Border.BackgroundProperty, isBest ? "Heading" : lap.Clean ? "Mint" : "Coral");
             track.Children.Add(fill);
             track.SizeChanged += (_, e) => fill.Width = e.NewSize.Width * share;
             Cell(row, 1, track);

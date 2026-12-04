@@ -100,7 +100,7 @@ internal static class GrrParts
         clock.HorizontalAlignment = HorizontalAlignment.Left;
         clock.Margin = new Thickness(0, 6, 0, 0);
         clock.Text = GrrLeagues.Countdown(GrrLeagues.Until(race.Start, now));
-        body.Children.Add(clock);
+        body.Children.Add(new Viewbox { Child = clock, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left });
         body.Children.Add(TextFit.TipWhenTrimmed(new TextBlock { Text = race.Track, Style = Ui.Res<Style>("H2"), Margin = new Thickness(0, 2, 0, 0), TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis, TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap }));
 
         var when = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };

@@ -32,10 +32,10 @@ internal static class StandingsEditor
             new("rows", "Your class", HudTab.Layout, true, O("top"), O("around"), O("divider")) { Page = "Rows" },
             new("cars", "Other classes", HudTab.Content, true, new ClassFilterSetting(), Grouping, O("otherTop") with { ShowIf = Grouped, InlineHelp = true }, O("otherRows") with { ShowIf = Grouped, InlineHelp = true },
                 O("classInfo") with { ShowIf = Grouped, Label = "Class headings" }) { Page = "Rows" },
-            new("layout", "Rows", HudTab.Layout, true, MyRow, O("stripes"), O("classRows"), O("classBorder"), O("marks"), O("lapTags"), O("retired")) { Page = "Rows" },
+            new("layout", "Rows", HudTab.Layout, true, MyRow, O("stripes"), O("classRows"), O("classBorder"), O("marks"), O("retired")) { Page = "Rows" },
             new("league", "League options", HudTab.Layout, true, O("proAm"), O("medals")) { Page = "Rows" },
-            new("header", "Title", HudTab.Layout, true, TitleRow, O("showHeader")) { Page = "Header and footer" },
-            new("infobars", "Info bars", HudTab.Content, true, InfoBars) { Page = "Header and footer" },
+            new("header", "Title", HudTab.Layout, true, TitleRow, O("showHeader")) { Page = "Bars" },
+            new("infobars", "Info bars", HudTab.Content, true, InfoBars) { Page = "Bars" },
             new("colors", "Flags", HudTab.Layout, true, FlagBorder) { Page = "Visibility" },
         },
         Regions = new Dictionary<string, string>

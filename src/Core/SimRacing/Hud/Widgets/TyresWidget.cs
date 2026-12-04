@@ -218,6 +218,22 @@ internal sealed class TyresWidget : HudWidget
         var font = WearFont(p);
         string text = WearText(wear);
         float tw = p.Measure(TreadWord, p.Tiny) + 2, vw = p.Measure(text, font) + 2;
+        if (p.Terminal)
+        {
+            float nameW = p.Measure(Names[i], p.SmallBold) + 8 * d;
+            float barW = Math.Min(60 * d, r.Width - nameW - vw - 6 * d);
+            if (barW >= 24 * d && wear is { } left)
+            {
+                const int cells = 6;
+                float cg = 2 * d, cw = (barW - cg * (cells - 1)) / cells, ch = 9 * d;
+                float bx = r.Right - vw - 6 * d - barW, by = r.Y + (r.Height - ch) / 2;
+                int lit = (int)Math.Round(Math.Clamp(left, 0, 1) * cells);
+                for (int c = 0; c < cells; c++)
+                    p.Fill(new RectangleF(bx + c * (cw + cg), by, cw, ch), c < lit ? p.P.Text : HudPalette.Alpha(p.P.Text, 34), 0);
+            }
+            p.Text(text, font, wear is { } wt ? WearColor(p, wt) : p.P.Faint, new RectangleF(r.Right - vw, r.Y, vw, r.Height), HAlign.Right, VAlign.Center, false);
+            return;
+        }
         bool word = vw + tw + 4 * d + p.Measure(Names[i], p.SmallBold) + 8 * d <= r.Width;
         if (word) p.Text(TreadWord, p.Tiny, p.P.Faint, new RectangleF(r.Right - tw, r.Y, tw, r.Height - 3 * d), HAlign.Right, VAlign.Bottom, false);
         p.Text(text, font, wear is { } ww ? WearColor(p, ww) : p.P.Faint, new RectangleF(r.Right - (word ? tw + 3 * d : 0) - vw, r.Y, vw, r.Height), HAlign.Right, VAlign.Center, false);

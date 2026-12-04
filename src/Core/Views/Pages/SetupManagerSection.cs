@@ -17,41 +17,33 @@ internal sealed class SetupManagerSection : StackPanel
     private readonly AppServices _app;
     private readonly MainWindow _window;
     private readonly SetupStore _store;
-    private readonly Border _intro = new(), _inbox = new(), _explorer = new();
+    private readonly Border _intro = new(), _inbox = new();
     private readonly Button _downloads = new() { VerticalAlignment = VerticalAlignment.Center };
-    private readonly Button _class = new() { MinWidth = 150, Margin = Ui.AfterButton };
-    public FrameworkElement TitleTools { get; }
-    private readonly Button _clearFilters = new() { Content = "Clear filters", Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-    private Button _show = null!;
+    private readonly Border _classCol = new(), _carCol = new(), _folderCol = new(), _setupCol = new(), _detailCol = new();
+    private readonly TextBlock _path = TextFit.TipWhenTrimmed(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 10, 0, 0) });
     private Tile _split = null!;
     private ScrollViewer? _page;
-    private readonly StackPanel _carList = new();
-    private readonly ScrollViewer _carScroll;
     private readonly TextBox _search;
-    private readonly Button _sort;
-    private readonly List<(Button Button, SetupNode Folder)> _crumbs = new();
-    private ScrollViewer? _treeScroll;
+    private readonly Button _import;
 
-    private int _view;
-    private bool _hasSetups, _newOnly;
-    private readonly HashSet<string> _classFilter;
+    private string? _cls;
+    private const string FavKey = "\u0001favorites";
     private readonly HashSet<string> _selected = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _open = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _target = new(StringComparer.OrdinalIgnoreCase);
-    private string? _anchor, _lastClick;
-    private DateTime _lastClickAt;
+    private readonly Dictionary<Border, double> _offsets = new();
+    private readonly Dictionary<Border, TextBlock> _heads = new();
+    private string? _anchor;
     private bool _loaded;
 
     public SetupManagerSection(AppServices app, MainWindow window)
     {
         _app = app;
         _window = window;
-        _classFilter = new HashSet<string>(S.ClassFilter, StringComparer.OrdinalIgnoreCase);
         _store = new SetupStore(S, app.Demo);
         _store.Changed += () => { Prune(); RenderAll(); };
 
         Children.Add(_intro);
-        TitleTools = BuildTitleTools();
 
         var card = new Tile { Style = Ui.Res<Style>("Card"), Padding = new Thickness(13) };
         var stack = new StackPanel();
@@ -61,59 +53,47 @@ internal sealed class SetupManagerSection : StackPanel
         var top = new Grid();
         top.ColumnDefinitions.Add(new ColumnDefinition());
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _search = Ui.Search(new TextBox { Tag = "Search cars, folders or setups…", MinWidth = 178 });
-        _search.TextChanged += (_, _) => { RenderFilters(); RenderCars(); RenderExplorer(); };
+        _search.TextChanged += (_, _) => RenderColumns();
         top.Children.Add(_search);
-        top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var sortRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        _class.Style = Ui.Res<Style>("MenuButton");
-        _class.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        _class.Click += (_, _) => OpenClassMenu();
-        sortRow.Children.Add(_class);
-        _show = new Button { Style = Ui.Res<Style>("MenuButton"), MinWidth = 162, Margin = Ui.AfterButton, Padding = new Thickness(10, 2, 9, 2), HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        _show.Click += (_, _) => OpenShowMenu();
-        sortRow.Children.Add(_show);
-        _sort = new Button { Style = Ui.Res<Style>("MenuButton"), MinWidth = 162 };
-        _sort.Click += (_, _) => OpenSortMenu();
-        Ui.Anchor(_sort, "simracing.setups.sort");
-        UpdateSortButton();
-        sortRow.Children.Add(_sort);
-        _clearFilters.Click += (_, _) => { _search.Text = ""; _view = 0; _hasSetups = _newOnly = false; SetClassFilter(() => _classFilter.Clear()); RenderAll(); };
-        sortRow.Children.Add(_clearFilters);
-        Grid.SetColumn(sortRow, 1);
-        top.Children.Add(sortRow);
-        top.SizeChanged += (_, e) =>
-        {
-            if (!e.WidthChanged || e.NewSize.Width <= 0) return;
-            sortRow.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            bool below = e.NewSize.Width - sortRow.DesiredSize.Width < SearchMinWidth;
-            if (Grid.GetRow(sortRow) == (below ? 1 : 0)) return;
-            Grid.SetRow(sortRow, below ? 1 : 0);
-            Grid.SetColumn(sortRow, below ? 0 : 1);
-            Grid.SetColumnSpan(sortRow, below ? 2 : 1);
-            sortRow.Margin = below ? new Thickness(0, 8, 0, 0) : new Thickness(10, 0, 0, 0);
-            Grid.SetColumnSpan(_search, below ? 2 : 1);
-        };
+        var downloads = BuildTitleTools();
+        downloads.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
+        Grid.SetColumn(downloads, 1);
+        top.Children.Add(downloads);
+        _import = Ui.LabeledButton("I.Download", "Import", () => { if (CurrentCar() is { } car) PickImport(Target(car)); }, "PrimaryButton");
+        _import.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
+        Grid.SetColumn(_import, 2);
+        top.Children.Add(_import);
         stack.Children.Add(top);
+
+        _path.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+        _path.Style = Ui.Res<Style>("Caption");
+        stack.Children.Add(_path);
 
         _inbox.Margin = new Thickness(0, 10, 0, 0);
         _inbox.Visibility = Visibility.Collapsed;
         stack.Children.Add(_inbox);
 
         var split = new Grid();
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(CarListWidth) });
-        split.ColumnDefinitions.Add(new ColumnDefinition());
-        Ui.NoSearch(_carList);
-        _carScroll = new ScrollViewer { Content = _carList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 6, 0) };
-        var carColumn = Hairline.Frame(new Border { Child = _carScroll, Padding = new Thickness(0, 0, 10, 0), BorderBrush = Ui.Res<Brush>("Line") }, Sides.Right);
-        split.Children.Add(carColumn);
-        _explorer.Margin = new Thickness(13, 0, 0, 0);
-        Grid.SetColumn(_explorer, 1);
-        split.Children.Add(_explorer);
-        _split = new Tile { Child = split };
-        _split.Margin = new Thickness(0, 13, 0, 0);
-        _split.Height = 616;
+        foreach (var w in new[] { ClassWidth, CarWidth, FolderWidth, 0, DetailWidth })
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = w == 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(w), MinWidth = w == 0 ? 160 : 0 });
+        var cols = new[] { _classCol, _carCol, _folderCol, _setupCol, _detailCol };
+        for (int i = 0; i < cols.Length; i++)
+        {
+            cols[i].Margin = new Thickness(i == 0 ? 0 : Ui.PanelSpacing, 0, 0, 0);
+            Grid.SetColumn(cols[i], i);
+            split.Children.Add(cols[i]);
+            if (i == 0) continue;
+            if (i == cols.Length - 1) continue;
+            var arrow = new Icon { Data = Ui.Res<Geometry>("I.ChevronRight"), Width = 18, Height = 18, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(-3, 19, 0, 0), IsHitTestVisible = false };
+            arrow.SetResourceReference(Control.ForegroundProperty, "AccentText");
+            Panel.SetZIndex(arrow, 5);
+            Grid.SetColumn(arrow, i);
+            split.Children.Add(arrow);
+        }
+        split.MinWidth = ClassWidth + CarWidth + FolderWidth + 160 + DetailWidth + 4 * Ui.PanelSpacing;
+        _split = new Tile { Child = new ScrollViewer { Content = split, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled }, Margin = new Thickness(0, 10, 0, 0), Height = 616 };
         stack.Children.Add(_split);
         _split.IsVisibleChanged += (_, _) => Dispatcher.BeginInvoke(FitSplit, System.Windows.Threading.DispatcherPriority.Loaded);
         Loaded += (_, _) => AttachPage();
@@ -121,17 +101,17 @@ internal sealed class SetupManagerSection : StackPanel
         _intro.SizeChanged += (_, e) => { if (e.HeightChanged) FitSplit(); };
         _inbox.IsVisibleChanged += (_, _) => Dispatcher.BeginInvoke(FitSplit, System.Windows.Threading.DispatcherPriority.Loaded);
         _intro.IsVisibleChanged += (_, _) => Dispatcher.BeginInvoke(FitSplit, System.Windows.Threading.DispatcherPriority.Loaded);
-        top.SizeChanged += (_, e) => { if (e.HeightChanged) Dispatcher.BeginInvoke(FitSplit, System.Windows.Threading.DispatcherPriority.Loaded); };
         Unloaded += (_, _) => { if (_page is not null) _page.SizeChanged -= OnPageSize; _page = null; };
 
         Focusable = true;
         FocusVisualStyle = null;
         PreviewKeyDown += OnKey;
+        AcceptFileDrops();
     }
 
     private SetupManagerSettings S => _app.Config.SimRacing.Setups;
 
-    private const double SplitMin = 380, SplitMax = 3000, PageBottom = 23, CarListWidth = 300, SearchMinWidth = 210, TreeMinHeight = 150;
+    private const double SplitMin = 380, SplitMax = 3000, PageBottom = 23, ClassWidth = 165, CarWidth = 375, FolderWidth = 190, DetailWidth = 210, RowHeight = 32;
 
     private void AttachPage()
     {
@@ -161,7 +141,7 @@ internal sealed class SetupManagerSection : StackPanel
 
     private static Tile Pane(UIElement child)
     {
-        var pane = Hairline.Frame(new Tile { Style = Ui.Res<Style>("Inset"), Child = child });
+        var pane = Hairline.Frame(new Tile { Style = Ui.Res<Style>("Inset"), Child = child, Padding = new Thickness(4, 6, 4, 6) });
         pane.SetResourceReference(Border.BorderBrushProperty, "InputEdge");
         return pane;
     }
@@ -208,11 +188,83 @@ internal sealed class SetupManagerSection : StackPanel
     {
         RenderIntro();
         RenderInbox();
-        _classFilter.RemoveWhere(cls => !_store.Cars.Any(c => c.Class == cls));
-        RenderFilters();
-        UpdateClassButton();
-        RenderCars();
-        RenderExplorer();
+        RenderColumns();
+    }
+
+    private void RenderExplorer() => RenderColumns();
+
+    private void RenderCars() => RenderColumns();
+
+    private const string SetupDrag = "VelocitaSetupNodes";
+
+    private Border DragFrom(Border row, SetupNode file, List<SetupNode> shown)
+    {
+        Point? down = null;
+        row.PreviewMouseLeftButtonDown += (_, e) => down = e.GetPosition(row);
+        row.PreviewMouseLeftButtonUp += (_, _) => down = null;
+        row.PreviewMouseMove += (_, e) =>
+        {
+            if (down is not { } start || e.LeftButton != MouseButtonState.Pressed) return;
+            var at = e.GetPosition(row);
+            if (Math.Abs(at.X - start.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(at.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            down = null;
+            var nodes = _selected.Contains(file.Key) ? shown.Where(n => _selected.Contains(n.Key)).ToList() : new List<SetupNode> { file };
+            DragDrop.DoDragDrop(row, new DataObject(SetupDrag, nodes), DragDropEffects.Move);
+        };
+        return row;
+    }
+
+    private Border DropInto(Border row, SetupNode folder)
+    {
+        var tile = (Border)row.Child;
+        Brush? before = null;
+        row.AllowDrop = true;
+        void Lit(bool on)
+        {
+            if (on) { before ??= tile.Background; tile.Background = Ui.Res<Brush>("AccentSoft"); }
+            else if (before is not null) { tile.Background = before; before = null; }
+        }
+        DragDropEffects Effect(DragEventArgs e) =>
+            e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy
+            : e.Data.GetData(SetupDrag) is List<SetupNode> nodes && SetupStore.Movable(nodes, folder).Count > 0 ? DragDropEffects.Move
+            : DragDropEffects.None;
+        row.DragEnter += (_, e) => { e.Effects = Effect(e); Lit(e.Effects != DragDropEffects.None); e.Handled = true; };
+        row.DragOver += (_, e) => { e.Effects = Effect(e); e.Handled = true; };
+        row.DragLeave += (_, e) => { Lit(false); e.Handled = true; };
+        row.Drop += (_, e) =>
+        {
+            Lit(false);
+            e.Handled = true;
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] files) { ImportFiles(files, folder); return; }
+            if (e.Data.GetData(SetupDrag) is not List<SetupNode> nodes || SetupStore.Movable(nodes, folder).Count == 0) return;
+            var (moved, error) = _store.Move(nodes, folder);
+            if (error is not null) _app.Notify("Couldn't move everything", error, NoticeKind.Warning);
+            else if (moved > 0) _app.Notify("Moved", $"{SetupTree.Plural(moved, "item")} moved to {Label(folder)}.", NoticeKind.Success);
+            if (!folder.IsRoot) _open.Add(folder.Key);
+            AfterMove();
+        };
+        return row;
+    }
+
+    private void AcceptFileDrops()
+    {
+        AllowDrop = true;
+        Background ??= Brushes.Transparent;
+        DragOver += (_, e) => { e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) && CurrentCar() is not null ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; };
+        Drop += (_, e) =>
+        {
+            if (e.Handled || e.Data.GetData(DataFormats.FileDrop) is not string[] files || CurrentCar() is not { } car) return;
+            e.Handled = true;
+            ImportFiles(files, Target(car));
+        };
+    }
+
+    private void AfterMove()
+    {
+        _selected.Clear();
+        _anchor = null;
+        Prune();
+        RenderColumns();
     }
 
     private void RenderIntro()
@@ -222,11 +274,454 @@ internal sealed class SetupManagerSection : StackPanel
         _intro.Margin = new Thickness(0, 0, 0, Ui.PanelSpacing);
         string detail = string.Join("\n", new[]
         {
-            "• Pick a car on the left to see its setup folder. Search finds cars, folders and setup names.",
+            "• Pick a class, a car and a folder from left to right. Search finds cars, folders and setup names.",
             "• Rename, move, import and share here: the changes happen to the real files in Documents\\iRacing\\setups, so iRacing sees them right away.",
-            "• Deletes go to the Recycle Bin. Names, classes and orders you change here are only how Velocita shows things; iRacing's folders keep their names.",
+            "• Share folder saves a whole folder as one share pack for league mates. Deletes go to the Recycle Bin.",
         });
         _intro.Child = Ui.Notice("Accent", "I.Info", "Your iRacing setups, without File Explorer", detail, ("Got it", () => { S.IntroSeen = true; Save(); RenderIntro(); }));
+    }
+
+    private bool Fav(SetupCar car) => SetupManagerSettings.Has(S.Favorites, car.Dir);
+
+    private SetupSearch? Search(SetupCar car) => SetupSearch.For(car, _search.Text);
+
+    private List<string> ClassOrder => SetupCars.Order(S.ClassOrder);
+
+    private List<SetupCar> SearchedCars() => _store.Cars.Where(c => Search(c) is not { } m || m.Matches).ToList();
+
+    private List<SetupCar> VisibleCars()
+    {
+        var cars = SearchedCars().Where(c => _cls is null || (_cls == FavKey ? Fav(c) : c.Class == _cls));
+        return cars.OrderBy(c => c.Name, Natural.Comparer).ToList();
+    }
+
+    private SetupCar? CurrentCar()
+    {
+        var visible = VisibleCars();
+        var car = _store.Car(S.SelectedCar);
+        return car is not null && visible.Contains(car) ? car : visible.FirstOrDefault();
+    }
+
+    private SetupNode Target(SetupCar car) =>
+        _target.TryGetValue(car.Dir, out var key) && car.Root.Find(key) is { IsFolder: true } folder ? folder : car.Root;
+
+    private List<SetupNode> SelectedNodes(SetupCar car) =>
+        _selected.Select(k => car.Root.Find(k)).OfType<SetupNode>().ToList();
+
+    private void RenderColumns()
+    {
+        _import.IsEnabled = _loaded && CurrentCar() is not null && !(_store.Root is null && !_store.Demo);
+        if (!_loaded)
+        {
+            _classCol.Child = Pane(new Border { Margin = new Thickness(13), Child = Shimmer.Bars(4) });
+            _carCol.Child = Pane(Empty("Reading your setups…", "Documents\\iRacing\\setups"));
+            _folderCol.Child = Pane(new Border());
+            _setupCol.Child = Pane(new Border());
+            _detailCol.Child = new Border();
+            _path.Text = "";
+            return;
+        }
+        if (_store.Root is null && !_store.Demo)
+        {
+            _classCol.Child = Pane(new Border());
+            _carCol.Child = Pane(Empty("iRacing's setups folder wasn't found", "Velocita looks in Documents\\iRacing\\setups. Start iRacing once and save a setup in the garage, then come back."));
+            _folderCol.Child = Pane(new Border());
+            _setupCol.Child = Pane(new Border());
+            _detailCol.Child = new Border();
+            _path.Text = "";
+            return;
+        }
+        if (_cls is not null && _cls != FavKey && !_store.Cars.Any(c => c.Class == _cls)) _cls = null;
+        var car = CurrentCar();
+        RenderClasses();
+        RenderCarList(car);
+        RenderFolders(car);
+        RenderSetups(car);
+        RenderDetails(car);
+        string cls = _cls is null ? "All cars" : _cls == FavKey ? "Favorites" : _cls;
+        _path.Text = car is null ? cls : $"{cls}  ›  {car.Name}  ›  {(Target(car).IsRoot ? "All setups" : string.Join("  ›  ", Target(car).Segments()))}";
+    }
+
+    private FrameworkElement Column(Border host, string title, UIElement list, UIElement? foot = null)
+    {
+        var dock = new DockPanel { Margin = new Thickness(2, 6, 2, 6) };
+        if (_heads.TryGetValue(host, out var head))
+        {
+            if (head.Parent is Panel old) old.Children.Remove(head);
+            if (head.Text != title) head.Text = title;
+        }
+        else
+        {
+            head = TextFit.TipWhenTrimmed(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), Margin = new Thickness(9, 4, 6, 6), TextTrimming = TextTrimming.CharacterEllipsis });
+            _heads[host] = head;
+        }
+        DockPanel.SetDock(head, Dock.Top);
+        dock.Children.Add(head);
+        if (foot is not null) { DockPanel.SetDock(foot, Dock.Bottom); dock.Children.Add(foot); }
+        double offset = _offsets.TryGetValue(host, out var o) ? o : 0;
+        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        Ui.NoSearch(scroll);
+        scroll.ScrollChanged += (_, _) => _offsets[host] = scroll.VerticalOffset;
+        scroll.Loaded += (_, _) => scroll.ScrollToVerticalOffset(offset);
+        dock.Children.Add(scroll);
+        return Pane(dock);
+    }
+
+    private static Border ListRow(UIElement content, bool selected, Action click, string? tip = null, double height = RowHeight)
+    {
+        var row = new Tile
+        {
+            Child = content, CornerRadius = ThemeManager.Round(6), Cursor = Cursors.Hand, Padding = new Thickness(6, double.IsNaN(height) ? 3 : 0, 4, double.IsNaN(height) ? 3 : 0), Height = height, MinHeight = double.IsNaN(height) ? RowHeight : 0, ToolTip = tip,
+            Background = selected ? Ui.Res<Brush>("AccentSoft") : Brushes.Transparent,
+            BorderThickness = new Thickness(3, 0, 0, 0), BorderBrush = selected ? Ui.Res<Brush>("Accent") : Brushes.Transparent,
+        };
+        row.MouseEnter += (_, _) => { if (!selected) row.Background = Ui.Res<Brush>("Hover"); };
+        row.MouseLeave += (_, _) => { if (!selected) row.Background = Brushes.Transparent; };
+        if (!selected) TerminalFx.HoverMark(row);
+        row.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource is DependencyObject d && IsInButton(d)) return; click(); };
+        var edge = new Border { Child = row, BorderThickness = Hairline.Edges(Sides.Bottom), Padding = new Thickness(0, 0, 0, 1) };
+        edge.SetResourceReference(Border.BorderBrushProperty, "Line");
+        return edge;
+    }
+
+    private static Grid Line(string? lead, string name, bool strong, IEnumerable<UIElement> tail, double indent = 0, bool wrap = false)
+    {
+        var grid = new Grid { Margin = new Thickness(indent, 0, 0, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = lead is null ? new GridLength(0) : new GridLength(84) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        if (lead is not null)
+            grid.Children.Add(TextFit.TipWhenTrimmed(new TextBlock { Text = lead, Style = Ui.Res<Style>("Caption"), Foreground = Ui.Res<Brush>("TextMuted"), TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) }));
+        var text = TextCase.Verbatim(TextFit.TipWhenTrimmed(new TextBlock { Text = name, Style = Ui.Res<Style>("Body"), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center, FontWeight = strong ? FontWeights.SemiBold : FontWeights.Normal }));
+        if (wrap) { text.TextWrapping = TextWrapping.Wrap; text.TextTrimming = TextTrimming.None; }
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var t in tail) right.Children.Add(t);
+        Grid.SetColumn(right, 2);
+        grid.Children.Add(right);
+        return grid;
+    }
+
+    private static TextBlock Count(int n, string word)
+    {
+        var count = Small(n.ToString(System.Globalization.CultureInfo.CurrentCulture));
+        count.Margin = new Thickness(8, 0, 0, 0);
+        count.MinWidth = 18;
+        count.TextAlignment = TextAlignment.Right;
+        count.ToolTip = SetupTree.Plural(n, word);
+        return count;
+    }
+
+    private void PickClass(string? cls)
+    {
+        _cls = cls;
+        _selected.Clear();
+        RenderColumns();
+    }
+
+    private void RenderClasses()
+    {
+        var cars = SearchedCars();
+        var list = new StackPanel();
+        list.Children.Add(ListRow(Line(null, "All cars", false, new[] { Count(cars.Sum(c => c.Root.Files), "setup") }), _cls is null, () => PickClass(null)));
+        var favs = cars.Where(Fav).ToList();
+        list.Children.Add(ListRow(Line(null, "Favorites", false, new[] { Count(favs.Sum(c => c.Root.Files), "setup") }), _cls == FavKey, () => PickClass(FavKey),
+            favs.Count == 0 ? "Star a car in the car list to add it here" : null));
+        var rule = Hairline.Rule(new Border { Margin = new Thickness(6, 5, 6, 5) });
+        rule.SetResourceReference(Border.BackgroundProperty, "Line");
+        list.Children.Add(rule);
+        foreach (var cls in ClassOrder.Where(k => cars.Any(c => c.Class == k)))
+        {
+            int setups = cars.Where(c => c.Class == cls).Sum(c => c.Root.Files);
+            list.Children.Add(ListRow(Line(null, cls, false, new[] { Count(setups, "setup") }, wrap: true), _cls == cls, () => PickClass(cls), height: double.NaN));
+        }
+        _classCol.Child = Column(_classCol, "Class", list);
+    }
+
+    private void RenderCarList(SetupCar? selected)
+    {
+        var cars = VisibleCars();
+        string title = _cls is null ? "All cars · A–Z" : _cls == FavKey ? "Favorites" : _cls;
+        if (cars.Count == 0)
+        {
+            _carCol.Child = Column(_carCol, title, Empty(_store.Cars.Count == 0 ? "No cars yet" : _cls == FavKey && _search.Text.Trim().Length == 0 ? "No favorites yet" : "No cars match",
+                _store.Cars.Count == 0 ? "iRacing makes a folder for a car the first time you save a setup for it in the garage."
+                : _cls == FavKey && _search.Text.Trim().Length == 0 ? "Point at a car in All cars and click its star." : "Try another search or class."));
+            return;
+        }
+        var since = _store.NewSince;
+        bool tags = _cls is null || _cls == FavKey;
+        var list = new StackPanel();
+        foreach (var car in cars)
+        {
+            bool fav = Fav(car), isSel = car == selected;
+            var tail = new List<UIElement>();
+            if (Search(car) is { Hits.Count: > 0 } m) tail.Add(Small(SetupTree.Plural(m.Hits.Count, "match"), "AccentText"));
+            int fresh = car.Root.NewCount(since);
+            if (fresh > 0) tail.Add(Small($"{fresh} new", "AccentText"));
+            tail.Add(Count(car.Root.Files, "setup"));
+            var star = Ui.IconButton("I.Star", fav ? "Remove from favorites" : "Add to favorites", () =>
+            {
+                SetupManagerSettings.Set(S.Favorites, car.Dir, !fav);
+                Save();
+                RenderColumns();
+            }, "QuietIconButton");
+            if (fav && star.Content is Icon starIcon) { starIcon.Foreground = Ui.Res<Brush>("Accent"); starIcon.Fill = Ui.Res<Brush>("Accent"); }
+            star.VerticalAlignment = VerticalAlignment.Center;
+            star.Margin = new Thickness(4, 0, -4, 0);
+            star.Opacity = fav ? 1 : 0;
+            tail.Add(star);
+            var line = Line(tags ? car.Class : null, car.Name, isSel, tail, wrap: true);
+            if (car.Root.Files == 0 && !isSel) line.Opacity = 0.6;
+            var row = ListRow(line, isSel, height: double.NaN, click: () =>
+            {
+                if (S.SelectedCar != car.Dir) { S.SelectedCar = car.Dir; _selected.Clear(); Save(); }
+                RenderColumns();
+            });
+            row.MouseEnter += (_, _) => star.Opacity = 1;
+            row.MouseLeave += (_, _) => star.Opacity = fav ? 1 : 0;
+            list.Children.Add(row);
+        }
+        _carCol.Child = Column(_carCol, title, list);
+    }
+
+    private void PickFolder(SetupCar car, SetupNode folder)
+    {
+        _target[car.Dir] = folder.Key;
+        _selected.Clear();
+        RenderColumns();
+    }
+
+    private void RenderFolders(SetupCar? car)
+    {
+        if (car is null) { _folderCol.Child = Column(_folderCol, "Folder", new Border()); return; }
+        var target = Target(car);
+        var since = _store.NewSince;
+        var list = new StackPanel();
+        list.Children.Add(DropInto(ListRow(Line(null, "All setups", target.IsRoot, new[] { Count(car.Root.Files, "setup") }), target.IsRoot, () => PickFolder(car, car.Root),
+            "Every setup of " + car.Name + ", in all folders"), car.Root));
+        void Walk(SetupNode folder, int depth)
+        {
+            foreach (var child in SetupOrder.Of(folder, S.Orders).Where(c => c.IsFolder))
+            {
+                var tail = new List<UIElement>();
+                int fresh = child.NewCount(since);
+                if (fresh > 0) tail.Add(Small($"{fresh} new", "AccentText"));
+                tail.Add(Count(child.Files, "setup"));
+                list.Children.Add(DropInto(ListRow(Line(null, child.Name, child == target, tail, depth * 14, wrap: true), child == target, () => PickFolder(car, child), height: double.NaN), child));
+                Walk(child, depth + 1);
+            }
+        }
+        Walk(car.Root, 0);
+        var add = new Button { Content = "New folder", Style = Ui.Res<Style>("GhostButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(4, 6, 0, 2), ToolTip = "Make a folder inside " + Label(target) };
+        add.Click += (_, _) => NewFolder(target);
+        _folderCol.Child = Column(_folderCol, "Folder", list, add);
+    }
+
+    private List<SetupNode> ShownSetups(SetupCar car)
+    {
+        var search = Search(car);
+        return Target(car).FilesBelow().Where(f => search is not { CarHit: false } || search.Show.Contains(f)).OrderByDescending(f => f.Modified).ToList();
+    }
+
+    private void RenderSetups(SetupCar? car)
+    {
+        if (car is null) { _setupCol.Child = Column(_setupCol, "Setups", Empty(_store.Cars.Count == 0 ? "Nothing to show yet" : "Pick a car", "Its setups show here.")); return; }
+        var target = Target(car);
+        string title = target.IsRoot ? "All setups" : "Setups in " + target.Name;
+        var files = ShownSetups(car);
+        if (files.Count == 0)
+        {
+            bool searching = Search(car) is { CarHit: false };
+            _setupCol.Child = Column(_setupCol, title, Empty(searching ? "No matching setups" : "No setups here yet",
+                searching ? "Try another search." : "Import .sto files or a share pack, or save a setup in the iRacing garage."));
+            return;
+        }
+        var since = _store.NewSince;
+        var list = new StackPanel();
+        foreach (var file in files)
+        {
+            var parts = new List<string>();
+            if (file.Parent != target && file.Parent is { IsRoot: false } p)
+                parts.Add(string.Join(" › ", p.Segments().Skip(target.Segments().Count())));
+            parts.Add(SetupTree.Date(file.Modified));
+            bool isSel = _selected.Contains(file.Key);
+            var two = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var top = Line(null, Path.GetFileNameWithoutExtension(file.Name), isSel, file.Modified >= since ? new UIElement[] { Small("new", "AccentText") } : Array.Empty<UIElement>());
+            two.Children.Add(top);
+            var sub = Small(string.Join(" · ", parts), "TextFaint");
+            sub.TextTrimming = TextTrimming.CharacterEllipsis;
+            TextFit.TipWhenTrimmed(sub);
+            sub.Margin = new Thickness(0, 2, 0, 0);
+            two.Children.Add(sub);
+            list.Children.Add(DragFrom(ListRow(two, isSel, () => ClickSetup(car, file, files), height: 46), file, files));
+        }
+        _setupCol.Child = Column(_setupCol, title, list);
+    }
+
+    private void ClickSetup(SetupCar car, SetupNode node, List<SetupNode> shown)
+    {
+        var mods = Keyboard.Modifiers;
+        string key = node.Key;
+        if (mods.HasFlag(ModifierKeys.Shift) && _anchor is not null)
+        {
+            var order = shown.Select(n => n.Key).ToList();
+            int a = order.IndexOf(_anchor), b = order.IndexOf(key);
+            if (a >= 0 && b >= 0)
+                foreach (var k in order.Skip(Math.Min(a, b)).Take(Math.Abs(a - b) + 1)) _selected.Add(k);
+        }
+        else if (mods.HasFlag(ModifierKeys.Control))
+        {
+            if (!_selected.Remove(key)) _selected.Add(key);
+            _anchor = key;
+        }
+        else
+        {
+            _selected.Clear();
+            _selected.Add(key);
+            _anchor = key;
+        }
+        RenderSetups(car);
+        RenderDetails(car);
+        Focus();
+    }
+
+    private static Button Act(string label, Action click, string style = "GhostButton", string? tip = null)
+    {
+        var b = new Button { Content = label, Style = Ui.Res<Style>(style), ToolTip = tip, HorizontalAlignment = HorizontalAlignment.Stretch };
+        b.Click += (_, _) => click();
+        return b;
+    }
+
+    private static UIElement Pair(params Button[] buttons)
+    {
+        var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 1, Margin = new Thickness(0, Ui.ButtonGap, 0, 0) };
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            buttons[i].Margin = new Thickness(0, 0, 0, i < buttons.Length - 1 ? Ui.ButtonGap : 0);
+            grid.Children.Add(buttons[i]);
+        }
+        return grid;
+    }
+
+    private static StackPanel Card(string kicker, string title, string facts)
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock { Text = kicker, Style = Ui.Res<Style>("Eyebrow") });
+        stack.Children.Add(TextCase.Verbatim(new TextBlock { Text = title, Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, FontSize = 15, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 2) }));
+        stack.Children.Add(new TextBlock { Text = facts, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
+        return stack;
+    }
+
+    private void RenderDetails(SetupCar? car)
+    {
+        if (car is null) { _detailCol.Child = new Border(); return; }
+        var target = Target(car);
+        var dock = new DockPanel();
+
+        var folder = Card(target.IsRoot ? "Car setup folder" : "Folder", Label(target),
+            string.Join(" · ", new[] { SetupTree.Plural(target.Files, "setup"), target.Files > 0 ? SetupTree.Size(target.TotalSize) : null, target.IsRoot ? null : car.Name }.OfType<string>()));
+        var share = Act(target.IsRoot ? "Share all setups" : "Share folder", () => Export(car, new List<SetupNode> { target }), "PrimaryButton",
+            "Save " + (target.IsRoot ? "every setup of " + car.Name : "this folder") + " as one share pack for league mates, or as plain copies");
+        share.IsEnabled = target.Files > 0;
+        folder.Children.Add(share);
+        if (target.IsRoot)
+            folder.Children.Add(Pair(Act("Show folder", () => OpenFolder(target), tip: "Open it in File Explorer"), Act("New folder", () => NewFolder(target))));
+        else
+            folder.Children.Add(Pair(Act("Rename", () => Rename(target)), Act("Show folder", () => OpenFolder(target), tip: "Open it in File Explorer"),
+                Act("Move", () => PickMove(car, new List<SetupNode> { target }), tip: "Move into another folder of this car"), Act("Delete", () => Delete(new List<SetupNode> { target }), "DangerButton", "Move to the Recycle Bin")));
+        var folderPane = Pane(folder);
+        folderPane.Padding = new Thickness(14, 12, 14, 14);
+        DockPanel.SetDock(folderPane, Dock.Top);
+        dock.Children.Add(folderPane);
+
+        var sel = SelectedNodes(car);
+        UIElement setup;
+        if (sel.Count == 0)
+            setup = Empty("No setup picked", "Click a setup to share, rename or move it. Ctrl-click or Shift-click picks more.");
+        else if (sel.Count == 1)
+        {
+            var n = sel[0];
+            var card = Card(n.Modified >= _store.NewSince ? "Setup · new" : "Setup", Path.GetFileNameWithoutExtension(n.Name),
+                SetupTree.Size(n.Size) + " · changed " + Dates.Day(n.Modified) + " " + Dates.Time(n.Modified));
+            var folderLine = new TextBlock { Text = "In " + (n.Parent is { IsRoot: false } p ? string.Join(" › ", p.Segments()) : car.Name), Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, -6, 0, 10) };
+            card.Children.Add(folderLine);
+            card.Children.Add(Act("Share setup", () => Export(car, sel), tip: "Save it as a share pack for league mates, or as a plain copy"));
+            card.Children.Add(Pair(Act("Rename", () => Rename(n), tip: "Rename (F2)"), Act("Move", () => PickMove(car, sel), tip: "Move into another folder of this car"),
+                Act("Show file", () => Reveal(n), tip: "Show it in File Explorer"), Act("Delete", () => Delete(sel), "DangerButton", "Move to the Recycle Bin")));
+            setup = card;
+        }
+        else
+        {
+            var card = Card("Selection", SetupTree.Plural(sel.Count, "setup") + " picked", SetupTree.Size(sel.Sum(n => n.TotalSize)));
+            card.Children.Add(Act("Share setups", () => Export(car, sel)));
+            card.Children.Add(Pair(Act("Move", () => PickMove(car, sel)), Act("Delete", () => Delete(sel), "DangerButton", "Move to the Recycle Bin")));
+            setup = card;
+        }
+        var setupPane = Pane(new ScrollViewer { Content = setup, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        setupPane.Padding = new Thickness(14, 12, 14, 14);
+        setupPane.Margin = new Thickness(0, Ui.PanelSpacing, 0, 0);
+        dock.Children.Add(setupPane);
+        _detailCol.Child = dock;
+    }
+
+    private static bool IsInButton(DependencyObject d)
+    {
+        for (var cur = d; cur is not null; cur = cur is Visual ? VisualTreeHelper.GetParent(cur) : LogicalTreeHelper.GetParent(cur))
+            if (cur is System.Windows.Controls.Primitives.ButtonBase) return true;
+        return false;
+    }
+
+    private void OnKey(object sender, KeyEventArgs e)
+    {
+        if (e.OriginalSource is TextBox) return;
+        var car = CurrentCar();
+        if (car is null) return;
+        var sel = SelectedNodes(car);
+        switch (e.Key)
+        {
+            case Key.Delete when sel.Count > 0: Delete(sel); e.Handled = true; break;
+            case Key.F2 when sel.Count == 1: Rename(sel[0]); e.Handled = true; break;
+            case Key.Escape when sel.Count > 0: _selected.Clear(); RenderColumns(); e.Handled = true; break;
+        }
+    }
+
+    public IEnumerable<(string Name, Func<Task> Enter)> ScreenshotStates()
+    {
+        yield return ("setups", () =>
+        {
+            _cls = null;
+            S.SelectedCar = "porsche963gtp";
+            _target["porsche963gtp"] = "porsche963gtp/IMSA";
+            _selected.Clear();
+            _selected.Add("porsche963gtp/IMSA/Sebring/Race.sto");
+            RenderAll();
+            return Task.CompletedTask;
+        });
+        yield return ("setups-downloads", () =>
+        {
+            S.InboxFolded = false;
+            RenderInbox();
+            if (_inbox.Visibility != Visibility.Visible) throw new InvalidOperationException("The Downloads button didn't open the files found.");
+            return Task.CompletedTask;
+        });
+        yield return ("setups-class", () =>
+        {
+            S.InboxFolded = true;
+            PickClass("GT3");
+            if (VisibleCars().Any(c => c.Class != "GT3"))
+                throw new InvalidOperationException("Another class's cars stayed in the car list.");
+            return Task.CompletedTask;
+        });
+        yield return ("setups-all-cars", () =>
+        {
+            PickClass(null);
+            S.SelectedCar = "porsche963gtp";
+            _target.Remove("porsche963gtp");
+            RenderAll();
+            return Task.CompletedTask;
+        });
     }
 
     private FrameworkElement BuildTitleTools()
@@ -389,446 +884,6 @@ internal sealed class SetupManagerSection : StackPanel
         return span.TotalHours < 1 ? "just now" : span.TotalHours < 24 ? $"{(int)span.TotalHours} h ago" : $"{(int)span.TotalDays} d ago";
     }
 
-    private void RenderFilters()
-    {
-        string cars = _view switch { 1 => "Favorites", 2 => "Hidden cars", _ => "All cars" };
-        string setups = _newOnly ? " · New setups" : _hasSetups ? " · Has setups" : "";
-        var row = Ui.MenuFace(TextFit.TipWhenTrimmed(new TextBlock { Text = $"Show: {cars}{setups}", VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }));
-        _show.Content = row;
-        _show.ToolTip = "Which cars are listed: all, favorites or hidden ones, and whether they have setups";
-        _show.Style = Ui.Res<Style>(_view != 0 || _hasSetups || _newOnly ? "SelectedButton" : "MenuButton");
-        _clearFilters.Style = Ui.Res<Style>("GhostButton");
-        _clearFilters.Visibility = Filtering ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void OpenShowMenu()
-    {
-        var listed = _store.Cars.Where(c => !S.IsClassHidden(c.Class)).ToList();
-        int all = listed.Count(c => !Hidden(c)), fav = listed.Count(c => Fav(c) && !Hidden(c)), hidden = listed.Count(Hidden);
-        var menu = new ContextMenu { PlacementTarget = _show, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, MinWidth = 211 };
-        Ui.DropBelow(menu);
-        void Choice(string header, string tip, bool on, Action pick)
-        {
-            var item = new MenuItem { Header = header, ToolTip = tip, IsCheckable = true, IsChecked = on };
-            item.Click += (_, _) => { pick(); RenderFilters(); RenderCars(); RenderExplorer(); };
-            menu.Items.Add(item);
-        }
-        menu.Items.Add(new MenuItem { Header = "Cars", IsEnabled = false });
-        Choice($"All cars ({all})", "Every car except hidden ones", _view == 0, () => _view = 0);
-        Choice($"Favorites ({fav})", "Cars you starred", _view == 1, () => _view = 1);
-        Choice($"Hidden cars ({hidden})", "Cars you hid from this list. Their files are untouched.", _view == 2, () => _view = 2);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Setups", IsEnabled = false });
-        Choice("Any car", "Cars with or without setups", !_hasSetups && !_newOnly, () => _hasSetups = _newOnly = false);
-        Choice("Has setups", "Only cars with at least one setup", _hasSetups && !_newOnly, () => { _hasSetups = true; _newOnly = false; });
-        Choice("New setups", "Cars with setups changed in the last 3 days", _newOnly, () => { _hasSetups = false; _newOnly = true; });
-        menu.IsOpen = true;
-    }
-
-    private void SetClassFilter(Action change)
-    {
-        change();
-        S.ClassFilter = _classFilter.ToList();
-        Save();
-    }
-
-    private bool Filtering => _search.Text.Trim().Length > 0 || _view != 0 || _hasSetups || _newOnly || _classFilter.Count > 0;
-
-    private List<string> ClassOrder => SetupCars.Order(S.ClassOrder);
-
-    private void UpdateClassButton()
-    {
-        UpdateSortButton();
-        var picked = ClassOrder.Where(_classFilter.Contains).ToList();
-        string label = picked.Count == 0 ? "All" : picked.Count <= 2 ? string.Join(", ", picked) : Core.SimRacing.Race.RaceFormat.Count(picked.Count, "class");
-        _class.Content = Ui.MenuFace(TextFit.TipWhenTrimmed(new TextBlock { Text = "Class: " + label, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }));
-        _class.Style = Ui.Res<Style>(picked.Count > 0 ? "SelectedButton" : "MenuButton");
-        _class.ToolTip = "Which classes are listed. Pick more than one to add them; drag a class to change the class order.";
-        System.Windows.Automation.AutomationProperties.SetName(_class, "Class filter");
-    }
-
-    private void OpenClassMenu()
-    {
-        var popup = new System.Windows.Controls.Primitives.Popup
-        {
-            PlacementTarget = _class, StaysOpen = false, AllowsTransparency = true, UseLayoutRounding = true,
-            PopupAnimation = System.Windows.Controls.Primitives.PopupAnimation.Fade,
-        };
-        Ui.DropBelow(popup);
-        Ui.FollowTarget(popup);
-        var host = new StackPanel { MinWidth = Math.Max(211, _class.ActualWidth) };
-        FillClassMenu(host);
-        popup.Child = new Tile { Style = Ui.Res<Style>("LiftedCard"), Padding = new Thickness(4), Margin = new Thickness(0, 3, 6, 13), Child = host };
-        WindowScale.Follow(popup);
-        popup.IsOpen = true;
-    }
-
-    private void ClassFilterChanged()
-    {
-        UpdateClassButton();
-        RenderFilters(); RenderCars(); RenderExplorer();
-    }
-
-    private FrameworkElement ClassMenuRow(UIElement content, string? tip, Action click)
-    {
-        var row = new Tile { Height = 28, Padding = new Thickness(8, 0, 10, 0), Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = tip, Child = content };
-        Ui.HoverHighlight(row);
-        row.MouseLeftButtonUp += (_, _) => click();
-        return row;
-    }
-
-    private void FillClassMenu(StackPanel host)
-    {
-        host.Children.Clear();
-        var present = ClassOrder.Where(k => _store.Cars.Any(c => c.Class == k) && !S.IsClassHidden(k)).ToList();
-        int hiddenClasses = ClassOrder.Count(k => S.IsClassHidden(k) && _store.Cars.Any(c => c.Class == k));
-        bool everything = _classFilter.Count == 0 && hiddenClasses == 0;
-        var allText = new TextBlock { Text = hiddenClasses > 0 ? $"All classes · {hiddenClasses} hidden" : "All classes", VerticalAlignment = VerticalAlignment.Center };
-        var allRow = ClassMenuRow(ToggleCards.WithLamp(new Core.Controls.Lamp { On = everything }, allText),
-            hiddenClasses > 0 ? $"{Core.SimRacing.Race.RaceFormat.Count(hiddenClasses, "class")} hidden in the Sort menu. Click to show every class again."
-                : everything ? "Every class is shown" : "Every class again (clears the pick)",
-            () =>
-            {
-                if (everything) return;
-                S.HiddenClasses.Clear();
-                SetClassFilter(() => _classFilter.Clear());
-                ClassFilterChanged();
-                FillClassMenu(host);
-            });
-        System.Windows.Automation.AutomationProperties.SetName(allRow, "All classes");
-        host.Children.Add(allRow);
-        if (present.Count == 0) return;
-        var rule = Hairline.Rule(new Border { Margin = new Thickness(6, 4, 6, 4) });
-        rule.SetResourceReference(Border.BackgroundProperty, "Line");
-        host.Children.Add(rule);
-        var grid = new ReorderGrid { MinCellWidth = 180, MaxColumns = 1, Gap = 0 };
-        foreach (var cls in present)
-        {
-            bool on = _classFilter.Contains(cls);
-            var name = new TextBlock { Text = cls, VerticalAlignment = VerticalAlignment.Center };
-            var row = ClassMenuRow(ToggleCards.WithLamp(new Core.Controls.Lamp { On = on }, name),
-                on ? $"Showing {cls}. Click to stop filtering by it; drag to change the class order."
-                    : $"Show only {cls} (click more classes to add them). Drag to change the class order. Hide a class in the Sort menu.",
-                () =>
-                {
-                    SetClassFilter(() => { if (!_classFilter.Remove(cls)) _classFilter.Add(cls); });
-                    ClassFilterChanged();
-                    FillClassMenu(host);
-                });
-            row.Tag = cls;
-            grid.Children.Add(row);
-        }
-        grid.Moved += (_, _) =>
-        {
-            var shown = grid.Children.OfType<FrameworkElement>().Select(e => (string)e.Tag).ToList();
-            S.ClassOrder = SetupCars.Reorder(ClassOrder, shown);
-            S.Sort = "class";
-            Save();
-            UpdateClassButton();
-            RenderCars();
-        };
-        host.Children.Add(grid);
-    }
-
-    private static readonly (string Id, string Label)[] SortChoices =
-    {
-        ("class", "Class"), ("name", "Name A → Z"), ("name-desc", "Name Z → A"), ("count", "Most setups"), ("recent", "Recently changed"),
-    };
-
-    private void UpdateSortButton()
-    {
-        string label = SortChoices.FirstOrDefault(c => c.Id == S.Sort).Label ?? "Class";
-        int hidden = S.HiddenClasses.Count;
-        var row = Ui.MenuFace(TextFit.TipWhenTrimmed(new TextBlock { Text = $"Sort: {label}" + (hidden > 0 ? $" · {hidden} class{(hidden == 1 ? "" : "es")} hidden" : ""), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }));
-        _sort.Content = row;
-        _sort.Style = Ui.Res<Style>(hidden > 0 ? "SelectedButton" : "MenuButton");
-        _sort.ToolTip = "How the cars are ordered, and which classes are listed (a switch per class)";
-    }
-
-    private void OpenSortMenu()
-    {
-        var menu = new ContextMenu { PlacementTarget = _sort, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, MinWidth = 211 };
-        Ui.DropBelow(menu);
-        menu.Items.Add(new MenuItem { Header = "Sort by", IsEnabled = false });
-        foreach (var (id, label) in SortChoices)
-        {
-            var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = S.Sort == id };
-            item.Click += (_, _) =>
-            {
-                S.Sort = id;
-                Save();
-                UpdateSortButton();
-                RenderCars();
-            };
-            menu.Items.Add(item);
-        }
-        var reset = new MenuItem { Header = "Reset the class order", IsEnabled = S.ClassOrder.Count > 0, ToolTip = "Back to the default order of the classes (after dragging them)" };
-        reset.Click += (_, _) =>
-        {
-            S.ClassOrder.Clear();
-            S.Sort = "class";
-            Save();
-            UpdateSortButton();
-            UpdateClassButton();
-            RenderCars();
-            _app.Notify("Class order", "The classes are back in their default order.", NoticeKind.Info);
-        };
-        menu.Items.Add(reset);
-
-        var present = ClassOrder.Where(k => _store.Cars.Any(c => c.Class == k)).ToList();
-        if (present.Count > 0)
-        {
-            menu.Items.Add(new Separator());
-            var classes = new MenuItem { Header = "Classes in the list" };
-            menu.Items.Add(classes);
-            MenuItem? all = null;
-            foreach (var cls in present)
-            {
-                bool shown = !S.IsClassHidden(cls);
-                var lamp = new Core.Controls.Lamp { On = shown };
-                var label = new TextBlock { Text = cls, VerticalAlignment = VerticalAlignment.Center, Opacity = shown ? 1 : ToggleCards.OffOpacity };
-                var line = ToggleCards.WithLamp(lamp, label);
-                line.MinWidth = 162;
-                var item = new MenuItem { Header = line, StaysOpenOnClick = true, ToolTip = shown ? $"Hide {cls} and its cars from the list (files untouched)" : $"List {cls} again" };
-                item.Click += (_, _) =>
-                {
-                    bool hide = !S.IsClassHidden(cls);
-                    S.SetClassHidden(cls, hide);
-                    if (hide) _classFilter.Remove(cls);
-                    S.ClassFilter = _classFilter.ToList();
-                    Save();
-                    lamp.On = !hide;
-                    label.Opacity = hide ? ToggleCards.OffOpacity : 1;
-                    item.ToolTip = hide ? $"List {cls} again" : $"Hide {cls} and its cars from the list (files untouched)";
-                    UpdateSortButton();
-                    if (all is not null) all.IsEnabled = S.HiddenClasses.Count > 0;
-                    RenderFilters(); UpdateClassButton(); RenderCars(); RenderExplorer();
-                };
-                classes.Items.Add(item);
-            }
-            classes.Items.Add(new Separator());
-            all = new MenuItem { Header = "Show every class", IsEnabled = S.HiddenClasses.Count > 0 };
-            all.Click += (_, _) =>
-            {
-                S.HiddenClasses.Clear();
-                Save();
-                UpdateSortButton();
-                RenderFilters(); UpdateClassButton(); RenderCars(); RenderExplorer();
-                menu.IsOpen = false;
-            };
-            classes.Items.Add(all);
-        }
-        menu.IsOpen = true;
-    }
-
-    private bool Fav(SetupCar car) => SetupManagerSettings.Has(S.Favorites, car.Dir);
-    private bool Hidden(SetupCar car) => SetupManagerSettings.Has(S.HiddenCars, car.Dir);
-
-    private SetupSearch? Search(SetupCar car) => SetupSearch.For(car, _search.Text);
-
-    private List<SetupCar> VisibleCars()
-    {
-        var since = _store.NewSince;
-        var cars = _store.Cars.Where(c =>
-        {
-            if (S.IsClassHidden(c.Class)) return false;
-            if (_view == 2 ? !Hidden(c) : Hidden(c)) return false;
-            if (_view == 1 && !Fav(c)) return false;
-            if (_classFilter.Count > 0 && !_classFilter.Contains(c.Class)) return false;
-            if (_hasSetups && c.Root.Files == 0) return false;
-            if (_newOnly && c.Root.NewCount(since) == 0) return false;
-            return Search(c) is not { } m || m.Matches;
-        });
-        return SetupCars.Sorted(cars, S.Sort, ClassOrder).ToList();
-    }
-
-    private SetupCar? SelectedCar(List<SetupCar> visible)
-    {
-        var car = _store.Car(S.SelectedCar);
-        if (car is null || !visible.Contains(car)) car = visible.FirstOrDefault();
-        return car;
-    }
-
-    private void RenderCars()
-    {
-        double offset = _carScroll.VerticalOffset;
-        _carList.Children.Clear();
-        var visible = VisibleCars();
-        var selected = SelectedCar(visible);
-        if (!_loaded)
-        {
-            _carList.Children.Add(Empty("Reading your setups…", "Documents\\iRacing\\setups"));
-            return;
-        }
-        if (_store.Root is null && !_store.Demo)
-        {
-            _carList.Children.Add(Empty("iRacing's setups folder wasn't found", "Velocita looks in Documents\\iRacing\\setups. Start iRacing once and save a setup in the garage, then come back."));
-            return;
-        }
-        if (visible.Count == 0)
-        {
-            _carList.Children.Add(Empty(_store.Cars.Count == 0 ? "No cars yet" : "No cars match", _store.Cars.Count == 0
-                ? "iRacing makes a folder for a car the first time you save a setup for it in the garage."
-                : _view == 2 ? "No hidden cars." : S.HiddenClasses.Count > 0 && _store.Cars.All(c => S.IsClassHidden(c.Class))
-                    ? "Every class is hidden. All classes in the Class menu brings them back."
-                    : "Try another search or class, or clear the filters."));
-            return;
-        }
-        var since = _store.NewSince;
-        if (S.Sort == "class")
-            foreach (var group in visible.GroupBy(c => c.Class))
-                _carList.Children.Add(ClassGroup(group.Key, group.ToList(), selected, since));
-        else
-            _carList.Children.Add(Rows(visible, selected, since, chips: true));
-        _carScroll.ScrollToVerticalOffset(offset);
-    }
-
-    private FrameworkElement ClassGroup(string cls, List<SetupCar> cars, SetupCar? selected, DateTime since)
-    {
-        var r = ThemeManager.Round(7);
-        var head = Hairline.Frame(new Border
-        {
-            Background = Ui.Res<Brush>("SurfaceAlt"), Padding = new Thickness(8, 4, 8, 4), BorderBrush = Ui.Res<Brush>("Line"),
-            CornerRadius = new CornerRadius(r.TopLeft, r.TopRight, 0, 0),
-        }, Sides.Bottom);
-        bool folded = FoldedClasses.Contains(cls) && !cars.Contains(selected!);
-        var chevron = new Icon { Data = Ui.Res<Geometry>(folded ? "I.ChevronRight" : "I.ChevronDown"), Width = 11, Height = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0), Foreground = Ui.Res<Brush>("TextMuted") };
-        var title = new StackPanel { Orientation = Orientation.Horizontal };
-        title.Children.Add(chevron);
-        title.Children.Add(new TextBlock { Text = cls, Style = Ui.Res<Style>("Eyebrow"), Foreground = Ui.Res<Brush>("Heading"), FontWeight = FontWeights.Bold });
-        int setups = cars.Sum(c => c.Root.Files), freshInClass = cars.Sum(c => c.Root.NewCount(since));
-        title.Children.Add(new TextBlock { Text = "  " + SetupTree.Plural(cars.Count, "car") + " · " + SetupTree.Plural(setups, "setup"), Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center });
-        if (folded && freshInClass > 0) title.Children.Add(Small($"  {freshInClass} new", "AccentText"));
-        head.Child = title;
-        head.Cursor = Cursors.Hand;
-        head.ToolTip = folded ? "Show the cars in this class" : "Fold this class";
-        System.Windows.Automation.AutomationProperties.SetName(head, cls + (folded ? ", folded" : ""));
-        head.MouseLeftButtonUp += (_, _) =>
-        {
-            if (!FoldedClasses.Remove(cls)) FoldedClasses.Add(cls);
-            RenderCars();
-        };
-        var body = new StackPanel();
-        body.Children.Add(head);
-        if (folded) head.BorderThickness = new Thickness(0);
-        else body.Children.Add(Rows(cars, selected, since, chips: false));
-        return Hairline.Frame(new Tile
-        {
-            Child = body, CornerRadius = r,
-            Background = Ui.Res<Brush>("Surface"), BorderBrush = Ui.Res<Brush>("Line"),
-            Margin = new Thickness(0, _carList.Children.Count == 0 ? 0 : 8, 0, 0),
-        });
-    }
-
-    private static readonly HashSet<string> FoldedClasses = new(StringComparer.OrdinalIgnoreCase);
-
-    private StackPanel Rows(List<SetupCar> cars, SetupCar? selected, DateTime since, bool chips)
-    {
-        var stack = new StackPanel();
-        for (int i = 0; i < cars.Count; i++)
-        {
-            if (i > 0)
-                stack.Children.Add(Hairline.Rule(new Border
-                {
-                    Margin = new Thickness(29, 0, 6, 0), Background = Ui.Res<Brush>("Line"),
-                    Opacity = cars[i] == selected || cars[i - 1] == selected ? 0 : 0.7,
-                }));
-            stack.Children.Add(CarRow(cars[i], cars[i] == selected, since, chips));
-        }
-        return stack;
-    }
-
-    private const double CarRowHeight = 30;
-
-    private FrameworkElement CarRow(SetupCar car, bool selected, DateTime since, bool chip)
-    {
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bool fav = Fav(car), hidden = Hidden(car);
-        var star = Ui.IconButton("I.Star", fav ? "Remove from favorites" : "Add to favorites", () =>
-        {
-            SetupManagerSettings.Set(S.Favorites, car.Dir, !fav);
-            Save();
-            RenderFilters();
-            RenderCars();
-        }, "QuietIconButton");
-        if (fav && star.Content is Icon starIcon) { starIcon.Foreground = Ui.Res<Brush>("Accent"); starIcon.Fill = Ui.Res<Brush>("Accent"); }
-        star.VerticalAlignment = VerticalAlignment.Center;
-        grid.Children.Add(star);
-
-        bool dim = car.Root.Files == 0 && !selected;
-        var name = TextFit.TipWhenTrimmed(new TextBlock
-        {
-            Text = car.Name, Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 6, 0),
-        });
-        if (dim) name.Foreground = Ui.Res<Brush>("TextMuted");
-        Grid.SetColumn(name, 1);
-        grid.Children.Add(name);
-
-        var tail = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (!car.Known) tail.Children.Add(Small("folder name", "TextFaint"));
-        if (Search(car) is { Hits.Count: > 0 } m) tail.Children.Add(Small(SetupTree.Plural(m.Hits.Count, "match"), "AccentText"));
-        int fresh = car.Root.NewCount(since);
-        if (fresh > 0) tail.Children.Add(Small($"{fresh} new", "AccentText"));
-        if (chip)
-        {
-            var tag = Ui.Chip(car.Class);
-            tag.Padding = new Thickness(5, 0, 5, 0);
-            tag.Height = 20;
-            tag.Margin = new Thickness(6, 0, 0, 0);
-            tail.Children.Add(tag);
-        }
-        var count = Small(car.Root.Files.ToString(System.Globalization.CultureInfo.CurrentCulture), dim ? "TextFaint" : "TextMuted");
-        count.Margin = new Thickness(8, 0, 0, 0);
-        count.MinWidth = 20;
-        count.TextAlignment = TextAlignment.Right;
-        count.ToolTip = SetupTree.Plural(car.Root.Files, "setup");
-        tail.Children.Add(count);
-        Grid.SetColumn(tail, 2);
-        grid.Children.Add(tail);
-
-        var hide = Ui.IconButton(hidden ? "I.Eye" : "I.EyeOff", hidden ? "Show this car again" : "Hide this car from the list", () =>
-        {
-            SetupManagerSettings.Set(S.HiddenCars, car.Dir, !hidden);
-            Save();
-            RenderFilters();
-            RenderCars();
-            RenderExplorer();
-        }, "QuietIconButton");
-        hide.VerticalAlignment = VerticalAlignment.Center;
-        hide.Opacity = hidden ? 1 : 0;
-        Grid.SetColumn(hide, 3);
-        grid.Children.Add(hide);
-
-        var row = new Tile
-        {
-            Child = grid, CornerRadius = ThemeManager.Round(6), Cursor = Cursors.Hand, Padding = new Thickness(2, 0, 2, 0), Height = CarRowHeight,
-            Background = selected ? Ui.Res<Brush>("AccentSoft") : Brushes.Transparent,
-            BorderThickness = new Thickness(3, 0, 0, 0), BorderBrush = selected ? Ui.Res<Brush>("Accent") : Brushes.Transparent,
-        };
-        row.MouseEnter += (_, _) => { hide.Opacity = 1; if (!selected) row.Background = Ui.Res<Brush>("Hover"); };
-        row.MouseLeave += (_, _) => { hide.Opacity = hidden ? 1 : 0; if (!selected) row.Background = Brushes.Transparent; };
-        row.MouseLeftButtonUp += (_, e) =>
-        {
-            if (e.OriginalSource is DependencyObject d && IsInButton(d)) return;
-            if (S.SelectedCar != car.Dir) { S.SelectedCar = car.Dir; _selected.Clear(); Save(); }
-            RenderCars();
-            RenderExplorer();
-        };
-        return row;
-    }
-
-    private static bool IsInButton(DependencyObject d)
-    {
-        for (var cur = d; cur is not null; cur = cur is Visual ? VisualTreeHelper.GetParent(cur) : LogicalTreeHelper.GetParent(cur))
-            if (cur is System.Windows.Controls.Primitives.ButtonBase) return true;
-        return false;
-    }
-
     private static TextBlock Small(string text, string brush = "TextMuted") =>
         new() { Text = text, Style = Ui.Res<Style>("Caption"), Foreground = Ui.Res<Brush>(brush), Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
 
@@ -840,313 +895,6 @@ internal sealed class SetupManagerSection : StackPanel
         return stack;
     }
 
-    private SetupNode Target(SetupCar car) =>
-        _target.TryGetValue(car.Dir, out var key) && car.Root.Find(key) is { IsFolder: true } folder ? folder : car.Root;
-
-    private List<SetupNode> SelectedNodes(SetupCar car) =>
-        _selected.Select(k => car.Root.Find(k)).OfType<SetupNode>().ToList();
-
-    private void RenderExplorer()
-    {
-        _crumbs.Clear();
-        double offset = _treeScroll?.VerticalOffset ?? 0;
-        var car = _loaded ? SelectedCar(VisibleCars()) : null;
-        if (car is null)
-        {
-            _explorer.Child = Pane(Empty(!_loaded ? "Reading your setups…" : _store.Cars.Count == 0 ? "Nothing to show yet" : "Pick a car", "Its setups and folders show here."));
-            return;
-        }
-        var target = Target(car);
-        var sel = SelectedNodes(car);
-        var search = Search(car);
-        var stack = new DockPanel();
-
-        var head = CarHead(car, target, sel);
-        DockPanel.SetDock(head, Dock.Top);
-        stack.Children.Add(head);
-
-        if (!target.IsRoot)
-        {
-            var path = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-            var chain = new List<SetupNode>();
-            for (var n = target; n is not null; n = n.Parent) chain.Insert(0, n);
-            for (int i = 0; i < chain.Count; i++)
-            {
-                var folder = chain[i];
-                if (i > 0) path.Children.Add(new Icon { Data = Ui.Res<Geometry>("I.ChevronRight"), Width = 10, Height = 10, Foreground = Ui.Res<Brush>("TextFaint"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 2, 0) });
-                var crumb = new Button
-                {
-                    Style = Ui.Res<Style>("QuietButton"), Padding = new Thickness(5, 2, 5, 2), BorderThickness = Hairline.Edges(),
-                    Content = i == 0 ? new Icon { Data = Ui.Res<Geometry>("I.Folder"), Width = 11, Height = 11, Foreground = Ui.Res<Brush>("GoldDeep") } : (object)folder.Name,
-                    ToolTip = i == 0 ? "Back to the top of " + car.Name : null,
-                };
-                if (i == chain.Count - 1 && i > 0) crumb.Foreground = Ui.Res<Brush>("AccentText");
-                crumb.Click += (_, _) => { _target[car.Dir] = folder.Key; _selected.Clear(); RenderExplorer(); };
-                _crumbs.Add((crumb, folder));
-                path.Children.Add(crumb);
-            }
-            DockPanel.SetDock(path, Dock.Top);
-            stack.Children.Add(path);
-        }
-
-        if (sel.Count == 0 && !target.IsRoot)
-        {
-            var summary = FolderSummary(target);
-            DockPanel.SetDock(summary, Dock.Top);
-            stack.Children.Add(summary);
-        }
-
-        var body = new Grid { Margin = new Thickness(0, 8, 0, 0) };
-        body.ColumnDefinitions.Add(new ColumnDefinition());
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(202) });
-        _treeScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(3, 3, 3, 10) };
-        Ui.NoSearch(_treeScroll);
-        var tree = new SetupTree(_treeScroll) { Focusable = true, FocusVisualStyle = null };
-        _treeScroll.Content = tree;
-        var items = TreeItems(car, search, target, new HashSet<SetupNode>(sel), _store.NewSince).ToList();
-        if (items.Count == 0)
-            _treeScroll.Content = Empty(search is { CarHit: false } ? "No matching setups" : "No setups for this car yet",
-                search is { CarHit: false } ? "Try another search." : "Import .sto files or a share pack, or save a setup in the iRacing garage.");
-        else
-            tree.Show(items);
-        tree.RowClicked += (node, e) => Click(car, node);
-        tree.Toggled += node => { if (!_open.Remove(node.Key)) _open.Add(node.Key); RenderExplorer(); };
-        tree.Checked += node => { if (!_selected.Remove(node.Key)) _selected.Add(node.Key); _anchor = node.Key; RenderExplorer(); };
-        tree.DragSet = node => _selected.Contains(node.Key) ? SelectedNodes(car) : new List<SetupNode> { node };
-        tree.OutsideTarget = e =>
-        {
-            foreach (var (button, folder) in _crumbs)
-            {
-                var p = e.GetPosition(button);
-                if (p.X >= 0 && p.Y >= 0 && p.X <= button.ActualWidth && p.Y <= button.ActualHeight) return (folder, button);
-            }
-            return null;
-        };
-        tree.Dropped += (nodes, into, parent, order) => Dropped(nodes, into, parent, order);
-        var treePane = Pane(_treeScroll);
-        body.Children.Add(treePane);
-        body.RowDefinitions.Add(new RowDefinition());
-        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        if (sel.Count == 0)
-        {
-            Grid.SetColumnSpan(treePane, 2);
-            body.ColumnDefinitions[1].Width = new GridLength(0);
-            stack.Children.Add(body);
-            _explorer.Child = stack;
-            _treeScroll.ScrollToVerticalOffset(offset);
-            return;
-        }
-        var details = new ScrollViewer { Content = Details(car, sel, target), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
-        body.Children.Add(details);
-        void Place()
-        {
-            bool under = body.ActualWidth is > 0 and < 620;
-            Grid.SetRow(details, under ? 1 : 0);
-            Grid.SetColumn(details, under ? 0 : 1);
-            Grid.SetColumnSpan(details, under ? 2 : 1);
-            body.ColumnDefinitions[1].Width = under ? new GridLength(0) : new GridLength(202);
-            details.Margin = under ? new Thickness(0, 10, 0, 0) : new Thickness(11, 0, 0, 0);
-            details.VerticalScrollBarVisibility = under ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
-            body.RowDefinitions[0].MinHeight = under ? TreeMinHeight : 0;
-            if (under && body.ActualHeight > 0) details.MaxHeight = Math.Max(0, body.ActualHeight - TreeMinHeight - details.Margin.Top);
-            else details.ClearValue(MaxHeightProperty);
-        }
-        Place();
-        body.SizeChanged += (_, e) => Place();
-        stack.Children.Add(body);
-
-        _explorer.Child = stack;
-        _treeScroll.ScrollToVerticalOffset(offset);
-    }
-
-    private const double CarHeadHeight = 48, CarHeadPicture = 34, CarHeadMinName = 200, ActionLineGap = 6;
-
-    private FrameworkElement CarHead(SetupCar car, SetupNode target, List<SetupNode> sel)
-    {
-        var name = RaceParts.Big(car.Name, 21, "Heading", heavy: false);
-        name.VerticalAlignment = VerticalAlignment.Center;
-        name.TextTrimming = TextTrimming.CharacterEllipsis;
-        TextFit.TipWhenTrimmed(name);
-        var tag = new Grid { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 1, 0, 0) };
-        tag.Children.Add(new Slant("Accent", 0.12, 0, 1, 0, 0.88, 1, 0, 1));
-        var tagText = RaceParts.Big(car.Class, 12, "OnAccent", heavy: false);
-        tagText.Margin = new Thickness(11, 1, 11, 2);
-        tag.Children.Add(tagText);
-        var identity = new TrimRow { VerticalAlignment = VerticalAlignment.Center, Children = { name, tag } };
-
-        var lead = new DockPanel { VerticalAlignment = VerticalAlignment.Center, LastChildFill = true };
-        var picture = CarPictures.Slotted(car.Dir, CarHeadPicture);
-        if (picture is not null)
-        {
-            picture.Margin = new Thickness(0, 0, 10, 0);
-            DockPanel.SetDock(picture, Dock.Left);
-            lead.Children.Add(picture);
-        }
-        lead.Children.Add(identity);
-
-        var actions = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        void Act(Button button, string? tip)
-        {
-            if (actions.Children.Count > 0) button.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
-            if (tip is not null) button.ToolTip = tip;
-            actions.Children.Add(button);
-        }
-        Button Plain(string label, Action click, string style = "GhostButton")
-        {
-            var b = new Button { Content = label, Style = Ui.Res<Style>(style) };
-            b.Click += (_, _) => click();
-            return b;
-        }
-        if (sel.Count == 0)
-        {
-            Act(Ui.LabeledButton("I.Download", "Import", () => PickImport(target), "PrimaryButton"), "Copy .sto files or a .zip share pack into " + Label(target));
-            Act(Plain("Share / export", () => Export(car, new List<SetupNode> { target })), "Save a share pack for league mates, or plain copies");
-            Act(Plain("New folder", () => NewFolder(target)), "Make a folder inside " + Label(target));
-            Act(Plain("Open in Explorer", () => OpenFolder(target)), "Open " + Label(target) + " in File Explorer");
-        }
-        else
-        {
-            var one = sel.Count == 1 ? sel[0] : null;
-            var selected = new TextBlock { Text = $"{sel.Count} selected", ToolTip = Describe(sel) + " selected", Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
-            selected.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
-            actions.Children.Add(selected);
-            if (one is not null) Act(Plain("Rename", () => Rename(one)), "Rename (F2)");
-            Act(Plain("Move", () => PickMove(car, sel)), "Move to another folder of this car");
-            Act(Plain("Share / export", () => Export(car, sel)), $"Share / export ({sel.Count}): save a share pack for league mates, or plain copies");
-            if (one is not null) Act(Plain(one.IsFolder ? "Open in Explorer" : "Show in Explorer", () => { if (one.IsFolder) OpenFolder(one); else Reveal(one); }), null);
-            var delete = Plain("Delete", () => Delete(sel), "DangerButton");
-            Act(delete, "Move to the Recycle Bin");
-            delete.Margin = new Thickness(Ui.GroupGap, 0, 0, 0);
-            var clear = Ui.IconButton("I.X", "Clear the selection (Esc)", () => { _selected.Clear(); RenderExplorer(); }, "QuietIconButton");
-            clear.VerticalAlignment = VerticalAlignment.Center;
-            Act(clear, null);
-            clear.Margin = new Thickness(4, 0, 0, 0);
-        }
-
-        var row = new Grid();
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        row.Children.Add(lead);
-        Grid.SetColumn(actions, 1);
-        actions.Margin = new Thickness(12, 0, 0, 0);
-        row.Children.Add(actions);
-        void Fit(double width)
-        {
-            if (width <= 0) return;
-            actions.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            double room = width - actions.DesiredSize.Width + actions.Margin.Left - 12;
-            bool under = room < CarHeadMinName;
-            Grid.SetRow(actions, under ? 1 : 0);
-            Grid.SetColumn(actions, under ? 0 : 1);
-            actions.Margin = under ? new Thickness(0, 8, 0, -ActionLineGap) : new Thickness(12, 0, 0, 0);
-            foreach (FrameworkElement child in actions.Children)
-                child.Margin = new Thickness(child.Margin.Left, 0, child.Margin.Right, under ? ActionLineGap : 0);
-            double avail = under ? width : room;
-            identity.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            double need = identity.DesiredSize.Width;
-            if (picture is not null)
-            {
-                double free = avail - picture.Width - picture.Margin.Right;
-                var shown = free >= need ? Visibility.Visible : Visibility.Collapsed;
-                if (picture.Visibility != shown) picture.Visibility = shown;
-            }
-        }
-        row.SizeChanged += (_, e) => { if (e.WidthChanged) Fit(e.NewSize.Width); };
-        var tile = new Tile { Style = Ui.Res<Style>("Inset"), MinHeight = CarHeadHeight, Padding = new Thickness(14, 6, 8, 6), Child = row };
-        tile.SetResourceReference(Border.BackgroundProperty, "SurfaceAlt");
-        return tile;
-    }
-
-    private IEnumerable<(SetupNode, int, bool, bool, bool, int)> TreeItems(SetupCar car, SetupSearch? search, SetupNode target, HashSet<SetupNode> sel, DateTime since)
-    {
-        bool filtered = search is { CarHit: false };
-        IEnumerable<(SetupNode, int, bool, bool, bool, int)> Walk(SetupNode folder, int depth)
-        {
-            foreach (var node in SetupOrder.Of(folder, S.Orders))
-            {
-                if (filtered && !search!.Show.Contains(node)) continue;
-                bool open = node.IsFolder && (_open.Contains(node.Key) || search?.Open.Contains(node) == true);
-                yield return (node, depth, open, sel.Contains(node), node == target, node.NewCount(since));
-                if (open)
-                    foreach (var child in Walk(node, depth + 1)) yield return child;
-            }
-        }
-        return Walk(car.Root, 0);
-    }
-
-    private void Click(SetupCar car, SetupNode node)
-    {
-        var mods = Keyboard.Modifiers;
-        string key = node.Key;
-        bool dbl = _lastClick == key && (DateTime.Now - _lastClickAt).TotalMilliseconds < 450;
-        _lastClick = dbl ? null : key;
-        _lastClickAt = DateTime.Now;
-        if (dbl && mods == ModifierKeys.None)
-        {
-            if (node.IsFolder) { if (!_open.Remove(key)) _open.Add(key); RenderExplorer(); }
-            return;
-        }
-        if (mods.HasFlag(ModifierKeys.Shift) && _anchor is not null && _treeScroll?.Content is SetupTree tree)
-        {
-            var order = tree.Visible.Select(n => n.Key).ToList();
-            int a = order.IndexOf(_anchor), b = order.IndexOf(key);
-            if (a >= 0 && b >= 0)
-                foreach (var k in order.Skip(Math.Min(a, b)).Take(Math.Abs(a - b) + 1)) _selected.Add(k);
-        }
-        else if (mods.HasFlag(ModifierKeys.Control))
-        {
-            if (!_selected.Remove(key)) _selected.Add(key);
-            _anchor = key;
-        }
-        else
-        {
-            _selected.Clear();
-            _selected.Add(key);
-            _anchor = key;
-        }
-        _target[car.Dir] = (node.IsFolder ? node : node.Parent ?? car.Root).Key;
-        RenderExplorer();
-        Focus();
-    }
-
-    private void Dropped(List<SetupNode> nodes, SetupNode? into, SetupNode? parent, List<SetupNode>? order)
-    {
-        if (into is not null)
-        {
-            var (moved, error) = _store.Move(nodes, into);
-            if (error is not null) _app.Notify("Couldn't move everything", error, NoticeKind.Warning);
-            if (moved > 0) _open.Add(into.Key);
-            Save();
-            AfterMove();
-            return;
-        }
-        if (parent is not null && order is not null)
-        {
-            var moving = nodes.Where(n => n.Parent != parent).ToList();
-            if (moving.Count > 0)
-            {
-                var (_, error) = _store.Move(moving, parent);
-                if (error is not null) _app.Notify("Couldn't move everything", error, NoticeKind.Warning);
-            }
-            SetupOrder.Save(parent, order.Where(n => n.Parent == parent).Select(n => n.Name).ToList(), S.Orders);
-            Save();
-            AfterMove();
-            return;
-        }
-        RenderExplorer();
-    }
-
-    private void AfterMove()
-    {
-        _selected.Clear();
-        _anchor = null;
-        Prune();
-        RenderCars();
-        RenderExplorer();
-    }
-
     private static string Describe(List<SetupNode> nodes)
     {
         int folders = nodes.Count(n => n.IsFolder), files = nodes.Count - folders;
@@ -1154,96 +902,6 @@ internal sealed class SetupManagerSection : StackPanel
     }
 
     private string Label(SetupNode folder) => folder.IsRoot ? folder.Car.Name : folder.Name;
-
-    private const string TreeHelp = "Click a folder to make it where Import and New folder add. Double-click a folder to open it. Drag rows up or down to reorder, onto a folder to move them into it, or onto the gap under a folder to move them out of it.";
-
-    private FrameworkElement FolderSummary(SetupNode folder)
-    {
-        var bits = new List<string>();
-        if (!folder.IsRoot)
-        {
-            bits.Add(SetupTree.Plural(folder.Files, "setup"));
-            if (folder.Folders > 0) bits.Add(SetupTree.Plural(folder.Folders, "folder"));
-        }
-        if (folder.Files > 0) bits.Add((bits.Count == 0 ? "Changed " : "changed ") + SetupTree.Date(folder.Latest));
-        var text = new TextBlock { Text = string.Join(" · ", bits), Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center };
-        Ui.AddInfo(text, TreeHelp);
-        return new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 0, 0), Children = { text } };
-    }
-
-    private FrameworkElement Details(SetupCar car, List<SetupNode> sel, SetupNode target)
-    {
-        var stack = new StackPanel();
-        Grid.SetIsSharedSizeScope(stack, true);
-        void Kicker(string text) => stack.Children.Add(new TextBlock { Text = text, Style = Ui.Res<Style>("Eyebrow") });
-        void Title(string text) => stack.Children.Add(new TextBlock { Text = text, Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6) });
-        void Fact(string label, string value)
-        {
-            var g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 73, SharedSizeGroup = "Fact" });
-            g.ColumnDefinitions.Add(new ColumnDefinition());
-            g.Children.Add(new TextBlock { Text = label, Style = Ui.Res<Style>("Caption"), Foreground = Ui.Res<Brush>("TextFaint"), Margin = new Thickness(0, 0, 8, 0) });
-            var v = new TextBlock { Text = value, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap };
-            Grid.SetColumn(v, 1);
-            g.Children.Add(v);
-            stack.Children.Add(g);
-        }
-        void PathBox(SetupNode node)
-        {
-            string path = _store.PathOf(node);
-            var g = new Grid { Margin = new Thickness(0, 8, 0, 0) };
-            g.ColumnDefinitions.Add(new ColumnDefinition());
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var shown = TextCase.Verbatim(TextFit.TipWhenTrimmed(new TextBlock { Text = path, TextTrimming = TextTrimming.CharacterEllipsis, FontFamily = Ui.Res<FontFamily>("MonoFont"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center }));
-            var field = Hairline.Frame(new Border { Height = 28, Padding = new Thickness(8, 0, 8, 0), Child = shown });
-            field.SetResourceReference(Border.BorderBrushProperty, "Line");
-            field.SetResourceReference(Border.BackgroundProperty, "SurfaceAlt");
-            g.Children.Add(field);
-            var copy = Ui.IconButton("I.Copy", "Copy the path", () =>
-            {
-                try { Clipboard.SetText(path); _app.Notify("Path copied", path, NoticeKind.Success); }
-                catch { }
-            }, "QuietIconButton");
-            copy.VerticalAlignment = VerticalAlignment.Center;
-            copy.Margin = new Thickness(6, 0, 0, 0);
-            Grid.SetColumn(copy, 1);
-            g.Children.Add(copy);
-            stack.Children.Add(g);
-        }
-        void Note(string text) => stack.Children.Add(new TextBlock { Text = text, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
-
-        if (sel.Count == 1 && !sel[0].IsFolder)
-        {
-            var n = sel[0];
-            Kicker(n.Modified >= _store.NewSince ? "Setup file · new" : "Setup file");
-            Title(n.Name);
-            Fact("Size", SetupTree.Size(n.Size));
-            Fact("Changed", Dates.Day(n.Modified) + " · " + Dates.Time(n.Modified));
-            Fact("Folder", n.Parent is { IsRoot: false } p ? p.Name : car.Name);
-            PathBox(n);
-            Note("Velocita manages the file. Setup values are loaded and changed in the iRacing garage.");
-        }
-        else if (sel.Count > 1)
-        {
-            Kicker("Selection");
-            Title(Describe(sel));
-            Fact("Setups", sel.Sum(n => n.Files).ToString());
-            Fact("Total size", SetupTree.Size(sel.Sum(n => n.TotalSize)));
-            Note("Ctrl-click or Shift-click rows to change the selection. Drag any selected row onto a folder to move them all.");
-        }
-        else
-        {
-            var folder = sel.Count == 1 ? sel[0] : target;
-            Kicker(folder.IsRoot ? "Car setup folder" : "Folder");
-            Title(Label(folder));
-            Fact("Setups", folder.Files.ToString());
-            Fact("Subfolders", folder.Folders.ToString());
-            if (folder.Files > 0) Fact("Last change", SetupTree.Date(folder.Latest));
-            PathBox(folder);
-            Note("Import and New folder add to this folder. Click a folder to make it the target.");
-        }
-        return new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-    }
 
     private void PickImport(SetupNode folder)
     {
@@ -1280,7 +938,7 @@ internal sealed class SetupManagerSection : StackPanel
             for (var p = n.Parent; p is { IsRoot: false }; p = p.Parent) _open.Add(p.Key);
         }
         _target[car.Dir] = (added[0].Parent ?? car.Root).Key;
-        if (Hidden(car)) _view = 2;
+        if (!VisibleCars().Contains(car)) _cls = null;
     }
 
     private async void NewFolder(SetupNode parent)
@@ -1420,57 +1078,5 @@ internal sealed class SetupManagerSection : StackPanel
         if (!Core.Services.External.Allowed("open File Explorer")) return;
         try { Process.Start(new ProcessStartInfo(App.Explorer, arguments) { UseShellExecute = true })?.Dispose(); }
         catch { _app.Notify("File Explorer", "Windows couldn't open File Explorer.", NoticeKind.Warning); }
-    }
-
-    private void OnKey(object sender, KeyEventArgs e)
-    {
-        if (e.OriginalSource is TextBox) return;
-        var car = _store.Car(S.SelectedCar) ?? SelectedCar(VisibleCars());
-        if (car is null) return;
-        var sel = SelectedNodes(car);
-        switch (e.Key)
-        {
-            case Key.Delete when sel.Count > 0: Delete(sel); e.Handled = true; break;
-            case Key.F2 when sel.Count == 1: Rename(sel[0]); e.Handled = true; break;
-            case Key.Escape when sel.Count > 0: _selected.Clear(); RenderExplorer(); e.Handled = true; break;
-        }
-    }
-
-    public IEnumerable<(string Name, Func<Task> Enter)> ScreenshotStates()
-    {
-        yield return ("setups", () =>
-        {
-            S.SelectedCar = "porsche963gtp";
-            _open.Add("porsche963gtp/IMSA");
-            _open.Add("porsche963gtp/IMSA/Sebring");
-            _selected.Clear();
-            _selected.Add("porsche963gtp/IMSA/Sebring/Race.sto");
-            RenderAll();
-            return Task.CompletedTask;
-        });
-        yield return ("setups-downloads", () =>
-        {
-            S.InboxFolded = false;
-            RenderInbox();
-            if (_inbox.Visibility != Visibility.Visible) throw new InvalidOperationException("The Downloads button didn't open the files found.");
-            return Task.CompletedTask;
-        });
-        yield return ("setups-gtp-hidden", () =>
-        {
-            S.InboxFolded = true;
-            S.SetClassHidden("GTP", true);
-            _classFilter.Remove("GTP");
-            RenderAll();
-            if (VisibleCars().Any(c => c.Class == "GTP"))
-                throw new InvalidOperationException("A hidden class's cars stayed in the car list.");
-            return Task.CompletedTask;
-        });
-        yield return ("setups-classes-back", () =>
-        {
-            S.HiddenClasses.Clear();
-            S.SelectedCar = "porsche963gtp";
-            RenderAll();
-            return Task.CompletedTask;
-        });
     }
 }

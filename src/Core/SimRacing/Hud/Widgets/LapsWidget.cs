@@ -185,7 +185,8 @@ internal sealed class LapsWidget : HudWidget
         p.Text(time, font, color, box, align, VAlign.Center, false);
         if (!invalid || time.Length == 0) return;
         float w = p.Measure(time, font), x = align == HAlign.Right ? box.Right - w : box.X;
-        p.Line(x - 1, MathF.Round(box.Y + box.Height / 2) + 0.5f, x + w + 1, MathF.Round(box.Y + box.Height / 2) + 0.5f, HudPalette.Alpha(color, color.A * 3 / 4), 1);
+        float top = box.Y + (box.Height - p.LineHeight(font)) / 2, y = p.Snap(top + p.Ascent(font) * 0.62f);
+        p.Line(x - 1, y, x + w + 1, y, HudPalette.Alpha(p.P.Danger, color.A * 9 / 10), Math.Max(1.5f, font.Size / 14));
     }
 
     private static string Slower(double off) => PooledText.Number("", Math.Max(0, off), "0.00", Inv, " slower");

@@ -408,10 +408,11 @@ internal static class LapCoachView
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var figure = RaceParts.LiveFigure(CoachText.Signed(v) + (total ? " " + Units.S : ""), 52, CoachText.LossBrush(v));
             figure.HorizontalAlignment = HorizontalAlignment.Left;
+            var fit = new Viewbox { Child = figure, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left };
             var name = new TextBlock { Text = label, Style = Ui.Res<Style>("Body"), Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap };
             var note = new TextBlock { Text = sub, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap };
             note.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
-            var part = new StackPanel { Children = { figure, name, note }, VerticalAlignment = VerticalAlignment.Bottom };
+            var part = new StackPanel { Children = { fit, name, note }, VerticalAlignment = VerticalAlignment.Bottom };
             Grid.SetColumn(part, col);
             grid.Children.Add(part);
         }

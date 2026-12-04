@@ -37,12 +37,14 @@ internal static class HudThemes
     private static ThemeSpec? _appSpec;
     private static HudPalette? _app;
 
-    public static HudPalette For(HudAppearance look) => For(look.Colors, look.Custom);
+    public static HudPalette For(HudAppearance look) => For(look.Colors, look.Custom, look.Classic);
 
-    public static HudPalette For(string? pickName, ThemeColors? custom)
+    public static HudPalette For(string? pickName, ThemeColors? custom, ThemeColors? classic = null)
     {
         string pick = pickName ?? HudAppearance.DefaultColors;
         if (string.Equals(pick, HudAppearance.DefaultColors, StringComparison.OrdinalIgnoreCase)) return HudPalette.Default;
+        bool isClassic = string.Equals(pick, HudAppearance.ClassicColors, StringComparison.OrdinalIgnoreCase);
+        if (isClassic && classic is null) return HudPalette.Classic;
         lock (Gate)
         {
             if (string.Equals(pick, HudAppearance.AppColors, StringComparison.OrdinalIgnoreCase))
@@ -58,9 +60,9 @@ internal static class HudThemes
             ThemeColors? seeds;
             bool brand = false;
             string key;
-            if (string.Equals(pick, HudAppearance.CustomColors, StringComparison.OrdinalIgnoreCase))
+            if (isClassic || string.Equals(pick, HudAppearance.CustomColors, StringComparison.OrdinalIgnoreCase))
             {
-                seeds = custom ?? ThemeColors.Default;
+                seeds = (isClassic ? classic : custom) ?? ThemeColors.Default;
                 key = "custom|" + string.Join("|", seeds.Background, seeds.Edges, seeds.Text, seeds.Accent, seeds.Highlight, seeds.Success, seeds.Warning, seeds.Error);
             }
             else

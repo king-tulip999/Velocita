@@ -76,7 +76,7 @@ internal static class StatsSeasonTab
             t.Children.Add(new TextBlock { Text = label, Style = Ui.Res<Style>("Caption") });
             tallies.Children.Add(t);
         }
-        Tally(r.Starts.ToString(C), "Races");
+        Tally(r.Starts.ToString(C), "Races", "Mint");
         Tally(r.Wins.ToString(C), "Wins", r.Wins > 0 ? StatsUi.Hue("Gold").Deep : "Heading");
         Tally(r.Podiums.ToString(C), "Podiums", r.Podiums > 0 ? StatsUi.Hue("Gold").Deep : "Heading");
         Tally(r.Finishes > 0 ? Racecraft.Share(r.CleanRaces, r.Finishes) + "%" : RaceFormat.Missing, "Clean races", r.CleanRaces > 0 ? StatsUi.Hue("Sage").Deep : "Heading");
@@ -131,10 +131,10 @@ internal static class StatsSeasonTab
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
             var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var track = TextFit.TipWhenTrimmed(new TextBlock { Text = StatFormat.TrackAndConfig(pb.Track, pb.Config), FontWeight = FontWeights.SemiBold, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis });
+            var track = new TextBlock { Text = StatFormat.TrackAndConfig(pb.Track, pb.Config), FontWeight = FontWeights.SemiBold, FontSize = 12.5, TextWrapping = TextWrapping.Wrap };
             track.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
             names.Children.Add(track);
-            names.Children.Add(TextFit.TipWhenTrimmed(new TextBlock { Text = pb.Car, Style = Ui.Res<Style>("Caption"), TextTrimming = TextTrimming.CharacterEllipsis }));
+            names.Children.Add(new TextBlock { Text = pb.Car, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap });
             row.Children.Add(names);
             var line = lines is not null && i < lines.Count ? lines[i] : null;
             if (line is { Count: >= 2 })
@@ -144,7 +144,7 @@ internal static class StatsSeasonTab
                 row.Children.Add(spark);
             }
             var figures = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
-            var time = RaceParts.Big(StatFormat.LapTime(pb.Best), 17, pb.When >= weekAgo ? "AccentText" : "Heading");
+            var time = RaceParts.Big(StatFormat.LapTime(pb.Best), 17, pb.When >= weekAgo ? "AccentText" : "Mint");
             time.HorizontalAlignment = HorizontalAlignment.Right;
             figures.Children.Add(time);
             if (line is { Count: >= 2 } && line[0].Lap - pb.Best > 0.0005)
@@ -173,6 +173,7 @@ internal static class StatsSeasonTab
         {
             _laps = laps;
             _fresh = fresh;
+            ChartReveal.Once(this);
         }
 
         protected override void OnRender(DrawingContext dc)

@@ -12,81 +12,96 @@ namespace Core.Grr.Views;
 
 internal static class GrrBoard
 {
-    public const double StepGap = 8, LeaderShare = 1.12;
+    public const double StepGap = 8, LeaderShare = 1.12, ThirdShare = 0.9;
 
     public sealed record Step(int Place, string Name, string? Sub, string Points, string? Aside, IReadOnlyList<FrameworkElement> Tags, bool Mine);
 
-    public static Grid Podium(IReadOnlyList<Step> steps)
+    public static Panel Podium(IReadOnlyList<Step> steps)
     {
-        var grid = new Grid();
-        int[] order = { 2, 1, 3 };
-        for (int c = 0; c < order.Length; c++)
+        var panel = new PodiumPanel { MaxWidth = 460, HorizontalAlignment = HorizontalAlignment.Center };
+        foreach (var place in new[] { 2, 1, 3 })
+            panel.Children.Add(steps.FirstOrDefault(s => s.Place == place) is { } step ? StepTile(step) : new Border());
+        return panel;
+    }
+
+    private sealed class PodiumPanel : Panel
+    {
+        private const double Rise = 18;
+        private readonly double[] heights = new double[3];
+
+        private double[] Widths(double width)
         {
-            if (c > 0) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(StepGap) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(order[c] == 1 ? LeaderShare : 1, GridUnitType.Star) });
+            double unit = Math.Max(0, width - 2 * StepGap) / (1 + LeaderShare + ThirdShare);
+            return new[] { unit, unit * LeaderShare, unit * ThirdShare };
         }
-        for (int c = 0; c < order.Length; c++)
+
+        protected override Size MeasureOverride(Size available)
         {
-            if (steps.FirstOrDefault(s => s.Place == order[c]) is not { } step) continue;
-            var tile = StepTile(step);
-            Grid.SetColumn(tile, c * 2);
-            grid.Children.Add(tile);
+            var widths = Widths(double.IsInfinity(available.Width) ? 600 : available.Width);
+            var natural = new double[3];
+            for (int i = 0; i < 3 && i < InternalChildren.Count; i++)
+            {
+                InternalChildren[i].Measure(new Size(widths[i], double.PositiveInfinity));
+                natural[i] = InternalChildren[i].DesiredSize.Height;
+            }
+            heights[2] = natural[2];
+            heights[0] = Math.Max(natural[0], heights[2] + Rise);
+            heights[1] = Math.Max(natural[1], heights[0] + Rise);
+            return new Size(double.IsInfinity(available.Width) ? widths.Sum() + 2 * StepGap : available.Width, heights[1]);
         }
-        return grid;
+
+        protected override Size ArrangeOverride(Size final)
+        {
+            var widths = Widths(final.Width);
+            double x = 0;
+            for (int i = 0; i < 3 && i < InternalChildren.Count; i++)
+            {
+                InternalChildren[i].Arrange(new Rect(x, final.Height - heights[i], widths[i], heights[i]));
+                x += widths[i] + StepGap;
+            }
+            return final;
+        }
     }
 
     private static Border StepTile(Step s)
     {
-        bool leader = s.Place == 1;
-        var body = new StackPanel();
-        var top = new DockPanel { LastChildFill = false };
-        if (s.Mine)
-        {
-            var you = Ui.Chip("You", "AccentSoft", "AccentText");
-            you.VerticalAlignment = VerticalAlignment.Top;
-            DockPanel.SetDock(you, Dock.Right);
-            top.Children.Add(you);
-        }
-        var place = RaceParts.Big(s.Place.ToString(), leader ? 40 : 32, $"Podium{s.Place}Fg");
-        RaceParts.FigureLines(place, leader ? 40 : 32);
-        top.Children.Add(place);
-        body.Children.Add(top);
+        double scale = s.Place switch { 1 => 1.0, 2 => 0.9, _ => 0.82 };
+        var body = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
+
+        var place = RaceParts.Big(s.Place.ToString(), 40 * scale, $"Podium{s.Place}Fg");
+        RaceParts.FigureLines(place, 40 * scale);
+        place.HorizontalAlignment = HorizontalAlignment.Center;
+        body.Children.Add(place);
 
         body.Children.Add(TextFit.TipWhenTrimmed(new TextBlock
         {
             Text = s.Name, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res<Brush>(s.Mine ? "AccentText" : "Heading"),
-            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 4, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 6, 0, 0),
         }));
-        body.Children.Add(GrrParts.Caption(s.Sub ?? "", 1));
+        var sub = GrrParts.Caption(s.Sub ?? "", 1);
+        sub.TextTrimming = TextTrimming.None;
+        sub.TextWrapping = TextWrapping.Wrap;
+        sub.TextAlignment = TextAlignment.Center;
+        sub.HorizontalAlignment = HorizontalAlignment.Stretch;
+        body.Children.Add(sub);
 
-        var points = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 6, 0, 0) };
+        var figure = RaceParts.LiveFigure(s.Points, 22 * scale, "Heading");
+        if (figure is FigureText trend) trend.Trend = FigureTrend.HigherBetter;
+        figure.HorizontalAlignment = HorizontalAlignment.Center;
+        figure.Margin = new Thickness(0, 10, 0, 0);
+        body.Children.Add(figure);
         if (s.Aside is { } aside)
         {
-            var right = GrrParts.Caption(aside);
-            right.VerticalAlignment = VerticalAlignment.Bottom;
-            right.Margin = new Thickness(6, 0, 0, GrrParts.BaselineBottom(20, 12, figureLines: true));
-            right.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
-            DockPanel.SetDock(right, Dock.Right);
-            points.Children.Add(right);
+            var under = GrrParts.Caption(aside);
+            under.TextAlignment = TextAlignment.Center;
+            under.HorizontalAlignment = HorizontalAlignment.Center;
+            under.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+            body.Children.Add(under);
         }
-        var figure = RaceParts.LiveFigure(s.Points, 20, "Heading");
-        figure.HorizontalAlignment = HorizontalAlignment.Left;
-        points.Children.Add(figure);
-        body.Children.Add(points);
-
-        var tags = new WrapPanel { MinHeight = 24, Margin = new Thickness(0, 6, 0, 0) };
-        foreach (var t in s.Tags)
-        {
-            t.Margin = new Thickness(0, 0, 5, 4);
-            tags.Children.Add(t);
-        }
-        body.Children.Add(tags);
-
         var tile = new Border
         {
             Background = Ui.Res<Brush>($"Podium{s.Place}Bg"), BorderBrush = Ui.Res<Brush>($"Podium{s.Place}Edge"), BorderThickness = new Thickness(1.5),
-            CornerRadius = ThemeManager.Round(8), Padding = leader ? new Thickness(12, 18, 12, 8) : new Thickness(12, 10, 12, 8),
-            VerticalAlignment = VerticalAlignment.Bottom, Child = body,
+            CornerRadius = ThemeManager.Round(8), Padding = new Thickness(12, 12, 12, 12), Child = body,
         };
         System.Windows.Automation.AutomationProperties.SetName(tile, $"P{s.Place} {s.Name}, {s.Points}");
         return tile;
@@ -250,7 +265,7 @@ internal static class GrrBoard
             head.Children.Add(glyph);
             var label = GrrParts.Eyebrow(name);
             label.VerticalAlignment = VerticalAlignment.Center;
-            head.Children.Add(label);
+            head.Children.Add(new Viewbox { Child = label, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left });
             body.Children.Add(head);
             body.Children.Add(TextFit.TipWhenTrimmed(new TextBlock { Text = a.Driver, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res<Brush>("Heading"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 3, 0, 0) }));
             body.Children.Add(GrrParts.Caption(a.Detail));

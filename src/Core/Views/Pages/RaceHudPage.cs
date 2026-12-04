@@ -47,6 +47,12 @@ internal sealed class RaceHudPage : UserControl, IPage, IScreenshotStates, IReve
 
     public void OnHidden() => _view.SetActive(false);
 
+    public void OpenCreator()
+    {
+        if (!_view.Built(SectionId)) _view.Build(SectionId);
+        _hud?.OpenCreator();
+    }
+
     public bool Reveal(string anchor)
     {
         bool built = !_view.Built(SectionId);
@@ -60,12 +66,6 @@ internal sealed class RaceHudPage : UserControl, IPage, IScreenshotStates, IReve
         yield return ("hud", () => { _scroll.ScrollToTop(); return Task.CompletedTask; });
         foreach (var state in _hud?.ScreenshotStates() ?? Enumerable.Empty<(string, Func<Task>)>())
             yield return state;
-        yield return ("hud-narrow", async () =>
-        {
-            _body.MaxWidth = 616;
-            _body.HorizontalAlignment = HorizontalAlignment.Left;
-            if (_hud?.ScreenshotStates().FirstOrDefault(s => s.Name == "hud-standings") is { Enter: { } open }) await open();
-        });
         yield return ("hud-wide", () => { _body.ClearValue(MaxWidthProperty); _body.ClearValue(HorizontalAlignmentProperty); return Task.CompletedTask; });
     }
 }

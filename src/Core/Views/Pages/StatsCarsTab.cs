@@ -79,8 +79,8 @@ internal static class StatsCarsTab
                 var detail = await Task.Run(() => ReadDetail(store, p));
                 if (mine != version) return;
                 var view = Detail(detail);
-                detailHost.Content = view;
-                if (animate) Motion.FadeIn(view);
+                if (animate) Dissolve.Swap(detailHost, view);
+                else detailHost.Content = view;
             }
         }
 
@@ -120,7 +120,7 @@ internal static class StatsCarsTab
             void Add(Pair p, string top, string bottom, bool indent)
             {
                 var pair = p;
-                var figure = StatsTabs.Figure(p.Best is { } b ? StatFormat.LapTime(b) : RaceFormat.Missing, "Last " + Dates.Day(p.Last.ToLocalTime()));
+                var figure = StatsTabs.Figure(p.Best is { } b ? StatFormat.LapTime(b) : RaceFormat.Missing, "Last " + Dates.Day(p.Last.ToLocalTime()), bigBrush: "Mint");
                 var content = StatsTabs.TwoLines(top, bottom, figure);
                 if (indent) content.Margin = new Thickness(26, 0, 12, 0);
                 rows.Children.Add(StatsTabs.Row(content, p.Key == state.Pair, "statsPairs", () => { state.Pair = pair.Key; ShowPair(pair, true); }));
@@ -148,15 +148,15 @@ internal static class StatsCarsTab
                     head.ColumnDefinitions.Add(new ColumnDefinition());
                     head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     head.Children.Add(Ui.FoldChevron(open));
-                    var name = TextFit.TipWhenTrimmed(new TextBlock { Text = g.Key, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
-                    name.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+                    var name = new TextBlock { Text = g.Key, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+                    name.SetResourceReference(TextBlock.ForegroundProperty, "AccentText");
                     Grid.SetColumn(name, 1);
                     head.Children.Add(name);
                     int n = g.Count();
                     var note = new TextBlock { Text = $"{RaceFormat.Count(n, byCar ? "track" : "car")} · {StatsTabs.SessionsText(g.Sum(p => p.Sessions))}", Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
                     Grid.SetColumn(note, 2);
                     head.Children.Add(note);
-                    var fold = new Button { Style = Ui.Res<Style>("QuietButton"), Content = head, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(0, 7, 0, 7), Margin = new Thickness(0, rows.Children.Count > 0 ? 4 : 2, 0, 0) };
+                    var fold = new Button { Style = Ui.Res<Style>("QuietButton"), Content = head, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(0, 7, 0, 7), Margin = new Thickness(0, rows.Children.Count > 0 ? 14 : 2, 0, 4) };
                     fold.SetResourceReference(Control.BackgroundProperty, "SurfaceAlt");
                     System.Windows.Automation.AutomationProperties.SetName(fold, g.Key);
                     fold.Click += (_, _) =>
@@ -223,7 +223,7 @@ internal static class StatsCarsTab
         menus.Children.Add(viewButton);
         var head = new StackPanel { Children = { title, search, menus } };
         var listCard = StatsTabs.ListCard(head, rows);
-        rows.Children.Add(StatsSections.Empty("Reading your cars and tracks…").Also(e => e.Margin = new Thickness(16, 12, 16, 12)));
+        rows.Children.Add(StatsSections.Reading("Reading your cars and tracks…").Also(e => e.Margin = new Thickness(16, 12, 16, 12)));
         _ = LoadPairs();
         async Task LoadPairs()
         {
@@ -272,23 +272,22 @@ internal static class StatsCarsTab
             set += $" · {StatFormat.Value(StatKind.LapDelta, pb - first.Lap, false)} since your first session ({Dates.Day(first.When.ToLocalTime())})";
         best.Children.Add(new TextBlock { Text = set, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap, MaxWidth = 380 });
         top.Children.Add(best);
-        var names = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 18, 20, 0) };
+        var names = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
         names.Children.Add(new TextBlock { Text = p.Place, Style = Ui.Res<Style>("H2"), TextWrapping = TextWrapping.Wrap });
         names.Children.Add(new TextBlock { Text = p.Car, Style = Ui.Res<Style>("Muted"), TextWrapping = TextWrapping.Wrap });
-        Grid.SetColumn(names, 1);
-        top.Children.Add(names);
+        headStack.Children.Add(names);
         var tallies = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 16, 0, 0) };
         int sessions = d.Combo.Report?.Sessions ?? p.Sessions;
         long laps = d.Combo.Report?.Laps ?? p.Laps;
         double? avg = d.Clean.Count > 0 ? d.Clean.Average() : null;
-        foreach (var (value, label) in new[]
+        foreach (var (value, label, brush) in new[]
         {
-            (sessions.ToString(C), "Sessions"), (laps.ToString("N0", C), "Laps"),
-            (avg is { } a && p.Best is { } pb2 ? StatFormat.Value(StatKind.LapDelta, a - pb2, false) : RaceFormat.Missing, "Average clean lap vs best"),
+            (sessions.ToString(C), "Sessions", "Mint"), (laps.ToString("N0", C), "Laps", "Mint"),
+            (avg is { } a && p.Best is { } pb2 ? StatFormat.Value(StatKind.LapDelta, a - pb2, false) : RaceFormat.Missing, "Average clean lap vs best", "Warn"),
         })
         {
             var t = new StackPanel { Margin = new Thickness(26, 0, 0, 0) };
-            t.Children.Add(RaceParts.Big(value, 22, "Heading"));
+            t.Children.Add(RaceParts.Big(value, 22, brush));
             t.Children.Add(new TextBlock { Text = label, Style = Ui.Res<Style>("Caption") });
             tallies.Children.Add(t);
         }
@@ -333,7 +332,7 @@ internal static class StatsCarsTab
                 bar.SizeChanged += (_, e) => fill.Width = e.NewSize.Width * share;
                 Grid.SetColumn(bar, 1);
                 row.Children.Add(bar);
-                var lost = RaceParts.Big(StatFormat.Value(StatKind.LapDelta, s.Lost, false), 15, "Heading");
+                var lost = RaceParts.Big(StatFormat.Value(StatKind.LapDelta, s.Lost, false), 15, s.Index == worst ? "AccentText" : "TextMuted");
                 lost.HorizontalAlignment = HorizontalAlignment.Right;
                 Grid.SetColumn(lost, 2);
                 row.Children.Add(lost);
@@ -348,7 +347,7 @@ internal static class StatsCarsTab
         if (d.Clean.Count < 3 || p.Best is not { } fastest) spreadStack.Children.Add(StatsSections.Empty("Needs 3 or more clean laps."));
         else
         {
-            int near = d.Clean.Count(t => t - fastest <= 0.6);
+            int near = d.Clean.Count(t => t - fastest <= LapSpread.NearGap);
             spreadStack.Children.Add(new TextBlock { Text = $"{Racecraft.Share(near, d.Clean.Count)}% of {RaceFormat.Count(d.Clean.Count, "clean lap")} within 0.6 s of your best", Style = Ui.Res<Style>("Caption"), Margin = new Thickness(0, 4, 0, 10) });
             spreadStack.Children.Add(new LapSpread(d.Clean, fastest) { Height = 170 });
         }
@@ -372,6 +371,7 @@ internal static class StatsCarsTab
         }
 
         private new const double Left = 4;
+        public const double NearGap = 0.6;
 
         private Rect Bar(int i)
         {
@@ -400,12 +400,14 @@ internal static class StatsCarsTab
             double w = ActualWidth, h = ActualHeight;
             dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
             if (w < 60) return;
-            var bar = Ui.Res<Brush>("Knob");
-            var top = Ui.Res<Brush>("Heading");
+            var near = Ui.Res<Brush>("Sage");
+            var mid = Ui.Res<Brush>("Mint");
+            var far = Ui.Res<Brush>("Warn");
             for (int i = 0; i < Bins; i++)
             {
                 var r = Bar(i);
-                dc.DrawRectangle(i == 0 ? top : bar, null, r);
+                double gap = (i + 1) * _width;
+                dc.DrawRectangle(gap <= NearGap + 0.0005 ? near : i >= Bins - 4 ? far : mid, null, r);
                 if (_counts[i] > 0)
                 {
                     var n = Text(_counts[i].ToString(C));

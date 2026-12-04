@@ -215,9 +215,16 @@ internal sealed class ErsWidget : HudWidget
         bool hasTiles = v.Options.Bool("tiles") && (e.Deploy is not null || e.Power is not null || e.Mode is not null);
         bool hasChart = v.Options.Bool("chart") && e.Battery is not null && e.Starts > 0;
         p.NeedBelow(area, Math.Max((hasTiles ? tileH : 0) + (hasChart ? gap + chartH : 0), e.Battery is not null ? 150 * d : 0));
+        bool strip = p.Terminal && e.Battery is not null;
+        if (strip)
+        {
+            float rowH = p.DisplaySize("0", 20f).Height + 6 * d;
+            ChargeStrip(p, new RectangleF(area.X, area.Y, area.Width, rowH), e.Battery!.Value);
+            area = RectangleF.FromLTRB(area.X, area.Y + rowH + 6 * d, area.Right, area.Bottom);
+        }
         Span<RectangleF> sides = stackalloc RectangleF[2];
-        p.Arrange(v, "ers.battery", area, true, 12 * d, BatteryParts, stackalloc float[] { e.Battery is not null ? cellW : -1, 0 }, sides);
-        if (e.Battery is { } b)
+        p.Arrange(v, "ers.battery", area, true, 12 * d, BatteryParts, stackalloc float[] { e.Battery is not null && !strip ? cellW : -1, 0 }, sides);
+        if (!strip && e.Battery is { } b)
         {
             BatteryIcon(p, new RectangleF(sides[0].X, area.Y, cellW, area.Height), b);
             p.NeedWidth(area.X + cellW + 12 * d + 170 * d);
@@ -239,6 +246,24 @@ internal sealed class ErsWidget : HudWidget
             if (e.Mode is { } mode) CarPanelKit.Stat(p, tiles[2], ControlLog.Format(mode), "Deploy mode");
         }
         if (stack[1] >= 0) StartChart(p, new RectangleF(col.X, rows[1].Y, col.Width, Math.Max(chartH, rows[1].Height)), e);
+    }
+
+    private static void ChargeStrip(HudPainter p, RectangleF r, double charge)
+    {
+        float d = p.Density;
+        const float px = 20f;
+        string label = p.LabelText("Charge"), pct = Pct(charge);
+        float lw = p.Measure(label, p.Label) + 2, pw = p.DisplaySize(pct, px).Width + 2;
+        p.Text(label, p.Label, p.P.Muted, new RectangleF(r.X, r.Y, lw, r.Height), HAlign.Left, VAlign.Center, false);
+        p.Display(pct, px, charge <= 0.25 ? p.P.DangerText : p.P.Heading, new RectangleF(r.Right - pw, r.Y, pw, r.Height), HAlign.Right, VAlign.Center);
+        var bar = RectangleF.FromLTRB(r.X + lw + 10 * d, r.Y + r.Height / 2 - 7 * d, r.Right - pw - 10 * d, r.Y + r.Height / 2 + 7 * d);
+        if (bar.Width < 30 * d) return;
+        const int cells = 16;
+        float cg = 2 * d, cw = (bar.Width - cg * (cells - 1)) / cells;
+        int lit = (int)Math.Round(Math.Clamp(charge, 0, 1) * cells);
+        var color = ChargeColor(p, charge);
+        for (int i = 0; i < cells; i++)
+            p.Fill(new RectangleF(bar.X + i * (cw + cg), bar.Y, cw, bar.Height), i < lit ? color : HudPalette.Alpha(p.P.Text, 30), 0);
     }
 
     private static void BatteryIcon(HudPainter p, RectangleF r, double charge)
@@ -287,12 +312,13 @@ internal sealed class ErsWidget : HudWidget
         if (p.Measure(title, p.Label) > r.Width) title = p.LabelText("Charge at lap starts, now in green");
         if (p.Measure(title, p.Label) > r.Width) title = p.LabelText("Charge at lap starts");
         p.Text(title, p.Label, p.P.Muted, new RectangleF(r.X, r.Y, r.Width, lh), HAlign.Left, VAlign.Top);
-        var bars = RectangleF.FromLTRB(r.X, r.Y + lh + 6 * d, r.Right, Math.Min(r.Bottom, r.Y + lh + 6 * d + 34 * d));
+        var bars = RectangleF.FromLTRB(r.X, r.Y + lh + 6 * d, r.Right, p.Terminal ? r.Bottom : Math.Min(r.Bottom, r.Y + lh + 6 * d + 34 * d));
         int n = e.Starts + 1;
         float gap = 3 * d, bw = (bars.Width - gap * (n - 1)) / n;
         for (int i = 0; i < n; i++)
         {
             double value = Math.Clamp(i < e.Starts ? _starts[i] : e.Battery ?? 0, 0, 1);
+            if (p.Terminal) value = Math.Ceiling(value * 6) / 6;
             float h = Math.Max(bars.Height * 0.08f, (float)value * bars.Height);
             var bar = new RectangleF(bars.X + i * (bw + gap), bars.Bottom - h, bw, h);
             if (i == n - 1)

@@ -9,7 +9,7 @@ namespace Core.Views;
 
 internal static class SidePick
 {
-    public const double ListWidth = 230, Gap = 12, RowHeight = 36;
+    public const double ListWidth = 250, Gap = 12, RowHeight = 36;
 
     public static Grid Panes(FrameworkElement list, FrameworkElement main)
     {
@@ -93,9 +93,9 @@ internal static class SidePick
         System.Windows.Automation.AutomationProperties.SetName(row, name);
         void Paint()
         {
-            if (selected) row.SetResourceReference(Border.BorderBrushProperty, "Accent");
+            if (selected) row.SetResourceReference(Border.BorderBrushProperty, "PickEdge");
             else row.BorderBrush = Brushes.Transparent;
-            if (selected) row.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
+            if (selected) row.SetResourceReference(Border.BackgroundProperty, "PickSoft");
             else if (row.IsMouseOver) row.SetResourceReference(Border.BackgroundProperty, "TileRaised");
             else row.Background = Brushes.Transparent;
         }

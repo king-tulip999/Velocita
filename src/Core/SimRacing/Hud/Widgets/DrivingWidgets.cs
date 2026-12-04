@@ -402,10 +402,10 @@ internal sealed class TimingWidget : HudWidget
         var g = p.G;
         if (trace.PreviousFilled > 0)
         {
-            Build(trace, true, plot, mid, half, most);
+            Build(trace, true, plot, mid, half, most, p.Terminal);
             g.DrawPath(p.Pen(HudPalette.Alpha(p.P.Faint, 110), 1.25f * k), _line);
         }
-        Build(trace, false, plot, mid, half, most);
+        Build(trace, false, plot, mid, half, most, p.Terminal);
         var state = g.Save();
         g.SetClip(RectangleF.FromLTRB(plot.Left - 2, box.Top, plot.Right + 2, mid));
         g.FillPath(p.Brush(HudPalette.Alpha(p.P.Danger, 80)), _area);
@@ -425,7 +425,7 @@ internal sealed class TimingWidget : HudWidget
         }
     }
 
-    private void Build(DeltaTrace trace, bool previous, RectangleF plot, float mid, float half, float most)
+    private void Build(DeltaTrace trace, bool previous, RectangleF plot, float mid, float half, float most, bool terminal)
     {
         _line.Reset();
         _area.Reset();
@@ -1271,8 +1271,8 @@ internal sealed class FuelWidget : HudWidget
             var fillColor = ok ? p.P.Good : p.P.Warn;
             var trackColor = HudPalette.Alpha(p.P.LineStrong, 90);
             float radius = p.CornerRadius(6);
-            p.Fill(track, trackColor, radius);
             float lw = (float)Math.Clamp(level / tank, 0, 1) * track.Width;
+            p.Fill(track, trackColor, radius);
             if (lw > 0.5f)
             {
                 var lit = new RectangleF(track.X, track.Y, lw, track.Height);

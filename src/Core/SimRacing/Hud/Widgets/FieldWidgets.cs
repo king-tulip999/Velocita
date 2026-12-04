@@ -25,7 +25,6 @@ internal sealed record Column(string Id, string Header, string Template, HAlign 
 
     public Func<int, string?>? Shorter { get; init; }
 
-    public Func<int, int>? LapTag { get; init; }
 
     public bool Big { get; init; }
 
@@ -38,7 +37,7 @@ internal sealed record Column(string Id, string Header, string Template, HAlign 
 
     public float Extra { get; init; }
 
-    public bool HasTags => PitTag is not null || InlineBadge is not null || LapTag is not null || (Flex && TierTag is not null);
+    public bool HasTags => PitTag is not null || InlineBadge is not null || (Flex && TierTag is not null);
 }
 
 internal readonly record struct RowStyle(bool PositionBlock = true)
@@ -261,7 +260,9 @@ internal static class HudTable
         else if (alternate) p.Fill(row, HudPalette.Alpha(pal.Heading, 7));
         var stripe = new RectangleF(row.X, row.Y, ClassEdge + 1, row.Height);
         if (classStripe) p.Fill(stripe, dim ? HudPalette.Alpha(classColor, 150) : classColor);
-        if (emphasis == 1 && pal.HighlightEdge is { } edge && classStripe)
+        if (emphasis == 1 && p.Terminal)
+            p.Fill(new RectangleF(classStripe ? p.Snap(stripe).Right : row.X, row.Y, 3, row.Height), pal.Accent);
+        else if (emphasis == 1 && pal.HighlightEdge is { } edge && classStripe)
         {
             var filled = p.Snap(row);
             float px = 1 / p.PixelScale;
@@ -318,7 +319,9 @@ internal static class HudTable
             {
                 float tw = Math.Min(box.Width + 4, p.Measure(cell.Text, bold) + 8);
                 float tx = col.Align == HAlign.Right ? box.Right - tw + 3 : col.Align == HAlign.Center ? box.X + (box.Width - tw) / 2 : box.X - 3;
-                p.Fill(new RectangleF(tx, row.Y + 2, tw, row.Height - 4), HudPalette.Alpha(pal.Fastest, 70), 2);
+                var mark = new RectangleF(tx, row.Y + 2, tw, row.Height - 4);
+                if (p.Terminal) p.Outline(mark, pal.Fastest);
+                else p.Fill(mark, HudPalette.Alpha(pal.Fastest, 70), 2);
             }
             if (col.Marks is { } marks)
             {
@@ -332,8 +335,18 @@ internal static class HudTable
                 if (fastest)
                 {
                     var outside = new RectangleF(p.Bounds.Right + 3, row.Y + 1, side, side);
-                    p.Fill(outside, dim ? HudPalette.Alpha(fastFill, 150) : fastFill, 2);
-                    Stopwatch(p, outside, fastFore);
+                    if (p.Terminal)
+                    {
+                        var ink = dim ? HudPalette.Alpha(fastFill, 150) : fastFill;
+                        p.Fill(outside, p.Solid(p.PanelColor, 230));
+                        p.Outline(outside, ink);
+                        Stopwatch(p, outside, ink);
+                    }
+                    else
+                    {
+                        p.Fill(outside, dim ? HudPalette.Alpha(fastFill, 150) : fastFill, 2);
+                        Stopwatch(p, outside, fastFore);
+                    }
                 }
             }
             if (col.Robot is { } robot && robot(car))
@@ -405,17 +418,13 @@ internal static class HudTable
             var (tf, tt) = TierColors(p, tier, dim);
             Add(ProAm.Short(tier), tf, tt);
         }
-        if (col.LapTag?.Invoke(car) is { } laps && laps != 0)
-        {
-            var (lf, lt) = laps > 0 ? UpColors(p, dim) : DownColors(p, dim);
-            Add(LapsText(p, laps), lf, lt);
-        }
         if (col.PitTag?.Invoke(car) is { Length: > 0 } pit) Add(pit, HudPalette.Alpha(pal.Heading, dim ? 170 : 225), HudPalette.On(pal.Heading));
         if (col.InlineBadge?.Invoke(car) is { } driver && (driver.License.Length > 0 || driver.IRating is > 0)) Add("", default, default, driver);
         float nameW = p.Measure(shown, font);
         float tagsW = 0;
         for (int i = 0; i < n; i++) tagsW += tags[i].Width + TagGap;
-        while (n > 0 && tags[n - 1].Badge is not null && nameW + tagsW > box.Width)
+        float briefW = col.Shorter is { } brief0 && brief0(car) is { Length: > 0 } b0 ? Math.Min(nameW, p.Measure(b0, font)) : nameW;
+        while (n > 0 && tags[n - 1].Badge is not null && briefW + tagsW > box.Width)
         {
             n--;
             tagsW -= tags[n].Width + TagGap;
@@ -538,7 +547,13 @@ internal static class HudTable
             string text = RaceFormat.License(license);
             float w = Math.Max(p.Widest(LicenseSamples, p.Tiny), p.Measure(text, p.Tiny)) + 10;
             var r = new RectangleF(x, y, w, h);
-            if (colored && !p.P.Night && LicenseColor(p.P, license) is { } lc)
+            if (p.Terminal)
+            {
+                var lc2 = colored && LicenseColor(p.P, license) is { } known ? known : ink;
+                p.Outline(r, HudPalette.Alpha(lc2, dim ? 140 : 235));
+                p.Text(text, p.Tiny, HudPalette.Alpha(HudPalette.Mix(lc2, Color.White, 0.3), dim ? 170 : 255), r, HAlign.Center, VAlign.Center, false);
+            }
+            else if (colored && !p.P.Night && LicenseColor(p.P, license) is { } lc)
             {
                 var deep = HudPalette.Mix(lc, Color.Black, 0.22);
                 p.Fill(r, HudPalette.Alpha(deep, dim ? 140 : 235), 3);
@@ -812,7 +827,7 @@ internal static class FieldColumns
                 return new Column(id, "LICENSE", badgeFormat switch { "license" => "A 4.99", "rating" => "0.0k", _ => "A 4.99 0.0k" }, HAlign.Left,
                     car => D(car) is { } d ? new Cell(RaceFormat.License(d.License), pal.Text) : None)
                 {
-                    Draw = (painter, car, box, dim) => { if (D(car) is { } d) HudTable.Badge(painter, box, d.License, d.IRating, badgeFormat, dim, car == v.Frame.PlayerCarIdx, true); },
+                    Draw = (painter, car, box, dim) => { if (D(car) is { } d) HudTable.Badge(painter, box, d.License, d.IRating, badgeFormat, dim, car == v.Frame.PlayerCarIdx, true, true); },
                 };
             case "avglap":
                 int avgLaps = Int(AvgLaps);
@@ -905,17 +920,6 @@ internal static class FieldColumns
 
     public static void InlineBadge(List<Column> cols, HudPainter p, HudView v)
     {
-        int name = cols.FindIndex(c => c.Id == "name");
-        if (name < 0 || name + 1 >= cols.Count || cols[name + 1].Id != "badge") return;
-        var f = v.Frame;
-        string format = v.Def.Option(BadgeFormat.Key) is not null ? v.Options.Choice(BadgeFormat.Key) : BadgeFormat.Default;
-        cols[name] = cols[name] with
-        {
-            InlineBadge = car => f.Session.ByCar.TryGetValue(car, out var d) ? d : null,
-            BadgeFormat = format,
-            Extra = HudTable.BadgeWidth(p, "A", 4444, format) + 6,
-        };
-        cols.RemoveAt(name + 1);
     }
 
     public static float AddOlderLaps(List<Column> cols, HudPainter p, HudView v, Font font, float width)
@@ -1080,7 +1084,6 @@ internal sealed class RelativeWidget : HudWidget
             if (FieldColumns.Make(id, p, v, car => GapCell(p, v, rows, car), "GAP S") is { } c)
                 cols.Add(id != "name" ? c : c with
                 {
-                    LapTag = lapColors ? car => LapsApart(rows, car) : null,
                     PitTag = !pitTag ? null : car => f.CarOnPitRoad[car] ? "PIT" : race.OnOutLap(car) ? "OUT" : null,
                 });
         FieldColumns.InlineBadge(cols, p, v);
@@ -1186,13 +1189,6 @@ internal sealed class RelativeWidget : HudWidget
         return new Cell(RaceFormat.Abs(gap, v.Options.Int("decimals")), p.P.Heading, true);
     }
 
-    private static int LapsApart(List<RelativeRow> rows, int car)
-    {
-        foreach (var r in rows)
-            if (r.CarIdx == car) return r.IsPlayer ? 0 : r.LapDiff;
-        return 0;
-    }
-
     public static string Remaining(HudView v) => Strips.Remaining(v);
 
     public override bool Click(PointF at, HudView v)
@@ -1295,7 +1291,6 @@ internal sealed class StandingsWidget : HudWidget
         HudOption.Int("otherRows", "Cars per other class", 0, 0, 30, help: "Multiclass: at most this many cars of each class but yours (0 = no limit)."),
         FieldColumns.MarksOption,
         HudOption.Bool("retired", "Show cars that left", true, "Cars no longer in the session stay in the list, dimmed."),
-        HudOption.Bool("lapTags", "Lap tags beside names", true, "Races: +1 lap or −1 lap beside a car of your class that is a lap or more ahead of or behind you"),
         HudOption.Bool("showHeader", "Column headings", true),
         HudOption.Columns("header", "Header", "", Strips.Header),
         HudOption.Columns("footer", "Footer", "classFastest,best,last", Strips.Footer),
@@ -1419,7 +1414,6 @@ internal sealed class StandingsWidget : HudWidget
             };
             if (c is null) continue;
             if (id == "gap" && gapTo != "player") c = c with { Template = GapTemplates[Math.Clamp(o.Int("decimals"), 0, GapTemplates.Length - 1)] };
-            else if (id == "name" && race && o.Bool("lapTags")) c = c with { LapTag = car => LapsOnMe(f, car) };
             cols.Add(c);
         }
         FieldColumns.InlineBadge(cols, p, v);
@@ -1953,7 +1947,7 @@ internal static class Strips
                 case "bias": items.Add(("BB", f.BrakeBias is { } bb ? PooledText.Number("", bb, "0.0", CultureInfo.InvariantCulture, "%") : missing, null)); break;
                 case "trackname": items.Add(("", f.Session.TrackDisplayName is { Length: > 0 } tn ? tn : f.Session.TrackName is { Length: > 0 } tn2 ? tn2 : missing, null)); break;
                 case "fuellevel": items.Add(("FUEL", f.Fuel is { } inTank ? RaceFormat.Fuel(inTank, u) : missing, null)); break;
-                case "rain": items.Add(("RAIN", f.Precipitation is { } pr ? PooledText.Number("", pr * 100, "0", CultureInfo.CurrentCulture, "%") : missing, f.Precipitation is > 0 ? p.P.AccentText : null)); break;
+                case "rain": items.Add(("RAIN", f.Precipitation is { } pr ? PooledText.Number("", pr * 100, "0", CultureInfo.CurrentCulture, "%") : missing, f.Precipitation is > 0 ? p.P.ClutchInput : null)); break;
                 case "classpos":
                     int inClass = 0, myCls = f.Session.Player?.ClassId ?? int.MinValue;
                     foreach (var dr in f.Session.Drivers) if (dr.Races && dr.ClassId == myCls) inClass++;

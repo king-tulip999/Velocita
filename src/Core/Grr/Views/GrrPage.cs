@@ -31,13 +31,6 @@ internal sealed class GrrPage : UserControl, IPage, IScreenshotStates, ISectione
         Content = _scroll;
         _dashboard = new GrrDashboardSection(app, window, leagueTabs: false) { ThemeToggled = ToggleTheme };
         ApplyTheme();
-        var tools = _dashboard.Tools!;
-        tools.Margin = new Thickness(13, 0, 0, 0);
-        tools.HorizontalAlignment = HorizontalAlignment.Right;
-        DockPanel.SetDock(tools, Dock.Right);
-        Panel.SetZIndex(_title, -1);
-        var header = new DockPanel { LastChildFill = true, Margin = Ui.HeaderMargin, Children = { tools, _title } };
-        _body.Children.Add(header);
         Ui.Anchor(_dashboard, GrrParts.Anchor);
         _body.Children.Add(_dashboard);
         SyncTitle();
@@ -164,7 +157,6 @@ internal sealed class GrrPage : UserControl, IPage, IScreenshotStates, ISectione
             if (CurrentSection != "gt") throw new InvalidOperationException("Picking GT League in the GRR menu didn't show it.");
             return Task.CompletedTask;
         });
-        yield return ("grr-narrow", () => { _body.MaxWidth = 616; _body.HorizontalAlignment = HorizontalAlignment.Left; _scroll.ScrollToTop(); return Task.CompletedTask; });
         yield return ("grr-wide", () => { _body.ClearValue(MaxWidthProperty); _body.ClearValue(HorizontalAlignmentProperty); return Task.CompletedTask; });
         yield return ("grr-reveal-schedule", () => { Reveal(GrrDashboardSection.Part.Schedule); return Task.CompletedTask; });
         yield return ("grr-page-theme", async () =>

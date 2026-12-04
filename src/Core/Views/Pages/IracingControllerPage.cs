@@ -71,7 +71,6 @@ internal sealed class IracingControllerPage : UserControl, IPage, IScreenshotSta
         _view.Build(SectionId);
         foreach (var (name, enter) in _controller?.ScreenshotStates() ?? Enumerable.Empty<(string, Func<Task>)>())
             yield return ("controller-" + name, async () => { await enter(); _scroll.ScrollToTop(); });
-        yield return ("controller-narrow", () => { _body.MaxWidth = 616; _body.HorizontalAlignment = HorizontalAlignment.Left; _scroll.ScrollToTop(); return Task.CompletedTask; });
         yield return ("controller-wide", () => { _body.ClearValue(MaxWidthProperty); _body.ClearValue(HorizontalAlignmentProperty); return Task.CompletedTask; });
         ComboBox? dropdown = null;
         yield return ("dropdown-open", async () =>

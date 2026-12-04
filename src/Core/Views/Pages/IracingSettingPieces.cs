@@ -479,7 +479,7 @@ internal sealed partial class IracingControllerSection
 
     private sealed class AreaBand : Tile
     {
-        private readonly TextBlock _total = Number("Heading"), _changed = Number("AccentText"), _unsaved = Number("AccentText");
+        private readonly TextBlock _total = Number("Mint"), _changed = Number("AccentText"), _unsaved = Number("AccentText");
 
         private static TextBlock Number(string brush)
         {

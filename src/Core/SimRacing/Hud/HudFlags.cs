@@ -151,6 +151,23 @@ internal static class HudFlags
         _ => HudPalette.Mix(fill, Color.Black, 0.28),
     };
 
+    private static Color TerminalInk(FlagKind k, Color fill) => k switch
+    {
+        FlagKind.Meatball => Meatball,
+        FlagKind.Black or FlagKind.Disqualified => HudPalette.FlagWhite,
+        _ => fill,
+    };
+
+    private static string? TerminalPattern(FlagKind k) => k switch
+    {
+        FlagKind.Yellow or FlagKind.Caution or FlagKind.Blue => "/",
+        FlagKind.Debris => "/ ",
+        FlagKind.Checkered => "▀▄",
+        FlagKind.Meatball => "o ",
+        FlagKind.Disqualified => "x ",
+        _ => null,
+    };
+
     private static bool HasEnds(FlagKind k) => k is not (FlagKind.Green or FlagKind.Red or FlagKind.White or FlagKind.Black);
 
     public static void DrawBanner(HudPainter p, RectangleF outer, FlagKind kind, string where, float rightSpare = 0)
@@ -159,6 +176,11 @@ internal static class HudFlags
         var (fill, text, label) = Look(kind);
         outer = p.Snap(outer);
         var band = p.Snap(RectangleF.FromLTRB(outer.Left, outer.Top, outer.Right - rightSpare, outer.Top + Band));
+        if (p.Terminal)
+        {
+            p.TerminalBand(band, label, TerminalInk(kind, fill), TerminalPattern(kind));
+            return;
+        }
         var g = p.G;
         float s = p.PixelScale, rule = Math.Max(1 / s, p.Snap(Rule));
         var face = RectangleF.FromLTRB(band.Left, band.Top, band.Right, band.Bottom - rule);

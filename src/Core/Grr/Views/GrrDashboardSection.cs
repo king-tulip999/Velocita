@@ -75,12 +75,13 @@ internal sealed class GrrDashboardSection : StackPanel
             toolbar.Margin = new Thickness(0, 0, 0, Gap);
             Children.Add(toolbar);
         }
-        else
-        {
-            right.VerticalAlignment = VerticalAlignment.Center;
-            Tools = right;
-        }
         Children.Add(_content);
+        if (!leagueTabs)
+        {
+            right.HorizontalAlignment = HorizontalAlignment.Right;
+            right.Margin = new Thickness(0, Gap, 0, 0);
+            Children.Add(right);
+        }
         SizeChanged += (_, e) => { if (e.WidthChanged && Shape() != _shape) Build(); };
     }
 
@@ -547,32 +548,33 @@ internal sealed class GrrDashboardSection : StackPanel
         var body = new StackPanel();
         var mine = data.StandingOf(driver);
         string tier = RaceLook.Key(mine?.Row.Rank);
-        body.Children.Add(TextFit.TipWhenTrimmed(new TextBlock { Text = mine?.Row.Driver ?? driver, Style = Ui.Res<Style>("H2"), TextTrimming = TextTrimming.CharacterEllipsis }));
-        body.Children.Add(GrrParts.Caption(mine is { } m
-            ? string.Join(" · ", new[] { data.ClassLabel(m.Class), m.Row.Car, m.Row.Team }.Where(x => !string.IsNullOrEmpty(x))) is { Length: > 0 } sub ? sub : LeagueInfo.Name
-            : $"Not in the {LeagueInfo.Name} standings"));
+        body.Children.Add(TextFit.TipWhenTrimmed(new TextBlock { Text = mine?.Row.Driver ?? driver, Style = Ui.Res<Style>("H2"), TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center }));
+        body.Children.Add(Centered(GrrParts.Caption(mine is { } m
+            ? string.Join(" · ", new[] { data.ClassLabel(m.Class), m.Row.Car }.Where(x => !string.IsNullOrEmpty(x))) is { Length: > 0 } sub ? sub : LeagueInfo.Name
+            : $"Not in the {LeagueInfo.Name} standings")));
+        if (mine?.Row.Team is { Length: > 0 } team) body.Children.Add(Centered(GrrParts.Caption(team)));
 
         var form = data.SeasonForm(driver, now);
         if (mine is { } me)
         {
             var table = data.Standings![me.Class];
-            var main = new WrapPanel { Margin = new Thickness(0, 13, 0, 0) };
+            var main = new WrapPanel { Margin = new Thickness(0, 13, 0, 0), HorizontalAlignment = HorizontalAlignment.Center };
             var place = new StackPanel { Orientation = Orientation.Horizontal };
             place.Children.Add(Figure($"P{me.Row.Rank}", 44, tier + "Text"));
             var of = GrrParts.Caption($"of {table.Count}");
             of.VerticalAlignment = VerticalAlignment.Bottom;
             of.Margin = new Thickness(7, 0, 0, GrrParts.BaselineBottom(44, 12, figureLines: true));
             place.Children.Add(of);
-            main.Children.Add(Stat("Championship", place, null, big: true));
-            main.Children.Add(Stat("Points", GrrParts.Points(me.Row.Points), null, big: true));
+            main.Children.Add(CenterStat(Stat("Championship", place, null, big: true)));
+            main.Children.Add(CenterStat(Stat("Points", GrrParts.Points(me.Row.Points), null, big: true)));
             body.Children.Add(main);
 
             int at = table.ToList().IndexOf(me.Row);
-            var gaps = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+            var gaps = new WrapPanel { Margin = new Thickness(0, 0, 0, 12), HorizontalAlignment = HorizontalAlignment.Center };
             void Gap(string text)
             {
                 var chip = Ui.Chip(text);
-                chip.Margin = new Thickness(0, 0, 6, 4);
+                chip.Margin = new Thickness(3, 0, 3, 4);
                 gaps.Children.Add(chip);
             }
             if (at > 0) Gap(table[0].Points == me.Row.Points ? "Level with P1" : $"{GrrParts.Points(table[0].Points - me.Row.Points)} behind P1");
@@ -594,17 +596,40 @@ internal sealed class GrrDashboardSection : StackPanel
         FrameworkElement? side = null;
         if (form.Count > 0 && (mine is not null || form.Any(f => f.Finish is not null)))
         {
-            var stack = new StackPanel();
-            stack.Children.Add(SideLabel("Season form"));
+            var stack = new DockPanel { LastChildFill = true };
+            var heading = SideLabel("Finish in each round");
+            DockPanel.SetDock(heading, Dock.Top);
+            stack.Children.Add(heading);
             stack.Children.Add(FormTiles(form));
             side = stack;
         }
         return Card(null, Split(body, side));
     }
 
+    private static TextBlock Wrapped(TextBlock text)
+    {
+        text.TextTrimming = TextTrimming.None;
+        text.TextWrapping = TextWrapping.Wrap;
+        return text;
+    }
+
+    private static TextBlock Centered(TextBlock text)
+    {
+        Wrapped(text).TextAlignment = TextAlignment.Center;
+        text.HorizontalAlignment = HorizontalAlignment.Stretch;
+        return text;
+    }
+
+    private static StackPanel CenterStat(StackPanel stat)
+    {
+        stat.Margin = new Thickness(14, 0, 14, 10);
+        foreach (FrameworkElement child in stat.Children) child.HorizontalAlignment = HorizontalAlignment.Center;
+        return stat;
+    }
+
     private static UniformGrid Record(List<(string Label, string Value)> items)
     {
-        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -14, 0) };
+        var grid = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, -14, 0) };
         foreach (var (label, value) in items)
         {
             var row = new DockPanel { LastChildFill = true };
@@ -643,7 +668,7 @@ internal sealed class GrrDashboardSection : StackPanel
                 BorderBrush = Ui.Res<Brush>(podium is { } pe ? $"Podium{pe}Edge" : f.State == GrrFormState.Next ? "Accent" : "Line"),
             });
             tile.SetResourceReference(Border.CornerRadiusProperty, "R.Small");
-            var stack = new StackPanel();
+            var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var label = new TextBlock { Text = round, FontSize = 10, Foreground = Ui.Res<Brush>("TextFaint"), HorizontalAlignment = HorizontalAlignment.Center };
             stack.Children.Add(new Viewbox { Child = label, StretchDirection = StretchDirection.DownOnly, Height = 13 });
             FrameworkElement value;

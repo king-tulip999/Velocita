@@ -15,7 +15,6 @@ internal sealed class SetupManagerPage : UserControl, IPage, IScreenshotStates, 
     private readonly StackPanel _body = new() { Margin = new Thickness(23, 0, 23, 23) };
     private readonly ScrollViewer _scroll;
     private readonly SectionView _view;
-    private readonly ContentControl _tools = new() { Focusable = false, VerticalAlignment = VerticalAlignment.Center };
     private SetupManagerSection? _setups;
 
     public SetupManagerPage(AppServices app, MainWindow window)
@@ -30,14 +29,13 @@ internal sealed class SetupManagerPage : UserControl, IPage, IScreenshotStates, 
         _body.Children.Add(_view.Heading);
         _body.Children.Add(_view.Content);
         _view.Add(new SectionDef(SectionId, "iRacing Setup Manager", "", "I.Folder", Build, "simracing.setups",
-            () => _setups?.OnShown(), () => _setups?.OnHidden(), _tools));
+            () => _setups?.OnShown(), () => _setups?.OnHidden()));
         _view.Show(SectionId, animate: false);
     }
 
     private UIElement Build()
     {
         _setups = new SetupManagerSection(_app, _window);
-        _tools.Content = _setups.TitleTools;
         return _setups;
     }
 
@@ -96,7 +94,6 @@ internal sealed class SetupManagerPage : UserControl, IPage, IScreenshotStates, 
         yield return ("setups", () => { _scroll.ScrollToTop(); return Task.CompletedTask; });
         foreach (var state in _setups?.ScreenshotStates() ?? Enumerable.Empty<(string, Func<Task>)>())
             yield return state;
-        yield return ("setups-narrow", () => { _body.MaxWidth = 616; _body.HorizontalAlignment = HorizontalAlignment.Left; _scroll.ScrollToTop(); return Task.CompletedTask; });
         yield return ("setups-wide", () => { _body.ClearValue(MaxWidthProperty); _body.ClearValue(HorizontalAlignmentProperty); return Task.CompletedTask; });
         yield return ("wheel", () => { WheelCheck(); return Task.CompletedTask; });
     }

@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Core.Config;
 using Core.Controls;
@@ -193,6 +194,10 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
         var bar = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(tabs, Dock.Left);
         bar.Children.Add(tabs);
+        if (_titleTools.Parent is Panel oldTools) oldTools.Children.Remove(_titleTools);
+        else if (_titleTools.Parent is ContentControl host) host.Content = null;
+        DockPanel.SetDock(_titleTools, Dock.Right);
+        bar.Children.Add(_titleTools);
         bar.Children.Add(where);
         Children.Add(Ui.TabBar(tabs, bar));
         _where = where;
@@ -248,10 +253,12 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
         if (_modes is not null) _modes.Visibility = hidden;
         switch (_tabIndex)
         {
-            case 0: AllSettings(); break;
+            case 0: _tab.MaxWidth = double.PositiveInfinity; AllSettings(); break;
             case 1:
+                _tab.MaxWidth = double.PositiveInfinity;
                 _keybinds = IracingKeybindsView.Build(_app, _ws);
                 Ui.Anchor(_keybinds, KeybindsAnchor);
+                _keybinds.MaxWidth = 1060;
                 _tab.Children.Add(_keybinds);
                 break;
             default:
@@ -262,6 +269,7 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
                     try { backups = _ws.Backups(); }
                     catch (Exception ex) { backupProblem = ex.Message; }
                 }
+                _tab.MaxWidth = 1000;
                 Overview(backups?.Count);
                 BackupsTab(backups, backupProblem);
                 break;
@@ -301,9 +309,27 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
 
     private async Task DiscardAsync()
     {
+        var page = PageScroller();
+        double offset = page?.VerticalOffset ?? 0;
         if (Session is null || !await ConfirmDropPending()) return;
+        Keyboard.ClearFocus();
         Session.DiscardAll();
         ShowTab();
+        KeepScroll(page, offset);
+    }
+
+    private ScrollViewer? PageScroller()
+    {
+        DependencyObject? at = this;
+        while (at is not null && at is not ScrollViewer) at = VisualTreeHelper.GetParent(at);
+        return at as ScrollViewer;
+    }
+
+    private void KeepScroll(ScrollViewer? page, double offset)
+    {
+        if (page is null) return;
+        page.ScrollToVerticalOffset(offset);
+        Dispatcher.BeginInvoke(() => page.ScrollToVerticalOffset(offset), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private long _simCheckedAt = long.MinValue / 2;
@@ -672,7 +698,7 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
         _tab.Children.Add(layout);
         bool side = false;
 
-        var search = Ui.Search(new TextBox { Width = 250, Text = _search, Tag = "Search names, keys and values", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        var search = Ui.Search(new TextBox { Width = 290, Text = _search, Tag = "Search names, keys and values", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         var onlyChanged = Ui.LabeledButton("I.Sliders", "Changed only", () => { });
         onlyChanged.ToolTip = "Show only settings that differ from iRacing's default or aren't saved yet";
         onlyChanged.Margin = Ui.AfterButton;
@@ -1270,7 +1296,7 @@ internal sealed partial class IracingControllerSection : StackPanel, IStagedBuil
             control.Children.Add(Editor(s, Fill));
             if (s.IsChanged)
             {
-                var undo = Ui.IconButton("I.X", "Drop this change (keep " + s.Show(s.Applied) + ")", () => { Session.Discard(s); Fill(); UpdatePending(); });
+                var undo = Ui.IconButton("I.X", "Drop this change (keep " + s.Show(s.Applied) + ")", () => { var page = PageScroller(); double offset = page?.VerticalOffset ?? 0; Keyboard.ClearFocus(); Session.Discard(s); Fill(); UpdatePending(); KeepScroll(page, offset); });
                 undo.Margin = new Thickness(5, 0, 0, 0);
                 control.Children.Add(undo);
             }

@@ -412,7 +412,7 @@ internal sealed class IncidentsWidget : HudWidget
         var track = new RectangleF(tl.X, axisY - thick / 2, tl.Width, thick);
         p.Fill(track, HudPalette.Alpha(p.P.Heading, 30), thick / 2);
         float nx = Math.Clamp(X(now), tl.X, tl.Right);
-        if (nx - tl.X > 1) p.Gradient(new RectangleF(tl.X, track.Y, nx - tl.X, thick), HudPalette.Alpha(p.P.Accent, 80), p.P.Accent, thick / 2);
+        if (nx - tl.X > 1) p.Gradient(new RectangleF(tl.X, track.Y, nx - tl.X, thick), HudPalette.Alpha(p.P.Warn, 80), p.P.Warn, thick / 2);
         var clip = p.G.Save();
         p.G.SetClip(new RectangleF(tl.X - 8 * d, tl.Y, tl.Width + 16 * d, tl.Height));
         int step = IncidentBudget.TickStep(length);
@@ -445,7 +445,7 @@ internal sealed class IncidentsWidget : HudWidget
             labelRight = left + tw;
             p.Text(pts, ptsFont, p.P.Heading, new RectangleF(left, axisY - rad - 3 * d - p.LineHeight(ptsFont), tw, p.LineHeight(ptsFont)), HAlign.Center, VAlign.Bottom, false);
         }
-        if (p.P.Dark && !p.ReducedGlow) p.Dot(nx, axisY, 7 * d, HudPalette.Alpha(p.P.Accent, 90));
+        if (p.P.Dark && !p.ReducedGlow) p.Dot(nx, axisY, 7 * d, HudPalette.Alpha(p.P.Warn, 90));
         p.Dot(nx, axisY, 4 * d, p.P.Heading);
         float nw = p.Measure(NowLabel, tickFont) + 2;
         p.Text(NowLabel, tickFont, p.P.Muted, new RectangleF(Math.Clamp(nx - nw / 2, tl.X - 4 * d, tl.Right + 4 * d - nw), axisY + 7 * d, nw, labelH), HAlign.Center, VAlign.Top, false);

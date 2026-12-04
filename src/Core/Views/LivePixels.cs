@@ -39,3 +39,12 @@ internal sealed class LivePixels
         Cancel();
     }
 }
+
+internal sealed class LiveImage : System.Windows.Controls.Image
+{
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        if (e.Property == SourceProperty && e.NewValue is not null && ReferenceEquals(e.OldValue, e.NewValue)) return;
+        base.OnPropertyChanged(e);
+    }
+}

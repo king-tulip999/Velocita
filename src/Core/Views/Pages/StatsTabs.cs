@@ -70,7 +70,7 @@ internal static class StatsTabs
         _ => StatsSessionsTab.Build(data, host),
     };
 
-    public const double ListWidth = 380, ListMinHeight = 320;
+    public const double ListWidth = 440, ListMinHeight = 320;
 
     public static Grid ListAndDetail(FrameworkElement list, FrameworkElement detail, double listWidth = ListWidth)
     {
@@ -143,7 +143,7 @@ internal static class StatsTabs
         var row = new RadioButton
         {
             Style = Ui.Res<Style>("NavItem"), GroupName = group, Content = content, IsChecked = selected, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(0, 2, 0, 2), Margin = new Thickness(0), ToolTip = tip,
+            Padding = new Thickness(0, 7, 0, 7), Margin = new Thickness(0), ToolTip = tip,
         };
         row.Checked += (_, _) => pick();
         return row;
@@ -161,9 +161,9 @@ internal static class StatsTabs
             lead.VerticalAlignment = VerticalAlignment.Center;
             grid.Children.Add(lead);
         }
-        var name = new TextBlock { Text = top, FontSize = 13, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.WrapWithOverflow };
+        var name = new TextBlock { Text = top, FontSize = 14, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
         name.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
-        var sub = new TextBlock { Text = bottom, Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.WrapWithOverflow, Margin = new Thickness(0, 1, 0, 0) };
+        var sub = new TextBlock { Text = bottom, Style = Ui.Res<Style>("Caption"), FontSize = 11.5, TextWrapping = TextWrapping.WrapWithOverflow, Margin = new Thickness(0, 3, 0, 0) };
         sub.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
         var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { name, sub } };
         Grid.SetColumn(names, 1);
@@ -182,7 +182,7 @@ internal static class StatsTabs
     {
         var top = RaceParts.Big(big, size, bigBrush);
         top.HorizontalAlignment = HorizontalAlignment.Right;
-        var bottom = new TextBlock { Text = small, Style = Ui.Res<Style>("Caption"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 1, 0, 0) };
+        var bottom = new TextBlock { Text = small, Style = Ui.Res<Style>("Caption"), FontSize = 11, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 3, 0, 0) };
         bottom.SetResourceReference(TextBlock.ForegroundProperty, smallBrush);
         System.Windows.Documents.Typography.SetNumeralAlignment(bottom, FontNumeralAlignment.Tabular);
         return new StackPanel { Children = { top, bottom } };

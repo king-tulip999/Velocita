@@ -36,6 +36,17 @@ internal sealed class AlertsWidget : HudWidget
         _timeLeft = v.Options.Bool("timeBar");
         _bar = _timeLeft ? TimeBar : 0;
         float pad = 6 * p.Density;
+        if (p.Terminal)
+        {
+            p.Need(p.Bounds.Width, TerminalHeight(p, max) + pad * 2);
+            if (list.Count == 0 && !p.IsPreview) return;
+            var box = p.Bounds.Inflated(-pad, -pad);
+            float h = DrawTerminal(p, v, box, list, max, true);
+            p.Panel(new RectangleF(0, 0, p.Bounds.Width, Math.Min(p.Bounds.Height, h + pad * 2)));
+            DrawTerminal(p, v, box, list, max, false);
+            _fade = 1;
+            return;
+        }
         float natural = style switch
         {
             Stripes => StripeRowHeight(p) * max + 5 * p.Density * (max - 1),
@@ -67,6 +78,80 @@ internal sealed class AlertsWidget : HudWidget
                 break;
         }
         _fade = 1;
+    }
+
+    private static float TerminalHeader(HudPainter p) => p.LineHeight(p.Small) + 6 * p.Density;
+
+    private static float TerminalBlock(HudPainter p) => p.LineHeight(p.Font(14f, true)) + 12 * p.Density;
+
+    private static float TerminalLine(HudPainter p) => p.LineHeight(p.Font(12.5f, false)) + 4 * p.Density;
+
+    private static float TerminalHeight(HudPainter p, int max) =>
+        TerminalHeader(p) + TerminalBlock(p) + 4 * p.Density + TerminalLine(p) * Math.Max(0, max - 1);
+
+    private string TerminalText(HudAlert a)
+    {
+        string text = a.Detail is { Length: > 0 } detail ? PooledText.Concat(a.Title, " · ", detail) : a.Title;
+        return Repeats(a) is { } times ? PooledText.Concat(text, " ", times) : text;
+    }
+
+    private static Font Fit(HudPainter p, string text, float px, bool bold, float width)
+    {
+        var font = p.Font(px, bold);
+        while (px > 9f && p.Measure(text, font) > width)
+        {
+            px -= 0.5f;
+            font = p.Font(px, bold);
+        }
+        return font;
+    }
+
+    private float DrawTerminal(HudPainter p, HudView v, RectangleF area, IReadOnlyList<HudAlert> list, int max, bool measure)
+    {
+        float d = p.Density, headH = TerminalHeader(p), blockH = TerminalBlock(p), lineH = TerminalLine(p);
+        int lines = 0;
+        float y = area.Y + headH + blockH + 4 * d;
+        for (int i = 1; i < list.Count && i < max && y + lineH <= area.Bottom + 0.5f; i++, y += lineH) lines++;
+        float used = Math.Min(area.Height, headH + blockH + (lines > 0 ? 4 * d + lines * lineH : 0));
+        if (measure) return used;
+        var head = new RectangleF(area.X, area.Y, area.Width, headH - 6 * d);
+        p.Text("Alerts", p.Small, p.P.Muted, head, HAlign.Left, VAlign.Center, false);
+        if (list.Count > 0)
+            p.Text(PooledText.Number("", list.Count, " ACTIVE"), p.Font(11f, true), Level(p, list[0]).Edge, head, HAlign.Right, VAlign.Center, false);
+        var block = new RectangleF(area.X, area.Y + headH, area.Width, Math.Min(blockH, area.Bottom - area.Y - headH));
+        var bold = p.Font(14f, true);
+        if (list.Count == 0)
+        {
+            p.Outline(block, p.P.LineStrong);
+            bool cursor = p.ReducedMotion || (long)(v.Now * 2) % 2 == 0;
+            p.Text(cursor ? "> all clear_" : "> all clear", bold, p.P.Faint, block.Inflated(-8 * d, 0), HAlign.Left, VAlign.Center, false);
+            return used;
+        }
+        var top = list[0];
+        var edge = Level(p, top).Edge;
+        _fade = Entrance(p, v, top) * (top.Sticky ? Pulse(p, v, top) : 1);
+        if (_timeLeft && Remaining(v, top) is { } left)
+        {
+            p.Fill(block, F(HudPalette.Alpha(edge, 120)));
+            p.Fill(new RectangleF(block.X, block.Y, block.Width * (float)left, block.Height), F(edge));
+        }
+        else p.Fill(block, F(edge));
+        var ink = HudPalette.Alpha(p.PanelColor, 255);
+        string topText = TerminalText(top);
+        var inner = block.Inflated(-8 * d, 0);
+        p.Text(topText, Fit(p, topText, 14f, true, inner.Width), F(ink), inner, HAlign.Left, VAlign.Center);
+        y = block.Bottom + 4 * d;
+        for (int i = 1; i <= lines; i++, y += lineH)
+        {
+            _fade = Entrance(p, v, list[i]);
+            string text = TerminalText(list[i]);
+            var c = Level(p, list[i]).Edge;
+            float mark = 8 * d, tx = area.X + mark + 8 * d;
+            p.Fill(new RectangleF(area.X, y + (lineH - lineH * 0.7f) / 2, mark, lineH * 0.7f), F(c));
+            p.Text(text, Fit(p, text, 12.5f, false, area.Right - tx), F(c), new RectangleF(tx, y, area.Right - tx, lineH), HAlign.Left, VAlign.Center);
+        }
+        _fade = 1;
+        return used;
     }
 
     private List<HudAlert> Merge(IReadOnlyList<HudAlert> list)
@@ -103,6 +188,20 @@ internal sealed class AlertsWidget : HudWidget
         AlertLevel.Critical => 0.3,
         AlertLevel.Warning => 0.24,
         _ => 0.16,
+    };
+
+    private static (Color Edge, Color Text) Level(HudPainter p, HudAlert a) => a.Id switch
+    {
+        "flag.blue" => (HudPalette.FlagBlue, p.P.Text),
+        "flag.yellow" => (HudPalette.FlagYellow, p.P.WarnText),
+        "flag.white" => (HudPalette.FlagWhite, p.P.Heading),
+        "flag.penalty" => (HudPalette.FlagRed, p.P.DangerText),
+        "incident.new" or "lap.unclean" => (p.P.Warn, p.P.WarnText),
+        "traffic.faster" => (p.P.Lapping, p.P.Text),
+        "traffic.slower" => (p.P.Lapped, p.P.Text),
+        "position.change" or "pace.drop" => (p.P.Slate, p.P.Text),
+        "weather.wet" or "weather.trend" => (p.P.ClutchInput, p.P.Text),
+        _ => Level(p, a.Level),
     };
 
     private static (Color Edge, Color Text) Level(HudPainter p, AlertLevel level) => level switch
@@ -209,7 +308,7 @@ internal sealed class AlertsWidget : HudWidget
             hero = boxes[0];
             others = boxes[1];
         }
-        var (edge, _) = Level(p, top.Level);
+        var (edge, _) = Level(p, top);
         _fade = Entrance(p, v, top);
         float radius = Round(p, 6);
         var card = new RectangleF(hero.X, hero.Y, hero.Width, hero.Height - _bar * d);
@@ -231,7 +330,7 @@ internal sealed class AlertsWidget : HudWidget
             var size = p.DisplaySize(times, 26f);
             if (w - size.Width - 10 * d >= 80 * d)
             {
-                p.Display(times, 26f, F(Level(p, top.Level).Text), new RectangleF(card.Right - 12 * d - size.Width - 1, card.Y, size.Width + 1, card.Height), HAlign.Right, VAlign.Center);
+                p.Display(times, 26f, F(Level(p, top).Text), new RectangleF(card.Right - 12 * d - size.Width - 1, card.Y, size.Width + 1, card.Height), HAlign.Right, VAlign.Center);
                 w -= size.Width + 10 * d;
             }
         }
@@ -259,7 +358,7 @@ internal sealed class AlertsWidget : HudWidget
             string title = Repeats(a) is { } more ? PooledText.Concat(a.Title, " ", more) : a.Title;
             float cw = 9 * d + 6 * d + 6 * d + p.Measure(title, chipFont) + 9 * d;
             if (cx + cw > r.Right + 0.5f) break;
-            var (c, _) = Level(p, a.Level);
+            var (c, _) = Level(p, a);
             _fade = Entrance(p, v, a);
             p.Fill(new RectangleF(cx, cy, cw, ch), F(HudPalette.Alpha(c, p.P.Dark ? 46 : 38)), Round(p, 5));
             p.Dot(cx + 9 * d + 3 * d, cy + ch / 2, 3 * d, F(c));
@@ -280,7 +379,7 @@ internal sealed class AlertsWidget : HudWidget
             float h = CardHeight(p, a);
             if (y + h > r.Bottom + 1) break;
             var card = new RectangleF(r.X, y, r.Width, h);
-            var (edge, text) = Level(p, a.Level);
+            var (edge, text) = Level(p, a);
             _fade = Entrance(p, v, a);
             float radius = Round(p, 6);
             p.Fill(card, F(p.Solid(p.Raised(p.P.Dark ? 0.035 : 0.03))), radius);
@@ -340,7 +439,7 @@ internal sealed class AlertsWidget : HudWidget
         {
             var a = list[i];
             var r = new RectangleF(area.X, area.Y + i * (rowH + gap), area.Width, Math.Min(rowH, area.Bottom - area.Y - i * (rowH + gap)));
-            var (edge, text) = Level(p, a.Level);
+            var (edge, text) = Level(p, a);
             _fade = Entrance(p, v, a);
             float radius = Round(p, 6);
             CardBack(p, r, edge, a.Level, radius);
@@ -447,7 +546,7 @@ internal sealed class AlertsWidget : HudWidget
             for (int j = 0; j < live.Count; j++) if (ReferenceEquals(live[j], a)) { isLive = true; break; }
             bool detail = a.Detail is { Length: > 0 };
             float h = LogRowHeight(p, detail);
-            var (edge, _) = Level(p, a.Level);
+            var (edge, _) = Level(p, a);
             _fade = (dim ?? (isLive ? 1f : 0.42f)) * (isLive ? Entrance(p, v, a) : 1f);
             float titleH = p.LineHeight(titleFont), lineY = y + 5 * d;
             if (whenW > 0) p.Text(When(v, a), whenFont, F(p.P.Faint), new RectangleF(area.X, lineY, 74 * d, titleH), HAlign.Right, VAlign.Center, false);

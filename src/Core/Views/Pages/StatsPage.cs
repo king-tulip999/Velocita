@@ -23,6 +23,7 @@ internal sealed class StatsPage : UserControl, IPage, IScreenshotStates, IPageHi
     private readonly Tile _numberPlate = new() { MinWidth = 36, Height = 22, Padding = new Thickness(7, 0, 7, 0), Margin = new Thickness(0, 0, 9, 0) };
     private readonly StackPanel _driverPlate = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
     private readonly DockPanel _crumbs = new() { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    private readonly StackPanel _header = new() { Margin = Ui.HeaderMargin, Visibility = Visibility.Collapsed };
     private readonly StackPanel _tools = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     private readonly ContentControl _progress = new() { Focusable = false }, _content = new() { Focusable = false };
     private readonly ScrollViewer _scroll;
@@ -51,26 +52,25 @@ internal sealed class StatsPage : UserControl, IPage, IScreenshotStates, IPageHi
             e.Handled = true;
             Back();
         };
-        var header = new StackPanel { Margin = Ui.HeaderMargin };
+        var header = _header;
         var left = new Grid { VerticalAlignment = VerticalAlignment.Center };
         var title = Ui.PageTitle("Session Stats");
         title.HorizontalAlignment = HorizontalAlignment.Left;
         left.Children.Add(title);
         _crumbs.HorizontalAlignment = HorizontalAlignment.Left;
-        _crumbs.ClipToBounds = true;
+        _crumbs.ClipToBounds = !TabCrumbs;
         left.Children.Add(_crumbs);
         if (title.Children[0] is EchoTitle titleText)
             title.SizeChanged += (_, _) =>
             {
-                double at = Math.Ceiling(titleText.DrawnWidth) + 16;
+                double at = TabCrumbs ? 0 : Math.Ceiling(titleText.DrawnWidth) + 16;
                 if (Math.Abs(_crumbs.Margin.Left - at) > 0.5) _crumbs.Margin = new Thickness(at, 0, 0, 0);
             };
         _driverPlate.Margin = new Thickness(0, 0, 16, 0);
         _tools.Children.Add(_driverPlate);
-        _tools.Margin = new Thickness(13, 0, 0, 0);
-        DockPanel.SetDock(_tools, Dock.Right);
+        _tools.Margin = new Thickness(0, 0, 19, 0);
         Panel.SetZIndex(left, -1);
-        header.Children.Add(new DockPanel { LastChildFill = true, Children = { _tools, left } });
+        header.Children.Add(left);
         _body.Children.Add(header);
         _body.Children.Add(_tabBarHost);
         _body.Children.Add(_progress);
@@ -109,6 +109,8 @@ internal sealed class StatsPage : UserControl, IPage, IScreenshotStates, IPageHi
         System.Windows.Automation.AutomationProperties.SetName(period, "Period");
         Ui.Anchor(period, "stats.period");
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(19, 0, 0, 0), Children = { label, period } };
+        if (_tools.Parent is Panel old) old.Children.Remove(_tools);
+        right.Children.Insert(0, _tools);
         var row = new TabBarRow();
         row.Children.Add(_tabStrip);
         row.Children.Add(right);
@@ -216,10 +218,12 @@ internal sealed class StatsPage : UserControl, IPage, IScreenshotStates, IPageHi
         TextCase.Set(_eventsStatus, text);
         SyncEventBars(snap, live);
         if (_eventsLive == live) return;
+        bool connected = _eventsLive == false && live;
         _eventsLive = live;
         string key = live ? StatsUi.Hue("Sage").Deep : "TextFaint";
         _eventsDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, key);
         _eventsStatus.SetResourceReference(TextBlock.ForegroundProperty, live ? key : "TextMuted");
+        if (connected) Dispatcher.BeginInvoke(() => LivePulse.Connected(_eventsDot, _events), System.Windows.Threading.DispatcherPriority.Render);
     }
 
     private void SyncEventBars(SimRacing.Race.RaceEventsSnapshot? snap, bool live)
@@ -301,17 +305,25 @@ internal sealed class StatsPage : UserControl, IPage, IScreenshotStates, IPageHi
 
     private const double CrumbSize = 15.5;
 
+    internal static bool TabCrumbs { get; set; }
+
     private void ShowCrumbs(SessionSummary? session)
     {
         bool drilled = _sessionId is not null;
         _crumbs.Children.Clear();
         _crumbs.Visibility = drilled ? Visibility.Visible : Visibility.Collapsed;
+        _header.Visibility = _crumbs.Visibility;
         _driverPlate.Visibility = !drilled && _driver.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _tools.Visibility = drilled ? Visibility.Collapsed : Visibility.Visible;
         _tabBarHost.Visibility = drilled ? Visibility.Collapsed : Visibility.Visible;
         if (!drilled) return;
         void Crumb(string text, Action? go)
         {
+            if (TabCrumbs)
+            {
+                TabCrumb(text, go);
+                return;
+            }
             if (_crumbs.Children.Count > 0)
             {
                 var chevron = new Icon { Data = Ui.Res<Geometry>("I.ChevronRight"), Width = 12, Height = 12, Margin = new Thickness(4, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -329,6 +341,27 @@ internal sealed class StatsPage : UserControl, IPage, IScreenshotStates, IPageHi
             button.SetResourceReference(Control.ForegroundProperty, "TextMuted");
             button.Click += (_, _) => go();
             _crumbs.Children.Add(button);
+        }
+        void TabCrumb(string text, Action? go)
+        {
+            if (_crumbs.Children.Count > 0)
+            {
+                var slash = new TextBlock { Text = "/", FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) };
+                slash.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
+                _crumbs.Children.Add(slash);
+            }
+            if (go is not null)
+            {
+                var back = Ui.LabeledButton("I.ChevronLeft", text, go, "QuietButton");
+                back.ToolTip = "Back (Esc)";
+                back.VerticalAlignment = VerticalAlignment.Center;
+                back.SetResourceReference(Control.ForegroundProperty, "TextMuted");
+                _crumbs.Children.Add(back);
+                return;
+            }
+            var here = new TextBlock { Text = text, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            here.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
+            _crumbs.Children.Add(here);
         }
         string when = session is null ? "Session" : $"{Dates.Short(session.StartUtc.ToLocalTime())} {StatsSessions.TypeName(session.Type)}";
         Crumb(when, Back);
@@ -658,9 +691,12 @@ internal sealed class StatsPage : UserControl, IPage, IScreenshotStates, IPageHi
         if (_tabStrip is not null) Ui.SetSegment(_tabStrip, Array.FindIndex(StatsTabs.All, t => t.Id == tab));
         var data = new StatsTabData(stats, store, q, range, results, charts, sessions, traced, races);
         page.Children.Add(StatsTabs.Build(tab, data, this));
-        bool arriving = _content.Content is null;
-        _content.Content = page;
-        if (arriving) Motion.FadeIn(page);
+        if (_content.Content is null)
+        {
+            _content.Content = page;
+            Motion.FadeIn(page);
+        }
+        else Dissolve.Swap(_content, page);
         _built = inputs;
         if (restoreOffset)
         {
@@ -1007,6 +1043,8 @@ internal static class StatsSections
     }
 
     internal static FrameworkElement Empty(string text) => new TextBlock { Text = text, Style = Ui.Res<Style>("Caption"), Margin = new Thickness(0, 3, 0, 0) };
+
+    internal static FrameworkElement Reading(string text) => new StackPanel { Children = { Shimmer.Bars(), Empty(text) } };
 
     internal static Tile Section(string title, string? note, FrameworkElement? tools, FrameworkElement body)
     {
@@ -1889,7 +1927,11 @@ internal static class StatsCharts
     {
         private readonly List<(DateTime When, double Lap)> _points;
 
-        public ProgressionChart(List<(DateTime When, double Lap)> points) => _points = points;
+        public ProgressionChart(List<(DateTime When, double Lap)> points)
+        {
+            _points = points;
+            ChartReveal.Once(this);
+        }
 
         private (double Min, double Max) TimeScale()
         {
@@ -1980,7 +2022,11 @@ internal static class StatsCharts
     {
         private readonly List<SessionSpread> _sessions;
 
-        public ConsistencyChart(List<SessionSpread> sessions) => _sessions = sessions;
+        public ConsistencyChart(List<SessionSpread> sessions)
+        {
+            _sessions = sessions;
+            ChartReveal.Once(this, upward: true);
+        }
 
         private double Slot => (ActualWidth - Left - Right) / Math.Max(1, _sessions.Count);
 
@@ -2088,8 +2134,8 @@ internal static class StatsCharts
                 dc.DrawText(label, new Point(Left - 8 - label.Width, yy - label.Height / 2));
             }
             double slot = Slot, bar = Math.Max(2, slot * 0.66);
-            var accent = Ui.Res<Brush>("Graph");
-            var hover = Ui.Res<Brush>("GraphText");
+            var accent = Ui.Res<Brush>("Mint");
+            var hover = Ui.Res<Brush>("Heading");
             for (int i = 0; i < _bins.Count; i++)
             {
                 if (_bins[i].Seconds <= 0) continue;

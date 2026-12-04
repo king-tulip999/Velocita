@@ -82,11 +82,11 @@ internal sealed class HudEditorDef
 {
     public required IReadOnlyList<HudGroup> Groups { get; init; }
     public IReadOnlyDictionary<string, string> Regions { get; init; } = new Dictionary<string, string>();
-    public string ContentTitle { get; init; } = "Columns and info";
+    public string ContentTitle { get; init; } = "Columns";
 
     public IEnumerable<HudSetting> Settings => Groups.SelectMany(g => g.Settings);
 
-    public string PageOf(HudGroup g) => g.Page is "Columns" or "Rows" ? "Columns and rows" : g.Page ?? (g.Tab == HudTab.Content ? ContentTitle : "Display");
+    public string PageOf(HudGroup g) => g.Page is "Columns" or "Rows" ? "Columns" : g.Page ?? (g.Tab == HudTab.Content ? ContentTitle : "Display");
 
     public IReadOnlyList<string> Pages =>
         Groups.Select((g, i) => (Page: PageOf(g), Rank: g.Page is null && g.Tab == HudTab.Content ? -1 : i))

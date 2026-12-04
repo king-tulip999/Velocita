@@ -39,6 +39,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
     private readonly StackPanel _titleTools = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     private readonly ContentControl _layoutSlot = new() { Focusable = false, VerticalAlignment = VerticalAlignment.Center };
     private FrameworkElement? _offBanner;
+    private FrameworkElement? _onBanner;
     private CheckBox? _power;
     private Border _segments = new();
     private int _tab;
@@ -66,13 +67,24 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         _segments = Ui.PageTabs(Tabs, 0, i => { _tab = i; Build(); Motion.FadeIn(_body); }, "hudtabs");
         _segments.HorizontalAlignment = HorizontalAlignment.Left;
         var bar = new TabBarRow();
-        bar.Children.Add(_segments);
+        if (AppIdentity.SimHub) bar.Children.Add(_segments);
+        else
+        {
+            var create = Ui.LabeledButton("I.Plus", "Create a widget", OpenCreator, "PrimaryButton");
+            create.ToolTip = "Build your own widget from parts of the others";
+            create.VerticalAlignment = VerticalAlignment.Center;
+            create.Margin = new Thickness(Ui.GroupGap, 0, 0, 0);
+            _titleTools.Children.Insert(_titleTools.Children.IndexOf(_arrange), create);
+            bar.Children.Add(_segments);
+        }
         bar.Children.Add(AppIdentity.SimHub ? _layoutSlot : _titleTools);
         var tabRow = Ui.TabBar(_segments, bar);
         if (!AppIdentity.SimHub)
         {
             _offBanner = OffBanner();
             Children.Add(_offBanner);
+            _onBanner = OnBanner();
+            Children.Add(_onBanner);
         }
         Children.Add(tabRow);
         Children.Add(_body);
@@ -90,8 +102,6 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         Ui.AddInfo(powerTitle, "Shows over borderless and windowed iRacing, not exclusive fullscreen. Nothing is injected into the sim. When each widget shows is set per widget and under Overlay settings.");
         ToggleCards.Row(power, powerTitle, null);
         Ui.AsPageSwitch(power);
-        power.Margin = new Thickness(Ui.GroupGap, 0, 0, 0);
-        _titleTools.Children.Add(power);
         System.Windows.Automation.AutomationProperties.SetName(power, "iRacing Overlay");
     }
 
@@ -101,6 +111,15 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
     {
         return Ui.OffBanner("The overlay is off", "No widgets show in iRacing, VR included, until it's turned on.",
             "Show the overlay", () => { Host?.SetEnabled(true); RefreshStatus(); });
+    }
+
+    private FrameworkElement OnBanner()
+    {
+        var banner = Ui.Notice("Sage", "I.Check", "The overlay is on", "Widgets show in iRacing, VR included, while it runs.", ("Hide the overlay", () => { Host?.SetEnabled(false); RefreshStatus(); }));
+        banner.Margin = new Thickness(0, 0, 0, Ui.PanelSpacing);
+        banner.SetResourceReference(Border.BorderBrushProperty, "Sage");
+        banner.BorderThickness = Hairline.Edges();
+        return banner;
     }
 
     private bool _warmed;
@@ -259,6 +278,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
     private void RefreshStatus()
     {
         if (_offBanner is not null) _offBanner.Visibility = S.Enabled ? Visibility.Collapsed : Visibility.Visible;
+        if (_onBanner is not null) _onBanner.Visibility = S.Enabled ? Visibility.Visible : Visibility.Collapsed;
         if (_power is not null) _power.Visibility = S.Enabled ? Visibility.Visible : Visibility.Collapsed;
         if (_power is not null && _power.IsChecked != S.Enabled) _power.IsChecked = S.Enabled;
         var h = Host;
@@ -294,6 +314,10 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
             VrTab => VrHeadsets(_app, Changed),
             _ => WidgetsTabView(),
         };
+        if (_tab is AlertsTabIndex or FuelTabIndex or SettingsTab && _body.Child is FrameworkElement narrow)
+        {
+            narrow.MaxWidth = 1000;
+        }
         if (_tab == AlertsTabIndex) Ui.Anchor((FrameworkElement)_body.Child, AlertsAnchor);
         else if (_tab == SettingsTab) Ui.Anchor((FrameworkElement)_body.Child, SettingsAnchor);
         if (_widgets is not null)
@@ -368,18 +392,20 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         layoutLabel.Margin = new Thickness(0, 0, 10, 0);
         row.Children.Add(layoutLabel);
         row.Children.Add(pick);
-        var keys = _layoutKeys = Ui.IconButton("I.Keyboard", "Keybinds to switch layouts", () => { });
+        var keys = Ui.LabeledButton("I.Keyboard", "Keybind", () => { }, "GhostButton");
+        _layoutKeys = keys;
+        keys.ToolTip = "Keybinds to switch layouts";
         keys.Click += (_, _) => LayoutKeysBox(keys);
-        foreach (var b in new[] { rename, dup, delete, keys }) { b.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0); row.Children.Add(b); }
-        add.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
-        row.Children.Add(add);
+        foreach (var b in new[] { rename, dup, keys, add }) { b.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0); row.Children.Add(b); }
+        delete.Margin = new Thickness(Ui.ButtonGap, 0, 0, 0);
+        row.Children.Add(delete);
 
         Ui.Anchor(row, LayoutsAnchor);
-        _carsCard = new Tile { Style = Ui.Res<Style>("Card"), Margin = new Thickness(0, 0, 0, Ui.PanelSpacing), Padding = new Thickness(13, 6, 13, 6) };
+        _carsCard = new Tile { Margin = new Thickness(0, 0, 0, Ui.PanelSpacing) };
         FillCars();
         if (!AppIdentity.SimHub)
         {
-            var layoutCard = new Tile { Style = Ui.Res<Style>("Card"), Margin = new Thickness(0, 0, Ui.PanelSpacing, Ui.PanelSpacing), Padding = new Thickness(13, 6, 13, 6), Child = row };
+            var layoutCard = new Tile { Margin = new Thickness(0, 0, Ui.PanelSpacing, Ui.PanelSpacing), Child = row };
             var panels = new Grid();
             panels.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             panels.ColumnDefinitions.Add(new ColumnDefinition());
@@ -436,19 +462,30 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.Children.Add(title);
         Grid.SetColumn(isDefault, 2);
-        bar.Children.Add(isDefault);
+        if (layout.Cars.Count + layout.Classes.Count == 0) bar.Children.Add(isDefault);
 
         var stack = bar;
-        var chips = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        var chips = new DockPanel { VerticalAlignment = VerticalAlignment.Center, LastChildFill = true };
         Grid.SetColumn(chips, 1);
         bar.Children.Add(chips);
+        bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bar.SizeChanged += (_, _) =>
+        {
+            bool stacked = bar.ActualWidth < 640;
+            Grid.SetRow(chips, stacked ? 1 : 0);
+            Grid.SetColumn(chips, stacked ? 0 : 1);
+            Grid.SetColumnSpan(chips, stacked ? 3 : 1);
+            chips.Margin = new Thickness(0, stacked ? 6 : 0, 0, 0);
+        };
         var parts = new List<string>();
         if (layout.Classes.Count > 0) parts.Add(RaceFormat.Count(layout.Classes.Count, "class"));
         if (layout.Cars.Count > 0) parts.Add(RaceFormat.Count(layout.Cars.Count, "car"));
         string used = parts.Count > 0 ? string.Join(", ", parts) : isTheDefault ? "Every car not in another layout" : "No classes or cars";
-        chips.Children.Add(new TextBlock { Text = used, Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
         addCars.Margin = new Thickness(0, 3, 0, 3);
+        DockPanel.SetDock(addCars, Dock.Left);
         chips.Children.Add(addCars);
+        chips.Children.Add(TextFit.TipWhenTrimmed(new TextBlock { Text = used, Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap }));
         _carsCard.Child = stack;
     }
 
@@ -761,26 +798,13 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         };
         var lookAt = Ui.SettingRow("Look-at button in the headset", "Shows above the windshield while the car is stopped. Look at it for a moment to open the editor.",
             Ui.Switch(S.VrEditButton, on => { S.VrEditButton = on; changed(); }));
-        var editRule = Hairline.Rule(new Border { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 4) }, Orientation.Vertical);
-        editRule.SetResourceReference(Border.BackgroundProperty, "Line");
-        var editBody = new Grid
-        {
-            ColumnDefinitions =
-            {
-                new ColumnDefinition(),
-                new ColumnDefinition { Width = new GridLength(27) },
-                new ColumnDefinition(),
-            },
-        };
-        Grid.SetColumn(editRule, 1);
-        Grid.SetColumn(lookAt, 2);
-        lookAt.VerticalAlignment = VerticalAlignment.Top;
+        var editBody = new StackPanel();
+        lookAt.Margin = new Thickness(0, 10, 0, 0);
         editBody.Children.Add(editorSide);
-        editBody.Children.Add(editRule);
         editBody.Children.Add(lookAt);
         var edit = Group("Edit in the headset", null, editBody);
         Ui.Anchor(headsets, VrAnchor);
-        var root = new StackPanel { Children = { headsets, move, edit } };
+        var root = new StackPanel { MaxWidth = 900, Children = { headsets, move, edit } };
         if (AppIdentity.SimHub) root.Children.Add(Group("Keys and wheel buttons", null, SimHubKeys()));
         else if (vrKeys is not null) root.Children.Add(vrKeys);
         FrameworkElement SimHubKeys()
@@ -1131,7 +1155,7 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         return placed;
     }
 
-    private const double AlertColumnWidth = 560;
+    private const double AlertColumnWidth = 460;
 
     private StackPanel AlertsTab()
     {
@@ -1434,18 +1458,19 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
                 {
                     if (i > 0) column.Children.Add(Hairline.Rule(new Border { Margin = new Thickness(0, 5, 0, 5), Background = Ui.Res<Brush>("Line") }));
                     var grid = new Grid();
-                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_showSums ? 154 : 136) });
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_showSums ? 164 : 147) });
                     grid.ColumnDefinitions.Add(new ColumnDefinition { Width = _showSums ? new GridLength(227) : new GridLength(1, GridUnitType.Star) });
                     grid.ColumnDefinitions.Add(new ColumnDefinition { Width = _showSums ? new GridLength(1, GridUnitType.Star) : new GridLength(0) });
                     grid.Children.Add(new TextBlock { Text = rows[i].Name, Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 10, 0) });
-                    var now = new TextBlock { Style = Ui.Res<Style>("Body"), FontFamily = Ui.Res<FontFamily>("MonoFont"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 13, 0) };
+                    var now = new TextBlock { Style = Ui.Res<Style>("Body"), FontFamily = Ui.Res<FontFamily>("MonoFont"), TextWrapping = TextWrapping.NoWrap };
                     if (result)
                     {
                         now.FontWeight = FontWeights.SemiBold;
                         now.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
                     }
-                    Grid.SetColumn(now, 1);
-                    grid.Children.Add(now);
+                    var nowFit = new Viewbox { Child = now, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 6, 0) };
+                    Grid.SetColumn(nowFit, 1);
+                    grid.Children.Add(nowFit);
                     var formula = new TextBlock { Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0), Visibility = _showSums ? Visibility.Visible : Visibility.Collapsed };
                     Grid.SetColumn(formula, 2);
                     grid.Children.Add(formula);
@@ -1477,8 +1502,17 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
         yield return ("hud-cars", () => { if (S.Layout(ShownLayout) is { } l) PickCars(l, Preview.Race.Frame.Session.Player); return Task.CompletedTask; });
         yield return ("hud-cars-done", () => { _window.CloseModal(false); return Task.CompletedTask; });
         yield return ("hud-widgets", () => { _widgets?.Select("relative"); return Task.CompletedTask; });
+        yield return ("hud-boot", async () => { if (_window is MainWindow mw) mw.ShowBoot(true); await Task.Delay(300); });
+        yield return ("hud-lit", async () => { _widgets?.Select("relative"); await Task.Delay(400); if (_widgets is { } lw) await lw.LightFirstColumn(); await Task.Delay(200); });
         yield return ("hud-standings", () => { _widgets?.Select("standings"); return Task.CompletedTask; });
         yield return ("hud-map", () => { _widgets?.Select("map"); return Task.CompletedTask; });
+        yield return ("hud-custom", async () => { _widgets?.OpenCreator(); await Task.Delay(500); });
+        yield return ("hud-creator", async () => { _widgets?.OpenCreator(); if (ScreenshotRunner.Folder is { } folder) await WidgetCreatorWindow.ShootAsync(folder); });
+        yield return ("hud-spotlight", async () => { if (_window is MainWindow main) _ = WidgetCreatorSpotlight.Show(main, _app); await Task.Delay(1500); });
+        yield return ("hud-spotlight-look", async () => { WidgetCreatorSpotlight.ShowSlide(1); await Task.Delay(1000); });
+        yield return ("hud-spotlight-app-look", async () => { WidgetCreatorSpotlight.ShowSlide(2); await Task.Delay(1000); });
+        yield return ("hud-spotlight-notes", async () => { WidgetCreatorSpotlight.ShowSlide(3); await Task.Delay(1500); });
+        yield return ("hud-spotlight-closed", () => { _window.CloseModal(false); return Task.CompletedTask; });
         yield return ("hud-standings-every-column", () =>
         {
             var all = Core.SimRacing.Hud.Widgets.StandingsWidget.Options.First(o => o.Key == "columns").Choices!.Select(c => c.Id);
@@ -1582,6 +1616,14 @@ internal sealed class RaceHudSection : StackPanel, IScreenshotStates, IHudEditor
 
     public const string LayoutsAnchor = "simracing.hud.layouts", AlertsAnchor = "simracing.hud.alerts", FuelAnchor = "simracing.hud.fuelformulas", SettingsAnchor = "simracing.hud.settings", WebAnchor = "simracing.hud.web", VrAnchor = "simracing.hud.vr";
 
+    public void OpenCreator()
+    {
+        Finish();
+        if (_tab != WidgetsTab) SelectTab(WidgetsTab);
+        Finish();
+        _widgets?.OpenCreator();
+    }
+
     public bool ShowTabFor(string anchor)
     {
         int tab = anchor switch
@@ -1606,6 +1648,8 @@ internal sealed class PreviewSource
     private readonly TelemetryFrame _frame = new();
     private long _seq;
     private static Task<PreviewSource>? _warming;
+
+    public static void Warm(Func<RaceHudSettings> settings) => _warming ??= Task.Run(() => new PreviewSource(Simulation(settings)));
 
     public static PreviewSource Take(Func<RaceHudSettings> settings)
     {
@@ -1642,6 +1686,8 @@ internal sealed class PreviewSource
 
     public RaceState Race { get; private set; } = null!;
 
+    public Action<TelemetryFrame>? Shape { get; set; }
+
     public void Advance(HudHost? host)
     {
         if (host?.Race.Frame is { Status: SimStatus.Connected })
@@ -1650,6 +1696,7 @@ internal sealed class PreviewSource
             return;
         }
         _demo.Fill(_frame);
+        Shape?.Invoke(_frame);
         _frame.Sequence = ++_seq;
         Simulated.Update(_frame);
         Race = Simulated;
