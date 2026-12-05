@@ -1182,8 +1182,18 @@ internal sealed class HudHost : IDisposable
             VrToast("Couldn't recenter", "The headset's position wasn't available");
             return;
         }
-        VrToast("Recentered", null);
+        VrToast("Recentered", NoVrWidgetsReason());
         VrRedraw();
+    }
+
+    private string? NoVrWidgetsReason()
+    {
+        if (_layoutName.Length == 0) return "No layout is set for this car";
+        if (!HasVrCandidate()) return $"No widgets in “{_layoutName}” are set to show in VR";
+        if (!Settings.Enabled) return "iRacing Overlay is turned off";
+        if (_hidden) return "Widgets are hidden by keybind";
+        if (!ShowWhen(Race.Frame)) return Settings.ShowWhen == HudShowWhen.Connected ? "Widgets show once iRacing is connected" : "Widgets show once you're on track";
+        return null;
     }
 
     public void VrNext()

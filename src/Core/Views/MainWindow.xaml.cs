@@ -465,6 +465,13 @@ public partial class MainWindow : Window, IModalHost
             StartCrossfade(from, to);
         };
         CompositionTarget.Rendering += _pendingFade;
+        var stalled = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(Motion.PageFadeMs + 600) };
+        stalled.Tick += (_, _) =>
+        {
+            stalled.Stop();
+            if (ReferenceEquals(_arriving, to)) SettlePages();
+        };
+        stalled.Start();
     }
 
     private void StartCrossfade(FrameworkElement from, FrameworkElement to)

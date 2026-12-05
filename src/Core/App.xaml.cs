@@ -328,6 +328,12 @@ public partial class App : Application
     private void OnUiException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
+        if (RenderRecovery.IsRenderFailure(e.Exception) && !ScreenshotRunner.Active && !MonkeyRunner.Active && !ControlSweep.Active)
+        {
+            LogError(e.Exception);
+            RenderRecovery.Recover();
+            return;
+        }
         if (_starting && !ScreenshotRunner.Active && !MonkeyRunner.Active && !ControlSweep.Active && PerfProbe.File is null && !_trayWired && MainWindow is not { IsVisible: true })
         {
             LogError(e.Exception);
