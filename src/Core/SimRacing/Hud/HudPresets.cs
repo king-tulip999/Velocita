@@ -122,6 +122,7 @@ internal static class HudPresets
                 || a.Vr != b.Vr || Math.Abs(a.VrX - b.VrX) > 0.0005 || Math.Abs(a.VrY - b.VrY) > 0.0005
                 || Math.Abs(a.VrDistance - b.VrDistance) > 0.0005 || Math.Abs(a.VrWidth - b.VrWidth) > 0.0005 || Math.Abs(a.VrHeight - b.VrHeight) > 0.0005
                 || Math.Abs(a.VrTurn - b.VrTurn) > 0.05 || Math.Abs(a.VrTilt - b.VrTilt) > 0.05 || a.VrCurve != b.VrCurve || a.VrOnly != b.VrOnly || a.VrGroup != b.VrGroup
+                || a.ScreenGroup != b.ScreenGroup || a.KeepInFocus != b.KeepInFocus
                 || !a.Sessions.Order(StringComparer.OrdinalIgnoreCase).SequenceEqual(b.Sessions.Order(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)
                 || !SameOptions(a, b))
                 return false;

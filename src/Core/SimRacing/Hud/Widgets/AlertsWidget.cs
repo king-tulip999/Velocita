@@ -4,9 +4,9 @@ using Units = Core.Services.CapsUnits;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class AlertsWidget : HudWidget
+internal sealed partial class AlertsWidget : HudWidget
 {
-    public const string Headline = "headline", Stripes = "stripes", Log = "log";
+    public const string Headline = "headline", Stripes = "stripes", Log = "log", Banner = "banner", Glow = "glow", Icons = "icons";
     private const double EntranceSeconds = 0.38, PulseSeconds = 3;
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
@@ -14,11 +14,38 @@ internal sealed class AlertsWidget : HudWidget
         HudOption.Choice("style", "Style", Headline,
             new HudChoice(Headline, "Headline", "The most urgent alert large in its own color, the rest as tags under it, or stacked when there's room"),
             new HudChoice(Stripes, "Stripe stack", "One colored card per alert"),
-            new HudChoice(Log, "Race log", "Lap and age; cleared alerts stay dimmed")),
+            new HudChoice(Log, "Race log", "Lap and age; cleared alerts stay dimmed"),
+            new HudChoice(Banner, "Edge banner", "One long thin strip: make the widget wide and low and place it along a screen edge"),
+            new HudChoice(Glow, "Edge glow", "The widget's own edges glow in the alert color for warnings and critical alerts, with nothing in the middle. Size it to the screen or along an edge"),
+            new HudChoice(Icons, "Icon stack", "Only icons in a row, each with how many times it came up")),
         HudOption.Int("max", "Alerts at once", 3, 1, 8),
         HudOption.Bool("repeats", "Repeat count", true, "×2, ×3 on an alert raised again while it still shows"),
         HudOption.Bool("timeBar", "Time left bar", true),
+        HudOption.Set("urgent", "Always first", "", "These go before every other alert and push them off when there's no room", AlertChoices()),
+        HudOption.Set("quiet", "Stay quiet", "", "These never take the top spot and are the first left out when there's no room", AlertChoices()),
+        HudOption.Choice("flashSpeed", "Flash speed", "normal", new HudChoice("slow", "Slow"), new HudChoice("normal", "Normal"), new HudChoice("fast", "Fast")),
+        HudOption.Color("flashColor", "Flash color", "Alerts that stay until they're dealt with flash in this color. Empty: their own color. Night mode keeps its one color"),
+        ArriveChoice(),
     };
+
+    private double _flashPeriod = 1.4;
+    private Color? _flashColor;
+
+    private static HudChoice[] AlertChoices()
+    {
+        var list = new List<HudChoice>();
+        foreach (var (_, title, _, ids) in AlertCatalog.Groups)
+            foreach (var id in ids)
+                if (AlertCatalog.Find(id) is { } def) list.Add(new HudChoice(def.Id, def.Title, null, title));
+        return list.ToArray();
+    }
+
+    internal static int PriorityOf(string id, IReadOnlyList<string> urgent, IReadOnlyList<string> quiet)
+    {
+        for (int i = 0; i < urgent.Count; i++) if (urgent[i] == id) return 0;
+        for (int i = 0; i < quiet.Count; i++) if (quiet[i] == id) return 2;
+        return 1;
+    }
 
     private float _fade = 1, _bar = TimeBar;
     private bool _repeatCount = true, _timeLeft = true;
@@ -30,12 +57,25 @@ internal sealed class AlertsWidget : HudWidget
     public override void Draw(HudPainter p, HudView v)
     {
         var list = Merge(v.Race.Alerts.Visible(v.Now));
+        Prioritize(v.Options.Columns("urgent"), v.Options.Columns("quiet"));
         int max = v.Options.Int("max");
         string style = v.Options.Choice("style");
         _repeatCount = v.Options.Bool("repeats");
+        _flashPeriod = v.Options.Choice("flashSpeed") switch { "slow" => 2.2, "fast" => 0.8, _ => 1.4 };
+        _flashColor = v.Options.ColorOf("flashColor");
         _timeLeft = v.Options.Bool("timeBar");
+        TrackArrival(v, list);
         _bar = _timeLeft ? TimeBar : 0;
         float pad = 6 * p.Density;
+        if (style is Banner or Glow or Icons)
+        {
+            _fade = 1;
+            if (style == Banner) DrawBanner(p, v, list, max);
+            else if (style == Glow) DrawGlow(p, v, list);
+            else DrawIcons(p, v, list, max);
+            _fade = 1;
+            return;
+        }
         if (p.Terminal)
         {
             p.Need(p.Bounds.Width, TerminalHeight(p, max) + pad * 2);
@@ -123,7 +163,7 @@ internal sealed class AlertsWidget : HudWidget
         if (list.Count == 0)
         {
             p.Outline(block, p.P.LineStrong);
-            bool cursor = p.ReducedMotion || (long)(v.Now * 2) % 2 == 0;
+            bool cursor = p.NoFlash || (long)(v.Now * 2) % 2 == 0;
             p.Text(cursor ? "> all clear_" : "> all clear", bold, p.P.Faint, block.Inflated(-8 * d, 0), HAlign.Left, VAlign.Center, false);
             return used;
         }
@@ -171,6 +211,24 @@ internal sealed class AlertsWidget : HudWidget
         return _merged;
     }
 
+    private void Prioritize(IReadOnlyList<string> urgent, IReadOnlyList<string> quiet)
+    {
+        if (urgent.Count == 0 && quiet.Count == 0) return;
+        for (int i = 1; i < _merged.Count; i++)
+        {
+            var a = _merged[i];
+            int n = _repeats[i], rank = PriorityOf(a.Id, urgent, quiet), j = i - 1;
+            while (j >= 0 && PriorityOf(_merged[j].Id, urgent, quiet) > rank)
+            {
+                _merged[j + 1] = _merged[j];
+                _repeats[j + 1] = _repeats[j];
+                j--;
+            }
+            _merged[j + 1] = a;
+            _repeats[j + 1] = n;
+        }
+    }
+
     private static int IndexOf(List<HudAlert> list, string id)
     {
         for (int i = 0; i < list.Count; i++) if (list[i].Id == id) return i;
@@ -190,7 +248,7 @@ internal sealed class AlertsWidget : HudWidget
         _ => 0.16,
     };
 
-    private static (Color Edge, Color Text) Level(HudPainter p, HudAlert a) => a.Id switch
+    private (Color Edge, Color Text) Level(HudPainter p, HudAlert a) => a.Sticky && !p.P.Night && _flashColor is { } flash ? (flash, p.P.Heading) : a.Id switch
     {
         "flag.blue" => (HudPalette.FlagBlue, p.P.Text),
         "flag.yellow" => (HudPalette.FlagYellow, p.P.WarnText),
@@ -229,10 +287,11 @@ internal sealed class AlertsWidget : HudWidget
     }
 
     private static float Wave(HudPainter p, HudView v, double period, double delay = 0) =>
-        p.ReducedMotion ? 1 : (float)(0.5 - 0.5 * Math.Cos((v.Now - delay) * Math.PI * 2 / period));
+        p.NoFlash ? 1 : (float)(0.5 - 0.5 * Math.Cos((v.Now - delay) * Math.PI * 2 / period));
 
-    private static float Pulse(HudPainter p, HudView v, HudAlert a) =>
-        p.ReducedMotion || v.Now - a.RaisedAt > PulseSeconds || v.Now < a.RaisedAt ? 1 : 0.45f + 0.55f * (1 - Wave(p, v, 1.4, a.RaisedAt));
+    private float Pulse(HudPainter p, HudView v, HudAlert a) =>
+        p.NoFlash || v.Now - a.RaisedAt > PulseSeconds || v.Now < a.RaisedAt ? 1
+        : p.P.Night ? 0.7f + 0.3f * (1 - Wave(p, v, _flashPeriod, a.RaisedAt)) : 0.45f + 0.55f * (1 - Wave(p, v, _flashPeriod, a.RaisedAt));
 
     private static float Round(HudPainter p, float r) => p.Look.Corner > 0 ? r * p.Density : 0;
 
@@ -312,6 +371,7 @@ internal sealed class AlertsWidget : HudWidget
         _fade = Entrance(p, v, top);
         float radius = Round(p, 6);
         var card = new RectangleF(hero.X, hero.Y, hero.Width, hero.Height - _bar * d);
+        var arrived = Arrive(p, v, top, hero);
         CardBack(p, card, edge, top.Level, radius);
         var clip = p.ClipEnds(card, radius, true, true);
         Stripe(p, card, edge, 6 * d, top.Sticky ? Pulse(p, v, top) : 1);
@@ -341,6 +401,7 @@ internal sealed class AlertsWidget : HudWidget
         if (p.DisplaySize(top.Title, px).Width <= w) p.Display(top.Title, px, F(p.P.Heading), new RectangleF(x, y, w, cap), HAlign.Left, VAlign.Center);
         else p.Text(top.Title, p.Big, F(p.P.Heading), new RectangleF(x, y - 4 * d, w, cap + 8 * d), HAlign.Left, VAlign.Center);
         if (detail) p.Text(top.Detail!, DetailFont(p), F(p.P.Muted), new RectangleF(x, y + cap + 4 * d, w, p.LineHeight(DetailFont(p))), HAlign.Left, VAlign.Top);
+        Arrived(p, arrived);
         if (stack > 0) DrawStack(p, v, others, list, max);
         else if (chips) DrawTags(p, v, others, list, max);
         _fade = 1;
@@ -360,9 +421,11 @@ internal sealed class AlertsWidget : HudWidget
             if (cx + cw > r.Right + 0.5f) break;
             var (c, _) = Level(p, a);
             _fade = Entrance(p, v, a);
+            var arrived = Arrive(p, v, a, new RectangleF(cx, cy, cw, ch));
             p.Fill(new RectangleF(cx, cy, cw, ch), F(HudPalette.Alpha(c, p.P.Dark ? 46 : 38)), Round(p, 5));
             p.Dot(cx + 9 * d + 3 * d, cy + ch / 2, 3 * d, F(c));
             p.Text(title, chipFont, F(HudPalette.Mix(c, p.P.Heading, 0.45)), new RectangleF(cx + 9 * d + 6 * d + 6 * d, cy, cw - 21 * d, ch), HAlign.Left, VAlign.Center, false);
+            Arrived(p, arrived);
             cx += cw + 5 * d;
         }
         _fade = 1;
@@ -381,6 +444,7 @@ internal sealed class AlertsWidget : HudWidget
             var card = new RectangleF(r.X, y, r.Width, h);
             var (edge, text) = Level(p, a);
             _fade = Entrance(p, v, a);
+            var arrived = Arrive(p, v, a, card);
             float radius = Round(p, 6);
             p.Fill(card, F(p.Solid(p.Raised(p.P.Dark ? 0.035 : 0.03))), radius);
             var clip = p.ClipEnds(card, radius, true, true);
@@ -397,6 +461,7 @@ internal sealed class AlertsWidget : HudWidget
             float block = p.LineHeight(titleFont) + (detail ? p.LineHeight(detailFont) : 0), ty = card.Y + (h - block) / 2;
             p.Text(a.Title, titleFont, F(p.P.Heading), new RectangleF(x, ty, Math.Max(0, right - x), p.LineHeight(titleFont)), HAlign.Left, VAlign.Top);
             if (detail) p.Text(a.Detail!, detailFont, F(p.P.Muted), new RectangleF(x, ty + p.LineHeight(titleFont), Math.Max(0, right - x), p.LineHeight(detailFont)), HAlign.Left, VAlign.Top);
+            Arrived(p, arrived);
             y += h + 5 * d;
         }
         _fade = 1;
@@ -441,6 +506,7 @@ internal sealed class AlertsWidget : HudWidget
             var r = new RectangleF(area.X, area.Y + i * (rowH + gap), area.Width, Math.Min(rowH, area.Bottom - area.Y - i * (rowH + gap)));
             var (edge, text) = Level(p, a);
             _fade = Entrance(p, v, a);
+            var arrived = Arrive(p, v, a, r);
             float radius = Round(p, 6);
             CardBack(p, r, edge, a.Level, radius);
             var clip = p.ClipEnds(r, radius, true, true);
@@ -466,6 +532,7 @@ internal sealed class AlertsWidget : HudWidget
             float block = p.LineHeight(titleFont) + (detail ? p.LineHeight(detailFont) : 0), ty = r.Y + (r.Height - block) / 2;
             p.Text(a.Title, titleFont, F(p.P.Heading), new RectangleF(x, ty, Math.Max(0, right - x), p.LineHeight(titleFont)), HAlign.Left, VAlign.Top);
             if (detail) p.Text(a.Detail!, detailFont, F(p.P.Muted), new RectangleF(x, ty + p.LineHeight(titleFont), Math.Max(0, right - x), p.LineHeight(detailFont)), HAlign.Left, VAlign.Top);
+            Arrived(p, arrived);
         }
         _fade = 1;
         return rows * rowH + (rows - 1) * gap;
@@ -585,7 +652,7 @@ internal sealed class AlertsWidget : HudWidget
     }
 }
 
-internal static class AlertIcons
+internal static partial class AlertIcons
 {
     private static readonly PointF[] Octagon = { new(8.5f, 3), new(15.5f, 3), new(21, 8.5f), new(21, 15.5f), new(15.5f, 21), new(8.5f, 21), new(3, 15.5f), new(3, 8.5f) };
     private static readonly PointF[] Triangle = { new(12, 4), new(21, 20), new(3, 20) };

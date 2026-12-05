@@ -117,6 +117,7 @@ internal static class RaceFormat
             name = string.Join(' ', kept.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
         }
         var words = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (format == "code") return Code(words.Length == 0 ? name : words[^1]);
         if (words.Length < 2) return name;
         string first = words[0], last = string.Join(' ', words[1..]);
         return format switch
@@ -126,6 +127,19 @@ internal static class RaceFormat
             "first" => $"{first} {last[0]}.",
             _ => name,
         };
+    }
+
+    public static string Code(string word)
+    {
+        Span<char> code = stackalloc char[3];
+        int n = 0;
+        foreach (char c in word)
+        {
+            if (!char.IsLetter(c)) continue;
+            code[n++] = char.ToUpperInvariant(c);
+            if (n == code.Length) break;
+        }
+        return n == 0 ? word : new string(code[..n]);
     }
 
     public static string Delta(double? seconds) => Gap(seconds, seconds is { } s && Math.Abs(s) < 10 ? 3 : 1);

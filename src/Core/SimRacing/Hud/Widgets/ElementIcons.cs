@@ -148,6 +148,42 @@ internal static class ElementIcons
                 k.Ring(30, 15, 12, k.Mid, 1.5f); k.Lines(k.Accent, 2, 36, 9, 24, 21); k.Shape(k.Accent, 22, 23, 23, 17, 28, 22); break;
             case "weather":
                 k.Dot(24, 12, 6, k.Warn); k.Shape(k.Light, 18, 26, 44, 26, 46, 21, 41, 17, 34, 15, 28, 18, 20, 20); break;
+            case "image":
+                k.Box(14, 4, 32, 22, k.Dark, 2); k.Shape(k.Mid, 16, 24, 26, 12, 34, 24); k.Shape(k.Light, 28, 24, 36, 16, 44, 24); k.Dot(38, 10, 2.5f, k.Warn); break;
+            case "stopwatch":
+                k.Ring(30, 16, 10, k.Mid, 2); k.Box(28, 2, 4, 3, k.Mid, 1); k.Lines(k.Accent, 2, 30, 16, 30, 9); break;
+            case "countdown":
+                k.Ring(30, 15, 11, k.Dark, 3); k.P.G.DrawArc(k.P.FlatPen(k.Warn, 3), 19, 4, 22, 22, -90, 250); k.Word("3", 30, 15, 9, k.Light); break;
+            case "target":
+                k.Ring(30, 15, 11, k.Mid, 1.5f); k.Ring(30, 15, 6, k.Mid, 1.5f); k.Dot(30, 15, 2.5f, k.Good); k.Dot(37, 10, 2, k.Bad); break;
+            case "ghost":
+                k.Word("212", 18, 15, 10, k.Light); k.Word("214", 43, 15, 10, k.Purple); break;
+            case "badge":
+                k.Box(3, 9, 16, 12, k.Light, 2); k.Box(3, 9, 2, 12, k.Accent, 1); k.Box(22, 11, 16, 8, k.Blue, 4); k.Box(41, 11, 16, 8, k.Good, 2); break;
+            case "ticker":
+                k.Box(2, 10, 56, 10, k.Dark, 2); k.Box(4, 13, 8, 4, k.Light, 1); k.Box(16, 13, 18, 4, k.Light, 1); k.Box(39, 13, 16, 4, k.Mid, 1); break;
+            case "gauge":
+                k.P.G.DrawArc(k.P.FlatPen(k.Dark, 3), 16, 2, 28, 28, 135, 270); k.P.G.DrawArc(k.P.FlatPen(k.Accent, 3), 16, 2, 28, 28, 135, 170);
+                k.P.G.DrawArc(k.P.FlatPen(k.Bad, 3), 16, 2, 28, 28, 365, 40); k.Lines(k.Bad, 2, 30, 16, 37, 7); k.Dot(30, 16, 2.5f, k.Bad); break;
+            case "bar":
+                for (int i = 0; i < 8; i++) k.Box(4 + i * 6.6f, 11, 5, 8, i < 4 ? k.Good : i < 6 ? k.Warn : i < 7 ? k.Bad : k.Dark, 1);
+                break;
+            case "formula": k.Word("a+b", 30, 15, 12, k.Accent); break;
+            case "record":
+                k.Box(3, 8, 16, 14, k.Dark, 2); k.Box(22, 8, 16, 14, k.Dark, 2); k.Box(41, 8, 16, 14, k.Dark, 2);
+                k.Box(6, 13, 10, 4, k.Blue, 1); k.Box(25, 13, 10, 4, k.Light, 1); k.Box(44, 13, 10, 4, k.Warn, 1); break;
+            case "plot":
+                k.Lines(k.Accent, 2, 2, 20, 12, 12, 22, 16, 34, 6, 46, 12, 58, 8); k.Lines(k.Warn, 1.5f, 2, 26, 16, 22, 30, 25, 44, 19, 58, 22); break;
+            case "lapchart":
+                k.Lines(k.Purple, 1.5f, 2, 22, 10, 8, 20, 8, 26, 24, 38, 6, 50, 6, 56, 20); k.Lines(k.Accent, 2, 2, 23, 10, 10, 20, 10, 27, 25, 36, 9); k.Lines(k.Mid, 1, 36, 3, 36, 27); break;
+            case "histogram":
+                { float[] hs = { 4, 9, 16, 22, 14, 7, 3 }; for (int i = 0; i < hs.Length; i++) k.Box(6 + i * 7, 27 - hs[i], 6, hs[i], k.Accent, 1); }
+                break;
+            case "icon":
+                k.Shape(k.Warn, 30, 4, 43, 26, 17, 26); k.Lines(k.P.P.Bg, 2, 30, 11, 30, 19); k.Dot(30, 22.5f, 1.3f, k.P.P.Bg); break;
+            case "lights":
+                for (int i = 0; i < 8; i++) k.Dot(6 + i * 6.9f, 15, 2.8f, i < 5 ? k.Accent : k.Dark);
+                break;
             default: k.Box(10, 5, 40, 20, k.Dark, 4); break;
         }
     }

@@ -13,7 +13,7 @@ internal static class PitBoxEditor
             new("main", null, HudTab.Layout, true, O("style"), O("titleRow")),
             new("show", "Show", HudTab.Content, true,
                 O("chip") with { ShowIf = o => o.Bool("titleRow") },
-                O("verdict") with { ShowIf = Is(Widgets.PitBoxWidget.Summary, Widgets.PitBoxWidget.Countdown) },
+                O("verdict") with { ShowIf = Is(Widgets.PitBoxWidget.Summary, Widgets.PitBoxWidget.Countdown, Widgets.PitBoxWidget.Limiter, Widgets.PitBoxWidget.Lollipop) },
                 O("rejoin") with { ShowIf = Is(Widgets.PitBoxWidget.Summary, Widgets.PitBoxWidget.Stop) },
                 O("lane") with { ShowIf = Is(Widgets.PitBoxWidget.Countdown) },
                 O("numbers") with { ShowIf = o => o.Choice("style") == Widgets.PitBoxWidget.Lane || o.Choice("style") == Widgets.PitBoxWidget.Countdown && o.Bool("lane") },

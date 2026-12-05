@@ -4,7 +4,7 @@ internal sealed class FrameDecoder
 {
     private IReadOnlyDictionary<string, IrsdkVar> _vars = new Dictionary<string, IrsdkVar>();
     private IrsdkVar? _sessionNum, _sessionState, _sessionFlags, _sessionTime, _sessionTimeRemain, _sessionTimeTotal, _lapsRemain, _lapsRemainEx, _lapsTotal, _raceLaps;
-    private IrsdkVar? _camGroup, _camNumber, _replayTime, _replaySession, _replayEnd;
+    private IrsdkVar? _camGroup, _camNumber, _replayTime, _replaySession, _replayEnd, _timeOfDay;
     private IrsdkVar? _isOnTrack, _inGarage, _replay, _playerIdx, _camIdx, _onPitRoad, _surface, _playerPos, _playerClassPos;
     private IrsdkVar? _speed, _rpm, _gear, _throttle, _brake, _clutch, _steer, _steerMax, _throttleRaw, _brakeRaw, _clutchRaw;
     private IrsdkVar? _fuel, _fuelPct, _fuelPerHour, _lap, _lapCompleted, _lapPct, _lapDist, _lapCur, _lapLast, _lapBest;
@@ -26,7 +26,7 @@ internal sealed class FrameDecoder
         _vars = vars;
         IrsdkVar? V(string name) => vars.TryGetValue(name, out var v) ? v : null;
         _sessionNum = V("SessionNum"); _sessionState = V("SessionState"); _sessionFlags = V("SessionFlags");
-        _sessionTime = V("SessionTime"); _sessionTimeRemain = V("SessionTimeRemain"); _sessionTimeTotal = V("SessionTimeTotal");
+        _sessionTime = V("SessionTime"); _sessionTimeRemain = V("SessionTimeRemain"); _sessionTimeTotal = V("SessionTimeTotal"); _timeOfDay = V("SessionTimeOfDay");
         _lapsRemain = V("SessionLapsRemain"); _lapsRemainEx = V("SessionLapsRemainEx"); _lapsTotal = V("SessionLapsTotal"); _raceLaps = V("RaceLaps");
         _isOnTrack = V("IsOnTrack"); _inGarage = V("IsInGarage"); _replay = V("IsReplayPlaying");
         _camGroup = V("CamGroupNumber"); _camNumber = V("CamCameraNumber"); _replayTime = V("ReplaySessionTime"); _replaySession = V("ReplaySessionNum"); _replayEnd = V("ReplayFrameNumEnd");
@@ -88,6 +88,7 @@ internal sealed class FrameDecoder
         f.SessionTime = D(_sessionTime);
         f.SessionTimeRemain = D(_sessionTimeRemain) is >= 0 and < 604800 and var remain ? remain : null;
         f.SessionTimeTotal = D(_sessionTimeTotal) is > 0 and < 604800 and var total ? total : null;
+        f.SimTimeOfDay = D(_timeOfDay) is >= 0 and < 172800 and var clock ? clock : null;
         var lapsLeft = I(_lapsRemainEx) ?? I(_lapsRemain);
         f.SessionLapsRemain = lapsLeft is >= 0 and < 32767 ? lapsLeft : null;
         f.SessionLapsTotal = I(_lapsTotal) is > 0 and < 32767 and var lt ? lt : null;

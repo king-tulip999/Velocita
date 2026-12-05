@@ -40,6 +40,14 @@ internal static class LedBoard
         ['7'] = "abc", ['8'] = "abcdefg", ['9'] = "abcdfg", ['S'] = "afgcd", ['C'] = "afed", ['N'] = "febc", ['R'] = "afbge",
     };
 
+    public static string SevenSegments(char c) => c switch
+    {
+        '1' => "bc",
+        'N' => "ceg",
+        'R' => "eg",
+        _ => Segments.TryGetValue(c, out var s) ? s : "",
+    };
+
     public static bool CanShow(string text)
     {
         if (text.Length is < 1 or > 3) return false;

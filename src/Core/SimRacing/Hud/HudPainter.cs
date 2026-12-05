@@ -48,7 +48,7 @@ internal sealed class HudPalette
         set => Volatile.Write(ref _themeAccent, value?.ToArgb() ?? 0);
     }
 
-    public static HudPalette Of(HudAppearance look) => HudThemes.For(look);
+    public static HudPalette Of(HudAppearance look) => OverlayLooks.Adjust(HudThemes.For(look), look);
 
     public static HudPalette Default { get; } = new HudPalette
     {
@@ -93,6 +93,8 @@ internal sealed class HudPalette
         return Color.FromArgb(c.A, Byte(Channel(pp, q, h + 1 / 3f)), Byte(Channel(pp, q, h)), Byte(Channel(pp, q, h - 1 / 3f)));
     }
 
+    public HudPalette Copy() => (HudPalette)MemberwiseClone();
+
     public HudPalette Vivid()
     {
         var v = (HudPalette)MemberwiseClone();
@@ -113,7 +115,7 @@ internal sealed class HudPalette
     private static double Lin(int v) { double c = v / 255.0; return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4); }
 }
 
-internal sealed class HudPainter : IDisposable
+internal sealed partial class HudPainter : IDisposable
 {
     private const int MaxCached = 256;
     private readonly Dictionary<int, SolidBrush> _brushes = new();
@@ -176,12 +178,12 @@ internal sealed class HudPainter : IDisposable
             return _g;
         }
     }
-    public HudPalette P { get; private set; } = HudPalette.Default;
+    public HudPalette P { get; set; } = HudPalette.Default;
     public HudAppearance Look { get; private set; } = new();
     public RectangleF Bounds { get; private set; }
     public float Density { get; private set; } = 1;
     public bool Simulated { get; set; }
-    public bool ReducedMotion => Look.ReducedMotion;
+    public bool ReducedMotion => Look.ReducedMotion || _still;
 
     public List<(string Key, string Id, RectangleF Box)>? Items { get; set; }
 
@@ -189,7 +191,7 @@ internal sealed class HudPainter : IDisposable
 
     public void Arrange(HudView v, string group, RectangleF area, bool row, float gap, string[] ids, ReadOnlySpan<float> sizes, Span<RectangleF> boxes)
     {
-        HudArrange.Lay(area, row, gap, v.Options.Arranged(group, ids), sizes, boxes);
+        HudArrange.Lay(area, row, gap, v.Options.Arranged(group, ids), sizes, boxes, row && _style.Mirror, !row && TitleBelow ? Array.IndexOf(ids, "title") : -1);
         if (Items is null) return;
         for (int i = 0; i < ids.Length; i++)
             if (boxes[i].Width > 0 && boxes[i].Height > 0) Item(HudArrange.Prefix + group, ids[i], boxes[i]);
@@ -271,11 +273,11 @@ internal sealed class HudPainter : IDisposable
         if (Terminal) P = palette = VividOf(palette);
         _basePalette = palette;
         look = Terminal ? TerminalOf(look) : look.Corner == 0 ? ClassicOf(look) : look;
-        Look = look;
-        float textScale = look.FontScale / 100f;
-        if (Math.Abs(textScale - _textScale) > 0.001f) { ClearFonts(); _textScale = textScale; }
+        _frameLook = look;
+        _frameTextScale = look.FontScale / 100f * ReadableScaleOf(look);
+        _frameDensity = look.Density switch { HudDensity.Compact => 0.8f, HudDensity.Expanded => 1.25f, _ => 1f };
+        ApplyStyle();
         UseFace(look.Font);
-        Density = look.Density switch { HudDensity.Compact => 0.8f, HudDensity.Expanded => 1.25f, _ => 1f };
         _scale = scale > 0 ? scale : 1;
         Background = null;
         g.ResetTransform();
@@ -291,6 +293,7 @@ internal sealed class HudPainter : IDisposable
         _far = PointF.Empty;
         _insets.Clear();
         Needed = null;
+        DrewTitle = false;
         LeastHeight = 0;
         Spilled = false;
         DroppedParts = false;
@@ -305,6 +308,9 @@ internal sealed class HudPainter : IDisposable
         _sharp.Clear();
         Regions?.Clear();
         Overflow?.Clear();
+        Rolling = false;
+        RuleEdge = null;
+        _panelUnion = RectangleF.Empty;
     }
 
     private float _scale = 1;
@@ -336,8 +342,17 @@ internal sealed class HudPainter : IDisposable
 
     public void UseWidget(HudWidgetConfig config)
     {
-        P = _basePalette;
-        UseFace(Terminal ? HudFonts.Mono : config.Font ?? Look.Font);
+        var style = HudStyle.Of(config);
+        if (!ReferenceEquals(style, _style))
+        {
+            _style = style;
+            _caps.Clear();
+            _titles.Clear();
+        }
+        ApplyStyle();
+        P = StyledPalette(_basePalette);
+        UseFace(Terminal ? HudFonts.Mono : config.Font ?? _frameLook.Font);
+        UseExtraFaces(_style.LabelFont, _style.NumberFont);
     }
 
     public static bool TerminalLook { get; set; }
@@ -361,6 +376,7 @@ internal sealed class HudPainter : IDisposable
         t.Corner = 8;
         t.Outline = look.Outline;
         t.Font = look.Font;
+        look.CopyOverlayLooksTo(t);
         return t;
     }
 
@@ -378,6 +394,7 @@ internal sealed class HudPainter : IDisposable
         t.Corner = 0;
         t.Outline = false;
         t.Font = HudFonts.Mono;
+        look.CopyOverlayLooksTo(t);
         return t;
     }
 
@@ -478,9 +495,10 @@ internal sealed class HudPainter : IDisposable
         px = MathF.Round(px * 2) / 2;
         var key = (px, bold);
         if (_fonts.TryGetValue(key, out var f)) return f;
-        f = bold ? new Font(_face.Semibold, px * _textScale, _face.SemiboldStyle, GraphicsUnit.Pixel) : new Font(_face.Regular, px * _textScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        bool heavy = bold || Look.Readable;
+        f = heavy ? new Font(_face.Semibold, px * _textScale, _face.SemiboldStyle, GraphicsUnit.Pixel) : new Font(_face.Regular, px * _textScale, FontStyle.Regular, GraphicsUnit.Pixel);
         _fonts[key] = f;
-        _fontSpecs[f] = (px * _textScale, bold);
+        _fontSpecs[f] = (px * _textScale, heavy, _face.Text);
         return f;
     }
 
@@ -494,21 +512,26 @@ internal sealed class HudPainter : IDisposable
     {
         var key = (-px, false);
         if (_fonts.TryGetValue(key, out var f)) return f;
-        f = new Font(_face.Semibold, px * _textScale, _face.SemiboldStyle, GraphicsUnit.Pixel);
+        var face = _labelFace ?? _face;
+        f = new Font(face.Semibold, px * _textScale, face.SemiboldStyle, GraphicsUnit.Pixel);
         _fonts[key] = f;
-        _fontSpecs[f] = (px * _textScale, true);
+        _fontSpecs[f] = (px * _textScale, true, face.Text);
         return f;
     }
 
-    public string LabelText(string label) => Caps(label);
+    public string LabelText(string label) => StyledLabel(label, true);
 
-    private readonly Dictionary<string, string> _caps = new();
+    private readonly Dictionary<string, string> _caps = new(), _titles = new();
 
-    private string Caps(string label)
+    private string Caps(string label) => StyledLabel(label, false);
+
+    private string StyledLabel(string label, bool hidable)
     {
-        if (_caps.TryGetValue(label, out var c)) return c;
-        if (_caps.Count >= 512) _caps.Clear();
-        return _caps[label] = label.ToUpperInvariant();
+        SeenLabels?.Add(label);
+        var known = hidable ? _caps : _titles;
+        if (known.TryGetValue(label, out var c)) return c;
+        if (known.Count >= 512) known.Clear();
+        return known[label] = Cased(label, hidable);
     }
 
     private readonly Dictionary<Font, float> _ascents = new(ReferenceEqualityComparer.Instance);
@@ -564,12 +587,32 @@ internal sealed class HudPainter : IDisposable
         float lh = TextHeight(font);
         float top = v switch { VAlign.Center => box.Y + (box.Height - lh) / 2, VAlign.Bottom => box.Bottom - lh, _ => box.Y };
         if (top + _inset.Y < -0.5f || top + lh * 0.8f + _inset.Y > _layout.Height + 0.5f) Spilled = true;
+        if (_style.Digits == HudDigits.Segment && HudStyle.Segmentable(text))
+        {
+            SegmentText(text, font, color, box, h, top);
+            return;
+        }
+        if (_roll && RollOf(box.X, top, font, 0, text) is { Old: { } old } roll)
+        {
+            var clip = new RectangleF(box.X, top - 1, box.Width, lh + 2);
+            float k = roll.K;
+            TextRun(old, font, HudPalette.Alpha(color, (int)(color.A * (1 - k))), box, h, top - k * lh, lh, clip);
+            TextRun(text, font, HudPalette.Alpha(color, (int)(color.A * k)), box, h, top + (1 - k) * lh, lh, clip);
+            return;
+        }
+        TextRun(text, font, color, box, h, top, lh, null);
+    }
+
+    private void TextRun(string text, Font font, Color color, RectangleF box, HAlign h, float top, float lh, RectangleF? clip)
+    {
         if (SharpText.Available && _fontSpecs.TryGetValue(font, out var spec))
         {
             float x = h == HAlign.Left ? Snap(box.X) : box.X, right = h == HAlign.Right ? Snap(box.Right) : box.Right;
             var align = h switch { HAlign.Center => TextAlign.Center, HAlign.Right => TextAlign.Right, _ => TextAlign.Left };
             var at = new RectangleF((x + _inset.X) * _scale, (Snap(top) + _inset.Y) * _scale, (right - x) * _scale, (lh + 2) * _scale);
-            _sharp.Add(text, spec.Size * _scale, spec.Bold ? SharpText.Semibold : SharpText.Regular, color, at, align, face: _face.Text);
+            var cut = clip is { } c ? new RectangleF((c.X + _inset.X) * _scale, (c.Y + _inset.Y) * _scale, c.Width * _scale, c.Height * _scale) : RectangleF.Empty;
+            SharpRun(text, spec.Size * _scale, spec.Bold ? SharpText.Semibold : SharpText.Regular, color, at, align, FaceFor(text, spec.Face), clip: cut);
+            if (_style.Digits == HudDigits.Slashed && clip is null) SlashZeros(text, font, color, x, right, Snap(top), h);
             return;
         }
         var hint = PanelAlpha >= ClearTypeAlpha ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAlias;
@@ -577,7 +620,14 @@ internal sealed class HudPainter : IDisposable
         G.PixelOffsetMode = PixelOffsetMode.None;
         float left = h == HAlign.Left ? Snap(box.X) : box.X, width = box.Right - left;
         if (h == HAlign.Right) width = Snap(box.Right) - left;
+        GraphicsState? state = null;
+        if (clip is { } within)
+        {
+            state = G.Save();
+            G.IntersectClip(within);
+        }
         G.DrawString(text, font, Brush(color), new RectangleF(left, Snap(top), width, lh + 2), Format(h, VAlign.Top, false));
+        if (state is not null) G.Restore(state);
         G.PixelOffsetMode = PixelOffsetMode.Half;
     }
 
@@ -632,7 +682,7 @@ internal sealed class HudPainter : IDisposable
         var key = (font, text);
         if (_widths.TryGetValue(key, out var w)) return w;
         if (_widths.Count >= 2048) _widths.Clear();
-        if (_fontSpecs.TryGetValue(font, out var spec) && SharpText.Measure(text, spec.Size, spec.Bold ? SharpText.Semibold : SharpText.Regular, _face.Text) is var sharp and >= 0) return _widths[key] = sharp;
+        if (_fontSpecs.TryGetValue(font, out var spec) && SharpText.Measure(text, spec.Size, spec.Bold ? SharpText.Semibold : SharpText.Regular, FaceFor(text, spec.Face)) is var sharp and >= 0) return _widths[key] = sharp;
         w = _measure.MeasureString(text, font, PointF.Empty, Format(HAlign.Left, VAlign.Top, false)).Width;
         return _widths[key] = w;
     }
@@ -651,33 +701,40 @@ internal sealed class HudPainter : IDisposable
         if (r.Width <= 1 || r.Height <= 1) return;
         float bottom = r.Bottom + _inset.Y;
         _panelBottom = Math.Max(_panelBottom, bottom);
+        var absolute = new RectangleF(r.X + _inset.X, r.Y + _inset.Y, r.Width, r.Height);
+        _panelUnion = _panelUnion.IsEmpty ? absolute : RectangleF.Union(_panelUnion, absolute);
         if (FillHeight && _lastPanelBottom > 0 && Math.Abs(bottom - _lastPanelBottom) < 1 && Bounds.Bottom - r.Bottom > 1)
             r = RectangleF.FromLTRB(r.Left, r.Top, r.Right, Bounds.Bottom);
-        if (Terminal)
+        bool own = OwnFill;
+        if (Terminal && !ShapedInTerminal)
         {
-            if (alpha > 0) FillFresh(Brush(HudPalette.Alpha(PanelColor, alpha)), r);
-            PanelEdge(r);
+            if (alpha > 0) FillFresh(own ? StyleBrush(r, alpha) : Brush(HudPalette.Alpha(PanelColor, alpha)), r);
+            if (_style.Border == HudBorder.Default) PanelEdge(r);
+            else StyleBorder(r, 0);
             return;
         }
-        if (radius <= 0.5f)
+        bool lined = Look.Outline && _style.Border == HudBorder.Default && !_skipOutline;
+        if (radius <= 0.5f && !_cut)
         {
-            if (alpha > 0) FillFresh(PanelBrush(r.Y, r.Height, alpha), r);
-            if (Look.Outline) _panels.Add((new RectangleF(r.X + _inset.X, r.Y + _inset.Y, r.Width, r.Height), HudPalette.Alpha(P.LineStrong, Math.Max(60, alpha * 2 / 3))));
+            if (alpha > 0) FillFresh(own ? StyleBrush(r, alpha) : PanelBrush(r.Y, r.Height, alpha), r);
+            if (lined) _panels.Add((new RectangleF(r.X + _inset.X, r.Y + _inset.Y, r.Width, r.Height), HudPalette.Alpha(P.LineStrong, Math.Max(60, alpha * 2 / 3))));
             PanelSheen(r, alpha, 0);
+            StyleBorder(r, 0);
             return;
         }
         var shape = new SizeF(r.Width - 1, r.Height - 1);
-        var path = Shape(shape, radius);
+        var path = Shape(shape, radius, _cut);
         float ox = r.X + 0.5f, oy = r.Y + 0.5f;
         G.TranslateTransform(ox, oy);
-        Color? outline = Look.Outline ? HudPalette.Alpha(P.LineStrong, Math.Max(60, alpha * 2 / 3)) : null;
-        if (!StampPanel(path, shape, radius, alpha, outline))
+        Color? outline = lined ? HudPalette.Alpha(P.LineStrong, Math.Max(60, alpha * 2 / 3)) : null;
+        if (own || !StampPanel(path, shape, _cut ? -radius : radius, alpha, outline))
         {
-            if (alpha > 0) G.FillPath(PanelBrush(0, shape.Height, alpha), path);
+            if (alpha > 0) G.FillPath(own ? StyleBrush(new RectangleF(0, 0, shape.Width, shape.Height), alpha) : PanelBrush(0, shape.Height, alpha), path);
             if (outline is { } line) G.DrawPath(Pen(line, 1), path);
         }
         G.TranslateTransform(-ox, -oy);
         PanelSheen(r, alpha, radius);
+        StyleBorder(r, radius);
     }
 
     private readonly record struct StampKey(float W, float H, float Radius, int Alpha, int Top, int Bottom, int Outline, float Scale, float X, float Y);
@@ -859,13 +916,14 @@ internal sealed class HudPainter : IDisposable
         {
             float size = spec.Size * _scale;
             int weight = spec.Bold ? SharpText.Semibold : SharpText.Regular;
-            if (SharpText.Ink(text, size, weight, _face.Text) is { } ink)
+            var face = FaceFor(text, spec.Face);
+            if (_style.Digits != HudDigits.Segment && SharpText.Ink(text, size, weight, face) is { } ink)
             {
                 float bx = (box.X + _inset.X) * _scale, by = (box.Y + _inset.Y) * _scale, bw = box.Width * _scale, bh = box.Height * _scale;
                 float left = MathF.Round(bx + (bw - (ink.Right - ink.Left)) / 2 - ink.Left);
                 float baseline = MathF.Round(by + (bh - (ink.Bottom - ink.Top)) / 2 - ink.Top + ink.Baseline);
                 var at = new RectangleF(left, baseline - ink.Baseline, ink.Right + 4, ink.Bottom + 2);
-                _sharp.Add(text, size, weight, color, at, TextAlign.Left, crisp: true, face: _face.Text);
+                SharpRun(text, size, weight, color, at, TextAlign.Left, face, true);
                 return;
             }
         }
@@ -885,13 +943,16 @@ internal sealed class HudPainter : IDisposable
 
     private readonly Dictionary<(float, float, float), GraphicsPath> _shapes = new();
 
-    private GraphicsPath Shape(SizeF size, float radius)
+    private GraphicsPath Shape(SizeF size, float radius, bool cut = false)
     {
-        if (Terminal) radius = 0;
-        var key = (MathF.Round(size.Width, 1), MathF.Round(size.Height, 1), MathF.Round(radius, 1));
+        if (Terminal && !ShapedInTerminal) radius = 0;
+        if (radius <= 0.5f) cut = false;
+        var key = (MathF.Round(size.Width, 1), MathF.Round(size.Height, 1), MathF.Round(cut ? -radius : radius, 1));
         if (_shapes.TryGetValue(key, out var path)) return path;
         if (_shapes.Count >= MaxCached) { foreach (var s in _shapes.Values) s.Dispose(); _shapes.Clear(); }
-        return _shapes[key] = Rounded(new RectangleF(0, 0, key.Item1, key.Item2), Math.Min(key.Item3, Math.Min(key.Item1, key.Item2) / 2));
+        var box = new RectangleF(0, 0, key.Item1, key.Item2);
+        float r = Math.Min(Math.Abs(key.Item3), Math.Min(key.Item1, key.Item2) / 2);
+        return _shapes[key] = cut ? Chamfered(box, r * CutShare) : Rounded(box, r);
     }
 
     private readonly Dictionary<(float, float, float, bool, bool), GraphicsPath> _ends = new();
@@ -899,15 +960,18 @@ internal sealed class HudPainter : IDisposable
     public GraphicsState? ClipEnds(RectangleF r, float radius, bool top, bool bottom)
     {
         if (radius <= 0.5f || !top && !bottom || r.Width <= 0 || r.Height <= 0) return null;
-        var key = (MathF.Round(r.Width, 1), MathF.Round(r.Height, 1), MathF.Round(Math.Min(radius, Math.Min(r.Width, r.Height) / 2), 1), top, bottom);
+        float fit = MathF.Round(Math.Min(radius, Math.Min(r.Width, r.Height) / 2), 1);
+        var key = (MathF.Round(r.Width, 1), MathF.Round(r.Height, 1), _cut ? -fit : fit, top, bottom);
         if (!_ends.TryGetValue(key, out var path))
         {
             if (_ends.Count >= MaxCached) { foreach (var e in _ends.Values) e.Dispose(); _ends.Clear(); }
-            float w = key.Item1, h = key.Item2, d = key.Item3 * 2;
+            float w = key.Item1, h = key.Item2, d = fit * 2, c = fit * CutShare;
             path = new GraphicsPath();
-            if (top) { path.AddArc(0, 0, d, d, 180, 90); path.AddArc(w - d, 0, d, d, 270, 90); }
+            if (top && _cut) { path.AddLine(0, c, c, 0); path.AddLine(w - c, 0, w, c); }
+            else if (top) { path.AddArc(0, 0, d, d, 180, 90); path.AddArc(w - d, 0, d, d, 270, 90); }
             else { path.AddLine(0, 0, w, 0); }
-            if (bottom) { path.AddArc(w - d, h - d, d, d, 0, 90); path.AddArc(0, h - d, d, d, 90, 90); }
+            if (bottom && _cut) { path.AddLine(w, h - c, w - c, h); path.AddLine(c, h, 0, h - c); }
+            else if (bottom) { path.AddArc(w - d, h - d, d, d, 0, 90); path.AddArc(0, h - d, d, d, 90, 90); }
             else { path.AddLine(w, h, 0, h); }
             path.CloseFigure();
             _ends[key] = path;
@@ -1233,17 +1297,26 @@ internal sealed class HudPainter : IDisposable
 
     public void TitleBar(RectangleF r, string title, string? right = null, Color? rightColor = null)
     {
+        int? body = Background;
+        if (_style.HeaderOpacity is { } head) Background = head;
         Panel(r);
+        Background = body;
         TitleRow(r, title, right, rightColor);
     }
 
-    public void TitleText(RectangleF r, string title, string? right = null, Color? rightColor = null) => TitleRow(r, title, right, rightColor);
+    public void TitleText(RectangleF r, string title, string? right = null, Color? rightColor = null)
+    {
+        _bandBelow = r.Y > 1 && r.Bottom >= Bounds.Bottom - 1;
+        TitleRow(r, title, right, rightColor);
+        _bandBelow = false;
+    }
 
     public void Seam(RectangleF panel, float y) => Line(panel.X + 1, y, panel.Right - 1, y, HudPalette.Alpha(P.LineStrong, 160), 1);
 
     private void TitleRow(RectangleF r, string title, string? right, Color? rightColor)
     {
         TitleBand(r);
+        DrewTitle = true;
         var inner = r.Inflated(-8 * Density, 0);
         var font = LabelFont(11f);
         if (Terminal) { TerminalTitle(r, inner, font, title, right, rightColor); return; }
@@ -1272,9 +1345,9 @@ internal sealed class HudPainter : IDisposable
 
     public void TitleBand(RectangleF r)
     {
-        if (Terminal) { if (PanelAlpha >= 40) Line(r.X, r.Bottom - 0.5f, r.Right, r.Bottom - 0.5f, HudPalette.Alpha(P.LineStrong, 200), 1); return; }
+        if (Terminal) { if (PanelAlpha >= 40) Line(r.X, _bandBelow ? r.Y + 0.5f : r.Bottom - 0.5f, r.Right, _bandBelow ? r.Y + 0.5f : r.Bottom - 0.5f, HudPalette.Alpha(P.LineStrong, 200), 1); return; }
         if (PanelAlpha < 40 || r.Width < 40) return;
-        var state = ClipEnds(r, Look.Corner, true, false);
+        var state = ClipEnds(r, Look.Corner, !_bandBelow, _bandBelow);
         float w = MathF.Round(r.Width * 0.5f);
         Gradient(new RectangleF(r.X, r.Y, w, r.Height), HudPalette.Alpha(P.Accent, P.Dark ? 44 : 30), HudPalette.Alpha(P.Accent, 0));
         Unclip(state);
@@ -1282,10 +1355,13 @@ internal sealed class HudPainter : IDisposable
 
     public bool TitleRowShown { get; set; } = true;
 
+    public bool DrewTitle { get; private set; }
+
     public RectangleF HeaderBody()
     {
         float pillH = PillHeight, padH = 8 * Density;
         if (!TitleRowShown) return Bounds.Inflated(-padH, -6 * Density);
+        if (TitleBelow) return new RectangleF(0, 0, Bounds.Width, Bounds.Height - pillH - 1).Inflated(-padH, -6 * Density);
         return new RectangleF(0, pillH + 1, Bounds.Width, Bounds.Height - pillH - 1).Inflated(-padH, -6 * Density);
     }
 
@@ -1293,15 +1369,20 @@ internal sealed class HudPainter : IDisposable
     {
         float pillH = PillHeight;
         var body = HeaderBody();
+        bool below = TitleBelow;
+        var panel = Bounds;
         if (!float.IsNaN(bodyHeight) && bodyHeight < body.Height)
         {
             body.Height = Math.Max(0, bodyHeight);
-            Panel(RectangleF.FromLTRB(Bounds.X, Bounds.Y, Bounds.Right, MathF.Ceiling(body.Bottom + 6 * Density)));
+            panel = RectangleF.FromLTRB(Bounds.X, Bounds.Y, Bounds.Right, MathF.Ceiling(body.Bottom + 6 * Density + (below ? pillH + 1 : 0)));
         }
-        else Panel(Bounds);
+        float titleTop = below ? panel.Bottom - pillH : 0;
+        TitledPanel(panel, TitleRowShown ? new RectangleF(0, titleTop, Bounds.Width, pillH) : RectangleF.Empty);
         if (!TitleRowShown) return body;
-        TitleRow(new RectangleF(0, 0, Bounds.Width, pillH), title, right, rightColor);
-        Seam(Bounds, pillH);
+        _bandBelow = below;
+        TitleRow(new RectangleF(0, titleTop, Bounds.Width, pillH), title, right, rightColor);
+        _bandBelow = false;
+        Seam(Bounds, below ? titleTop : pillH);
         return body;
     }
 
@@ -1355,6 +1436,7 @@ internal sealed class HudPainter : IDisposable
         _ascents.Clear();
         _widths.Clear();
         _widest.Clear();
+        _zeros.Clear();
     }
 
     public void Slant(RectangleF r, Color c, params float[] xy)
@@ -1383,7 +1465,8 @@ internal sealed class HudPainter : IDisposable
         if (_display.TryGetValue(key, out var known)) return known;
         if (_display.Count >= MaxCached) { foreach (var x in _display.Values) x.Path.Dispose(); _display.Clear(); }
         var path = new GraphicsPath(FillMode.Winding);
-        path.AddString(text, _face.DisplayFamily, (int)_face.DisplayStyle, px, PointF.Empty, StringFormat.GenericTypographic);
+        var face = _numberFace is { } numbers && HudStyle.NumberLike(text) ? numbers : _face;
+        path.AddString(text, face.DisplayFamily, (int)face.DisplayStyle, px, PointF.Empty, StringFormat.GenericTypographic);
         var box = path.GetBounds();
         if (box.Width <= 0 || box.Height <= 0) box = new RectangleF(0, 0, Math.Max(1, text.Length * px * 0.5f), px * 0.7f);
         return _display[key] = (path, box);
@@ -1397,9 +1480,128 @@ internal sealed class HudPainter : IDisposable
         var (path, bounds) = DisplayPath(text, px);
         float x = h switch { HAlign.Center => box.X + (box.Width - bounds.Width) / 2, HAlign.Right => box.Right - bounds.Width, _ => box.X } - bounds.X;
         float y = v switch { VAlign.Center => box.Y + (box.Height - bounds.Height) / 2, VAlign.Bottom => box.Bottom - bounds.Height, _ => box.Y } - bounds.Y;
+        if (_style.Digits == HudDigits.Segment && HudStyle.Segmentable(text))
+        {
+            SegmentBox(text, new RectangleF(x + bounds.X, y + bounds.Y, bounds.Width, bounds.Height), c);
+            return;
+        }
+        if (_roll && RollOf(box.X, box.Y, null, px, text) is { Old: { } old } roll)
+        {
+            float k = roll.K, tall = bounds.Height + 4;
+            var state = G.Save();
+            G.IntersectClip(new RectangleF(box.X, y + bounds.Y - 2, box.Width, tall));
+            var (oldPath, oldBounds) = DisplayPath(old, px);
+            float ox = h switch { HAlign.Center => box.X + (box.Width - oldBounds.Width) / 2, HAlign.Right => box.Right - oldBounds.Width, _ => box.X } - oldBounds.X;
+            float oy = y + bounds.Y - oldBounds.Y - k * tall;
+            G.TranslateTransform(ox, oy);
+            G.FillPath(Brush(HudPalette.Alpha(c, (int)(c.A * (1 - k)))), oldPath);
+            G.TranslateTransform(-ox, -oy);
+            float ny = y + (1 - k) * tall;
+            G.TranslateTransform(x, ny);
+            G.FillPath(Brush(HudPalette.Alpha(c, (int)(c.A * k))), path);
+            G.TranslateTransform(-x, -ny);
+            G.Restore(state);
+            return;
+        }
+        if (_style.Effect != HudTextEffect.None) PathEffect(path, x, y, c);
         G.TranslateTransform(x, y);
         G.FillPath(Brush(c), path);
         G.TranslateTransform(-x, -y);
+    }
+
+    private sealed class RollState
+    {
+        public string Text = "";
+        public string? Old;
+        public long At, Since;
+    }
+
+    private const int RollMs = 320, SteadyMs = 450, MaxRolls = 256;
+    private readonly Dictionary<(int X, int Y, Font? Font, float Px), RollState> _rolls = new();
+    private bool _still, _roll;
+
+    public bool Rolling { get; private set; }
+
+    public void UseMotion(HudWidgetConfig config)
+    {
+        _still = config.Still;
+        _roll = config.Roll;
+    }
+
+    public void CopyMotion(HudPainter from)
+    {
+        _still = from._still;
+        _roll = from._roll;
+    }
+
+    private static bool HasDigit(string text)
+    {
+        foreach (char ch in text)
+            if (ch is >= '0' and <= '9') return true;
+        return false;
+    }
+
+    private (string? Old, float K) RollOf(float x, float y, Font? font, float px, string text)
+    {
+        if (ReducedMotion || !HasDigit(text)) return (null, 1);
+        var key = ((int)MathF.Round(x + _inset.X), (int)MathF.Round(y + _inset.Y), font, px);
+        long now = Environment.TickCount64;
+        if (!_rolls.TryGetValue(key, out var r))
+        {
+            if (_rolls.Count >= MaxRolls) _rolls.Clear();
+            _rolls[key] = new RollState { Text = text, Since = now };
+            return (null, 1);
+        }
+        if (!string.Equals(r.Text, text, StringComparison.Ordinal))
+        {
+            r.Old = now - r.Since >= SteadyMs ? r.Text : null;
+            r.At = now;
+            r.Text = text;
+            r.Since = now;
+        }
+        if (r.Old is null) return (null, 1);
+        double t = (now - r.At) / (double)RollMs;
+        if (t >= 1)
+        {
+            r.Old = null;
+            return (null, 1);
+        }
+        Rolling = true;
+        return (r.Old, Math.Min(1f, HudMotion.EaseOut(t, Look.MotionFeel)));
+    }
+
+    private readonly Dictionary<(HudPalette Basis, int Text, int Surface), HudPalette> _ruled = new();
+
+    public HudPalette Ruled(HudPalette basis, Color? text, Color? surface)
+    {
+        var key = (basis, text?.ToArgb() ?? 0, surface?.ToArgb() ?? 0);
+        if (_ruled.TryGetValue(key, out var known)) return known;
+        if (_ruled.Count >= 16) _ruled.Clear();
+        var ruled = basis.Copy();
+        if (text is { } t)
+        {
+            ruled.Text = t;
+            ruled.Heading = t;
+        }
+        if (surface is { } back) ruled.Surface = back;
+        return _ruled[key] = ruled;
+    }
+
+    public Color? RuleEdge { get; set; }
+
+    private RectangleF _panelUnion;
+
+    public RectangleF PanelBox() => _panelUnion.Width > 1 && _panelUnion.Height > 1
+        ? new RectangleF(_panelUnion.X - _inset.X, _panelUnion.Y - _inset.Y, _panelUnion.Width, _panelUnion.Height)
+        : Bounds;
+
+    public void RuleBorder()
+    {
+        if (RuleEdge is not { } c) return;
+        var r = PanelBox();
+        float w = 2;
+        Outline(new RectangleF(r.X + w / 2, r.Y + w / 2, r.Width - w, r.Height - w), c, w, Look.Corner);
+        RuleEdge = null;
     }
 
     private static readonly ImageAttributes Faded = FadedAttributes();
@@ -1442,6 +1644,7 @@ internal sealed class HudPainter : IDisposable
         foreach (var s in _shapes.Values) s.Dispose();
         foreach (var e in _ends.Values) e.Dispose();
         foreach (var g in _gradients.Values) g.Dispose();
+        DisposeStyle();
         _measure.Dispose();
         _measureBitmap.Dispose();
         _sharp.Dispose();
@@ -1450,7 +1653,7 @@ internal sealed class HudPainter : IDisposable
     public void ReleaseText() => _sharp.Dispose();
 
     private readonly SharpText _sharp = new();
-    private readonly Dictionary<Font, (float Size, bool Bold)> _fontSpecs = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Font, (float Size, bool Bold, TextFace Face)> _fontSpecs = new(ReferenceEqualityComparer.Instance);
 
     public void End(IntPtr dc, Size size)
     {

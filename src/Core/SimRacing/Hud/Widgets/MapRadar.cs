@@ -22,7 +22,7 @@ internal sealed partial class MapWidget
             return 0;
         }
         double range = v.Options.Number("radarRange"), at = v.Options.Number("radarAt");
-        bool snap = p.IsPreview || p.ReducedMotion;
+        bool snap = p.ReducedMotion;
         _around.Build(v.Frame, map, Math.Max(range, at) * RadarAroundDraw.ArrowReach, true, true, v.Race.Radar.CarLength, v.Now, snap);
         long now = Stopwatch.GetTimestamp();
         double dt = _radarAt == 0 ? 0 : Math.Min(0.5, Stopwatch.GetElapsedTime(_radarAt, now).TotalSeconds);
@@ -69,7 +69,8 @@ internal sealed partial class MapWidget
         {
             var at = _view.ToScreen(b.World);
             double dist = TrackMap.Distance(at, me) / ppm;
-            var color = v.Options.ColorOf("carColor") is { } picked && b.Side == 0 ? picked : RadarAroundDraw.CarColor(p, f, b.CarIdx, b.Side, dist, range, byClass);
+            var color = b.Side == 0 && f.Session.ByCar.TryGetValue(b.CarIdx, out var driver) && _colors.Rule(v, b.CarIdx, driver, f.CarLapDistPct[b.CarIdx], f.CarOnPitRoad[b.CarIdx]) is { } rule ? rule
+                : v.Options.ColorOf("carColor") is { } picked && b.Side == 0 ? picked : RadarAroundDraw.CarColor(p, f, b.CarIdx, b.Side, dist, range, byClass);
             RadarAroundDraw.Car(p, at.X, at.Y, RadarAroundDraw.ScreenDegrees(b.Heading, _view.Angle), carLen, carWid, color, edge);
             Avoid(at.X, at.Y, carLen / 2, carLen / 2);
             if (b.OffTrack) RadarAroundDraw.OffRing(p, at.X, at.Y, Math.Max(carLen * 0.6f, 8 * d));

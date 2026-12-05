@@ -18,5 +18,5 @@ internal sealed partial class InputsWidget
 
     private static float Round(HudPainter p, float max) => Math.Max(0, Math.Min(p.Look.Corner, max));
 
-    internal static SizeF BareSize(Shows on) => new(on.TraceGraph ? DialTraceW : 60, DialRow);
+    internal static SizeF BareSize(Shows on, string steerTrace = InputsOptions.SteerOver) => new(on.TraceGraph ? DialTraceW + SteerExtraW(on, steerTrace) : 60, DialRow);
 }

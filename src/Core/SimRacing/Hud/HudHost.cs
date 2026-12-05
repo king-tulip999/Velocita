@@ -72,6 +72,11 @@ internal sealed class HudHost : IDisposable
         public bool BandTop;
         public bool DragBandTop;
         public SizeF Fit;
+        public long EnterAt, ExitAt, QuietSince, IdleAt;
+        public bool Exiting;
+        public float Idle = 1;
+        public Bitmap? Kept;
+        public Graphics? KeptGraphics;
     }
 
     private readonly record struct WidgetPlace(string Id, string Monitor, HudAnchor Anchor, double X, double Y, double W, double H, double Scale, double ScreenHeight);
@@ -310,6 +315,7 @@ internal sealed class HudHost : IDisposable
 
     public void SettingsChanged(bool save = true)
     {
+        _monitors = null;
         SyncNight(HudNight.IsNight(Settings, Race.Frame), force: true);
         _webDirty = true;
         if (_web is { Running: true } web) web.ThemeCss = HudWebRenderer.ThemeCss(CurrentPalette());
@@ -367,6 +373,28 @@ internal sealed class HudHost : IDisposable
     }
 
     public bool HiddenByKeybind(HudWidgetConfig widget) => !string.IsNullOrWhiteSpace(widget.Hotkey) && _hiddenWidgets.Contains(widget);
+
+    private long _focusUntil;
+    private bool _focusShown;
+
+    public bool Focusing => _focusUntil > Stopwatch.GetTimestamp();
+
+    public void ToggleFocus()
+    {
+        _focusUntil = Focusing ? 0 : Stopwatch.GetTimestamp() + (long)(Settings.FocusSeconds * (double)Stopwatch.Frequency);
+        if (_vr.Showing) VrToast(Focusing ? "Focus" : "Focus ended", Focusing ? $"{Settings.FocusSeconds} {CapsUnits.S}" : null);
+        foreach (var s in _slots.Values) s.Dirty = true;
+        Refresh();
+    }
+
+    public void PickLayout(string name)
+    {
+        if (Settings.Layout(name) is not { } layout) return;
+        UseLayout(layout.Name);
+        if (_editor is not null) _editorDirty = true;
+        else if (_vr.Showing) ShowLayoutMenu();
+        if (!AppIdentity.SimHub || !_vr.Showing) _app.Notify("iRacing Overlay layout applied", layout.Name, NoticeKind.Success);
+    }
 
     public void SetPreview(bool on)
     {
@@ -506,6 +534,7 @@ internal sealed class HudHost : IDisposable
         bool connected = f.Status == SimStatus.Connected;
         var key = (connected, connected ? f.SessionKind : SessionKind.Other, player?.CarPath, f.Session.TrackId, f.SessionNum);
         if (!f.Simulated) SaveClassNames();
+        OverlayLooks.DrivingClass = connected || f.Simulated ? player?.ClassName : null;
         if (!force && key == _sessionKey) return;
         string session = connected ? f.SessionKind.ToString() : "";
         if (key != _sessionKey)
@@ -513,6 +542,7 @@ internal sealed class HudHost : IDisposable
             _pickedByHand = false;
             if (session.Length > 0 && !f.Simulated && Settings.Remember(player?.ClassName, player?.CarName, f.Session.TrackDisplayName))
                 Save();
+            if (connected && !f.Simulated && SwapCarLooks(Widgets.RpmMemory.CarOf(f))) Save();
         }
         _sessionKey = key;
         HudLayout? layout;
@@ -524,7 +554,9 @@ internal sealed class HudHost : IDisposable
                 PickedForCar = Settings.LayoutForCar(player?.CarName ?? "") == layout ? player?.CarName
                     : Settings.LayoutForClass(player?.CarName ?? "", player?.ClassName ?? "") is { } byClass && byClass.Layout == layout ? $"the {byClass.Class} class" : null;
         }
-        else layout = Settings.Layout(Settings.ActiveLayout) ?? Settings.Layouts.FirstOrDefault();
+        else layout = null;
+        if (layout is null && (session.Length == 0 || f.Simulated || _pickedByHand || AppIdentity.SimHub))
+            layout = Settings.Layout(Settings.ActiveLayout) ?? Settings.Layouts.FirstOrDefault();
         if (_showAll is not null) layout = _showAll;
         string name = layout?.Name ?? "";
         if (!force && name == _layoutName) return;
@@ -535,6 +567,15 @@ internal sealed class HudHost : IDisposable
         Sync(layout);
         if (pickedForCar && _editor is null && _vr.Showing) ShowLayoutMenu("Picked for this car");
         if (changed) Changed?.Invoke();
+    }
+
+    private bool SwapCarLooks(string car)
+    {
+        if (car.Length == 0) return false;
+        bool changed = false;
+        foreach (var layout in Settings.Layouts)
+            foreach (var w in layout.Widgets) changed |= Widgets.RpmMemory.Swap(w, car);
+        return changed;
     }
 
     private void Sync(HudLayout? layout)
@@ -595,15 +636,21 @@ internal sealed class HudHost : IDisposable
         int fastest = 0;
         bool anyShown = false;
         long now = Stopwatch.GetTimestamp();
+        bool focusing = _focusUntil > now;
+        if (focusing != _focusShown)
+        {
+            _focusShown = focusing;
+            foreach (var x in _slots.Values) x.Dirty = true;
+        }
         foreach (var s in _slots.Values)
         {
             bool forced = _editing || vrAll && s.Config.Vr != HudVrPlacement.Off;
-            bool visible = show && (forced || _preview || normal || all) && s.Config.Enabled && (forced || !HiddenByKeybind(s.Config)) && (forced || all || frame.Status != SimStatus.Connected
+            bool visible = show && (forced || _preview || normal || all) && s.Config.Enabled && (forced || !HiddenByKeybind(s.Config)) && (forced || all || !focusing || s.Config.KeepInFocus) && (forced || all || frame.Status != SimStatus.Connected
                 || s.Config.ShowsIn(frame.SessionKind.ToString()) && !(s.Config.HideInReplay && frame.IsReplayPlaying) && !(s.Config.OnlyOnTrack && !frame.Driving))
                 && (!AppIdentity.SimHub || _vr.Wants(s.Config));
             if (!visible)
             {
-                if (s.Window?.Visible == true) { s.Window.Hide(); s.Window.ReleaseSurface(); }
+                if (Retire(s, now)) fastest = Math.Max(fastest, MaxHz);
                 _vr.Hide(s.Config.Id);
                 continue;
             }
@@ -625,15 +672,23 @@ internal sealed class HudHost : IDisposable
                 }
                 if (s.Empty)
                 {
-                    if (s.Window?.Visible == true) { s.Window.Hide(); s.Window.ReleaseSurface(); }
+                    if (Retire(s, now)) fastest = Math.Max(fastest, MaxHz);
                     _vr.Hide(s.Config.Id);
                     continue;
                 }
             }
+            if (s.Exiting) StopExit(s);
+            if (MotionPending(s, now))
+            {
+                s.Dirty = true;
+                fastest = Math.Max(fastest, MaxHz);
+            }
             if (s.Dirty || due && s.LastSeq != frame.Sequence) Draw(s, frame);
             anyShown = true;
         }
+        SyncEdgeGlow();
         if (TickEditButton(frame)) fastest = Math.Max(fastest, EditButtonHz);
+        if (focusing) fastest = Math.Max(fastest, FocusHz);
         SyncSimBar(anyShown && frame.Simulated);
         if (_web?.Clients is { Count: > 0 } clients)
         {
@@ -650,6 +705,22 @@ internal sealed class HudHost : IDisposable
         fastest = Math.Max(fastest, PagePreviewHz);
         _timer.IntervalMs = fastest > 0 ? Math.Clamp(1000.0 / fastest, 1000.0 / MaxHz, 250) : 250;
         if (!_timer.Enabled) _timer.Start();
+    }
+
+    private readonly ShiftEdgeGlow _edgeGlow = new();
+    private Action<HudWindow>? _stackGlow;
+
+    private void SyncEdgeGlow()
+    {
+        if (!_editing && !Automated)
+            foreach (var s in _slots.Values)
+                if (s.Window is { Visible: true } && !s.Exiting && s.Widget is Widgets.InputsWidget { Edge: { } glow })
+                {
+                    try { _edgeGlow.Show(HudGeometry.MonitorFor(s.Config.Monitor, Monitors), glow, _stackGlow ??= Stack); }
+                    catch (Exception ex) { LogOnce("edge glow", ex); _edgeGlow.Hide(); }
+                    return;
+                }
+        _edgeGlow.Hide();
     }
 
     private void SyncNight(bool night, bool force = false)
@@ -684,12 +755,17 @@ internal sealed class HudHost : IDisposable
     private bool WebShows(HudWidgetConfig w, TelemetryFrame f) =>
         ShowWhen(f) && w.ShowsIn(f.SessionKind.ToString()) && !(w.HideInReplay && f.IsReplayPlaying) && !(w.OnlyOnTrack && !f.Driving);
 
+    private const int FocusHz = 4;
+
     private bool ShowWhen(TelemetryFrame f) => Settings.ShowWhen switch
     {
         HudShowWhen.Always => true,
         HudShowWhen.Connected => f.Status == SimStatus.Connected,
         _ => f.Driving,
-    };
+    } && !HiddenEverywhere(Settings, f);
+
+    public static bool HiddenEverywhere(RaceHudSettings settings, TelemetryFrame f) =>
+        f.Status == SimStatus.Connected && (settings.HideAllInReplay && f.IsReplayPlaying || settings.HideAllInGarage && f.IsInGarage);
 
     private HudPalette? _tickPalette;
 
@@ -731,6 +807,7 @@ internal sealed class HudHost : IDisposable
                 rect = new RectangleF(placed.X, s.BandTop ? placed.Y - px : placed.Y, placed.Width, placed.Height + px);
             }
             var window = s.Window;
+            if (!window.Visible) StartEnter(s);
             window.Rect = rect;
             window.Editing = _editing;
             window.Locked = s.Config.Locked;
@@ -756,8 +833,12 @@ internal sealed class HudHost : IDisposable
                 refit = painter.DroppedParts && Refit(s.Config, s.Def);
                 if (_editing) EditFrame(painter, s, _picked == s.Config.Id, band, s.BandTop);
                 painter.End(window.SurfaceDc, size);
+                var motion = EnterFrame(s, monitor.Scale);
+                UpdateIdle(s, window);
+                if (motion.Scale < 0.999f) Zoom(s, window, motion.Scale, false);
+                else if (motion.Alpha >= 0.999f) DropKept(s);
                 if (!window.Visible) { window.Show(); Stack(window); }
-                window.Present(new Point((int)Math.Round(rect.X), (int)Math.Round(rect.Y)), (byte)Math.Round(s.Config.Opacity * 2.55));
+                window.Present(new Point((int)Math.Round(rect.X + motion.Dx), (int)Math.Round(rect.Y + motion.Dy)), Alpha(s, motion));
                 if (Stopwatch.GetElapsedTime(s.LastTop).TotalSeconds >= 3) { s.LastTop = Stopwatch.GetTimestamp(); Stack(window); }
             }
             catch (Exception ex)
@@ -1207,10 +1288,160 @@ internal sealed class HudHost : IDisposable
         _toolbar?.Close();
         _simBar?.Close();
         _simBar = null;
+        _edgeGlow.Hide();
+    }
+
+    private bool MotionAllowed(Slot s) => !_editing && !Look.ReducedMotion && !s.Config.Still;
+
+    private byte Alpha(Slot s, MotionFrame m) => (byte)Math.Clamp(Math.Round(PitOpacity.For(s.Config, Race.Frame) * 2.55 * m.Alpha * s.Idle), 0, 255);
+
+    private float SlideDistance(Slot s) => HudMotion.SlideDistance * HudGeometry.MonitorFor(s.Config.Monitor, Monitors).Scale;
+
+    private void StartEnter(Slot s)
+    {
+        s.Exiting = false;
+        s.EnterAt = s.Config.Enter is not null && MotionAllowed(s) ? Stopwatch.GetTimestamp() : 0;
+        s.QuietSince = Stopwatch.GetTimestamp();
+        s.Idle = 1;
+        s.IdleAt = 0;
+    }
+
+    private MotionFrame EnterFrame(Slot s, float monitorScale)
+    {
+        if (s.EnterAt == 0) return MotionFrame.Rest;
+        double t = Stopwatch.GetElapsedTime(s.EnterAt).TotalMilliseconds / Math.Max(1, s.Config.MotionMs);
+        if (t >= 1 || !MotionAllowed(s))
+        {
+            s.EnterAt = 0;
+            return MotionFrame.Rest;
+        }
+        return HudMotion.Enter(s.Config.Enter, t, HudMotion.SlideDistance * monitorScale, Settings.Appearance.MotionFeel);
+    }
+
+    private bool MotionPending(Slot s, long now)
+    {
+        if (s.Window is not { Visible: true }) return false;
+        if (s.EnterAt != 0 || s.Painter?.Rolling == true) return true;
+        if (s.Config.IdleDim <= 0 || _editing) return s.Idle < 1;
+        float target = HudMotion.IdleTarget(Stopwatch.GetElapsedTime(s.QuietSince, now).TotalSeconds, s.Config.IdleDim, s.Config.IdleTo);
+        return Math.Abs(s.Idle - target) > 0.001f;
+    }
+
+    private void UpdateIdle(Slot s, HudWindow window)
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (s.Config.IdleDim <= 0 || _editing)
+        {
+            s.Idle = 1;
+            s.QuietSince = now;
+            s.IdleAt = 0;
+            return;
+        }
+        if (!window.Visible || !window.SameAsShown()) s.QuietSince = now;
+        float target = HudMotion.IdleTarget(Stopwatch.GetElapsedTime(s.QuietSince, now).TotalSeconds, s.Config.IdleDim, s.Config.IdleTo);
+        double step = s.IdleAt == 0 ? 0 : Stopwatch.GetElapsedTime(s.IdleAt, now).TotalSeconds;
+        s.IdleAt = now;
+        s.Idle = HudMotion.IdleStep(s.Idle, target, step, Look.ReducedMotion || s.Config.Still);
+    }
+
+    private bool Retire(Slot s, long now)
+    {
+        if (s.Window is not { Visible: true } window)
+        {
+            StopExit(s);
+            return false;
+        }
+        if (!s.Exiting)
+        {
+            if (s.Config.Exit is null || !MotionAllowed(s))
+            {
+                HideNow(s);
+                return false;
+            }
+            s.Exiting = true;
+            s.ExitAt = now;
+            s.EnterAt = 0;
+            if (s.Config.Exit == HudMotion.Grow) Keep(s, window);
+        }
+        double t = Stopwatch.GetElapsedTime(s.ExitAt, now).TotalMilliseconds / Math.Max(1, s.Config.MotionMs);
+        if (t >= 1 || !MotionAllowed(s))
+        {
+            HideNow(s);
+            return false;
+        }
+        var m = HudMotion.Exit(s.Config.Exit, t, SlideDistance(s), Settings.Appearance.MotionFeel);
+        try
+        {
+            if (m.Scale < 0.999f) Zoom(s, window, m.Scale, true);
+            var r = window.Rect;
+            window.Present(new Point((int)Math.Round(r.X + m.Dx), (int)Math.Round(r.Y + m.Dy)), Alpha(s, m));
+        }
+        catch (Exception ex)
+        {
+            LogOnce("motion", ex);
+            HideNow(s);
+            return false;
+        }
+        return true;
+    }
+
+    private static void StopExit(Slot s)
+    {
+        if (!s.Exiting) return;
+        s.Exiting = false;
+        s.Dirty = true;
+        DropKept(s);
+    }
+
+    private static void HideNow(Slot s)
+    {
+        s.Exiting = false;
+        DropKept(s);
+        if (s.Window?.Visible == true) { s.Window.Hide(); s.Window.ReleaseSurface(); }
+    }
+
+    private static void Keep(Slot s, HudWindow window)
+    {
+        if (window.SurfaceBitmap is not { } surface) return;
+        window.Surface(surface.Size).Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
+        if (s.Kept is null || s.Kept.Size != surface.Size)
+        {
+            DropKept(s);
+            s.Kept = new Bitmap(surface.Width, surface.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            s.KeptGraphics = Graphics.FromImage(s.Kept);
+        }
+        var g = s.KeptGraphics!;
+        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+        g.DrawImageUnscaled(surface, 0, 0);
+        g.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
+    }
+
+    private static void Zoom(Slot s, HudWindow window, float scale, bool kept)
+    {
+        if (!kept) Keep(s, window);
+        if (s.Kept is not { } frame || window.SurfaceBitmap is not { } surface) return;
+        var g = window.Surface(surface.Size);
+        g.ResetTransform();
+        g.Clear(Color.Transparent);
+        var quality = g.InterpolationMode;
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+        float w = surface.Width * scale, h = surface.Height * scale;
+        g.DrawImage(frame, new RectangleF((surface.Width - w) / 2, (surface.Height - h) / 2, w, h));
+        g.InterpolationMode = quality;
+    }
+
+    private static void DropKept(Slot s)
+    {
+        s.KeptGraphics?.Dispose();
+        s.KeptGraphics = null;
+        s.Kept?.Dispose();
+        s.Kept = null;
     }
 
     private static void Close(Slot s)
     {
+        DropKept(s);
+        s.Exiting = false;
         s.Window?.Hide();
         s.Window?.Dispose();
         s.Window = null;
@@ -1219,7 +1450,7 @@ internal sealed class HudHost : IDisposable
         s.Dirty = true;
     }
 
-    public IReadOnlyList<HudMonitor> Monitors => _monitors ??= ReadMonitors();
+    public IReadOnlyList<HudMonitor> Monitors => _monitors ??= MonitorScales.Apply(ReadMonitors(), Settings.MonitorScales);
 
     public static IReadOnlyList<HudMonitor> ReadMonitors()
     {
@@ -1492,7 +1723,7 @@ internal sealed class HudHost : IDisposable
     private void OnDragging(HudWindow window, RectangleF proposed, bool resizing)
     {
         if (!_slots.TryGetValue((string)window.Tag!, out var s)) return;
-        if (_dragging != s) { RecordUndo(); _dragging = s; s.DragBandTop = s.BandTop; }
+        if (_dragging != s) { RecordUndo(); _dragging = s; s.DragBandTop = s.BandTop; NoteGroupStart(s, window); }
         var monitor = HudGeometry.MonitorAt(new PointF(proposed.X + proposed.Width / 2, proposed.Y + proposed.Height / 2), Monitors);
         var fit = s.Fit.Width > 0 ? s.Fit : ScreenSizeOf(s.Config, Race);
         bool snap = Settings.Snap && !HudWindow.Free;
@@ -1511,12 +1742,13 @@ internal sealed class HudHost : IDisposable
             HudGeometry.Store(s.Config, content, monitor, fit);
             s.Dirty = true;
             Draw(s, Race.Frame);
+            MoveGroup(content);
             return;
         }
         var moved = new RectangleF(proposed.X, s.DragBandTop ? proposed.Y + s.BandPx : proposed.Y, proposed.Width, Math.Max(1, proposed.Height - s.BandPx));
         _guides.Clear();
         if (snap)
-            moved = HudGeometry.Align(moved, Others(s, monitor).ToList(), monitor.Bounds, Settings.GridSize * monitor.Scale, 10 * monitor.Scale, _guides);
+            moved = HudGeometry.Align(moved, Others(s, monitor).ToList(), monitor.Bounds, Settings.GridSize * monitor.Scale, 10 * monitor.Scale, _guides, spacing: Settings.SnapGap * monitor.Scale);
         moved = HudGeometry.Clamp(moved, monitor.Bounds);
         ShowGuides(monitor);
         s.BandTop = moved.Bottom + s.BandPx > monitor.Bounds.Bottom + 0.5f;
@@ -1524,6 +1756,7 @@ internal sealed class HudHost : IDisposable
         HudGeometry.Store(s.Config, moved, monitor, fit);
         s.Dirty = true;
         Draw(s, Race.Frame);
+        MoveGroup(moved);
     }
 
     private void OnStretching(HudWindow window, float bottom)
@@ -1563,9 +1796,35 @@ internal sealed class HudHost : IDisposable
         HudGeometry.Store(s.Config, rect, monitor, s.Fit.Width > 0 ? s.Fit : ScreenSizeOf(s.Config, Race));
         _dragging = null;
         s.Dirty = true;
+        MoveGroup(rect);
+        _groupMates.Clear();
         Save();
         Draw(s, Race.Frame);
         Changed?.Invoke();
+    }
+
+    private RectangleF _groupLead;
+    private readonly List<(Slot Slot, RectangleF Start)> _groupMates = new();
+
+    private void NoteGroupStart(Slot s, HudWindow window)
+    {
+        _groupMates.Clear();
+        if (s.Config.ScreenGroup <= 0) return;
+        _groupLead = Content(s, window.Rect);
+        foreach (var o in _slots.Values)
+            if (o != s && o.Window is { Visible: true } w && ScreenGroups.Mates(s.Config, o.Config)) _groupMates.Add((o, Content(o, w.Rect)));
+    }
+
+    private void MoveGroup(RectangleF lead)
+    {
+        foreach (var (o, start) in _groupMates)
+        {
+            var to = ScreenGroups.Follow(_groupLead, lead, start);
+            var monitor = HudGeometry.MonitorAt(new PointF(to.X + to.Width / 2, to.Y + to.Height / 2), Monitors);
+            HudGeometry.Store(o.Config, to, monitor, o.Fit.Width > 0 ? o.Fit : ScreenSizeOf(o.Config, Race));
+            o.Dirty = true;
+            Draw(o, Race.Frame);
+        }
     }
 
     private readonly List<HudGuide> _guides = new();
@@ -1640,7 +1899,7 @@ internal sealed class HudHost : IDisposable
         new(r.X, s.BandTop ? r.Y + s.BandPx : r.Y, r.Width, Math.Max(1, r.Height - s.BandPx));
 
     private IEnumerable<RectangleF> Others(Slot s, HudMonitor monitor) =>
-        _slots.Values.Where(o => o != s && o.Window?.Visible == true && HudGeometry.MonitorFor(o.Config.Monitor, Monitors).Id == monitor.Id)
+        _slots.Values.Where(o => o != s && o.Window?.Visible == true && !(_groupMates.Count > 0 && ScreenGroups.Mates(s.Config, o.Config)) && HudGeometry.MonitorFor(o.Config.Monitor, Monitors).Id == monitor.Id)
             .Select(o => Content(o, o.Window!.Rect));
 
     private void OnClicked(HudWindow window, PointF at)
@@ -1726,7 +1985,7 @@ internal sealed class HudHost : IDisposable
 
     private void DrawGridWindows(bool label)
     {
-        var monitors = ReadMonitors();
+        var monitors = MonitorScales.Apply(ReadMonitors(), Settings.MonitorScales);
         while (_gridWindows.Count < monitors.Count) _gridWindows.Add(new HudWindow("Velocita · grid"));
         var palette = Palette;
         var accent = System.Windows.Application.Current?.TryFindResource("Accent") is System.Windows.Media.SolidColorBrush b
@@ -1893,6 +2152,7 @@ internal sealed class HudHost : IDisposable
         h.Add(options);
         h.Add(Settings.Appearance.Density);
         h.Add(Settings.Appearance.FontScale);
+        h.Add(Settings.Appearance.Readable);
         h.Add(c.Font ?? Settings.Appearance.Font, StringComparer.OrdinalIgnoreCase);
         h.Add(Settings.Units);
         return h.ToHashCode();
@@ -1971,6 +2231,7 @@ internal sealed class HudHost : IDisposable
         HideGrid();
         HideGuides();
         CloseWindows();
+        _edgeGlow.Dispose();
         _web?.Dispose();
         _mouse.Dispose();
         _editorTimer?.Stop();

@@ -38,6 +38,10 @@ internal sealed class PitExitPrediction
     public double PitLoss;
     public double Stationary;
     public double FuelAdded;
+    public double? LaneLearned, FuelLearned, TiresLearned;
+    public int Tires;
+    public bool TiresUnderFuel;
+    public double Repair;
     public int CurrentClassPos;
     public int ProjectedClassPos;
     public ExitCar? Ahead;
@@ -281,6 +285,12 @@ internal sealed class PitExitPredictor
         bool repairKnown = f.RepairTime <= 0 || !serviced || _m.RepairParallel != null;
 
         r.FuelAdded = fuel;
+        r.Tires = n;
+        r.Repair = f.RepairTime;
+        r.LaneLearned = _m.Lane;
+        r.FuelLearned = fuel <= 0 ? 0 : fuelKnown ? fuelPart : null;
+        r.TiresLearned = n == 0 ? 0 : _m.TyreTime[n];
+        r.TiresUnderFuel = n > 0 && _m.TyreTime[n] is null && tyresKnown;
         r.Stationary = service > 0 ? service + (_m.Settle ?? FallbackSettle) : 0;
         r.PitLoss = lane + r.Stationary;
         r.Calibrated = _m.Lane != null && fuelKnown && tyresKnown && repairKnown;

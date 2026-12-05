@@ -16,12 +16,15 @@ internal sealed partial class MapWidget : HudWidget
         TitleRow,
         HudOption.Number("zoom", "Zoom", 1, 1, 8, 0.5, null, "1 shows the whole track; above that the map closes in on your car"),
         HudOption.Bool("rotate", "Turn with my car", false, "Your direction of travel points up"),
+        HudOption.Number("mapAngle", "Map angle", 0, 0, 345, 15, "°", "Turns the whole map. 0 is the track file's own way up"),
         HudOption.Bool("turns", "Turn numbers", true, "Numbers that would overlap are left out"),
         HudOption.Bool("nextTurn", "Next turn", true, "The name of the next corner above the map"),
         HudOption.Bool("gaps", "Ahead and behind gaps", false, "Seconds to the car ahead and behind, under the map"),
         HudOption.Bool("rivalRings", "Ring the cars ahead and behind", true, "Blue ring on the car ahead, orange on the car behind"),
         HudOption.Number("trackWidth", "Track width", 100, 40, 400, 10, "%", "100 is the track's real width, drawn to scale"),
         HudOption.Number("edgeWidth", "Border width", 1, 0, 10, 0.5, "px", "0 for no border"),
+        HudOption.Choice("trackStyle", "Look", FlatTrack, new HudChoice(FlatTrack, "Flat"), new HudChoice(NeonTrack, "Neon tube", "The track drawn as a glowing tube in the accent color, or your own track color")),
+        HudOption.Bool("speedHeat", "Speed heat", false, "The track colored by your speed on your best lap: blue where it's slowest, through green and yellow, to red where it's fastest. Needs Session Stats and 3 clean laps in this car and track"),
         MapTrackLook.Look,
         MapTrackLook.TrackColor,
         MapTrackLook.EdgeColor,
@@ -32,7 +35,7 @@ internal sealed partial class MapWidget : HudWidget
             new HudChoice(SectorsOff, "Off"),
             new HudChoice(SectorLines, "Lines between sectors"),
             new HudChoice(SectorTimes, "Colored by my times", "Purple: your best. Green: faster than your last lap. Yellow: slower. The sector you're in shows in the accent color")),
-        HudOption.Choice("dotStyle", "Style", "dot", new HudChoice("dot", "Dot"), new HudChoice("pill", "Pill"), new HudChoice("circle", "Circle")),
+        HudOption.Choice("dotStyle", "Style", "dot", new HudChoice("dot", "Dot"), new HudChoice("pill", "Pill"), new HudChoice("circle", "Circle"), new HudChoice(ArrowDots, "Arrow", "Each car as a small arrow pointing the way it drives. No text on the arrows")),
         HudOption.Number("dotSize", "Dot size", 100, 50, 300, 10, "%"),
         HudOption.Number("myDotSize", "My dot size", 100, 50, 300, 10, "%", "Compared with the other dots"),
         HudOption.Color("myColor", "My color", "Until one is picked, the overlay's accent color"),
@@ -49,7 +52,19 @@ internal sealed partial class MapWidget : HudWidget
         HudOption.Number("radarAt", "When a car is within", 20, 5, 60, 1, Units.M),
         HudOption.Number("radarRange", "Zoomed-in range", 35, 15, 80, 1, Units.M, "How far around you the zoomed-in map reaches"),
         HudOption.Bool("radarRings", "Distance rings when zoomed in", true),
-    };
+        HudOption.Bool("cornerZoom", "Next corner close-up", false, "A small zoomed-in view of the next corner in the map's lower right corner, with the cars near it"),
+        MapTrail.On,
+        MapTrail.Length,
+        MapTrail.Color,
+        MapCornerLabels.Size,
+        MapDotOutline.Width,
+        MapDotOutline.Color,
+        MapBackdrop.Shape,
+        MapBrakeMarks.On,
+        MapBrakeMarks.Color,
+        MapPaceCar.On,
+        MapPaceCar.Gap,
+    }.Concat(MapCarColors.All).Concat(MapSectorColors.All).ToArray();
 
     public const string SectorsOff = "off", SectorLines = "lines", SectorTimes = "times";
 
@@ -62,6 +77,7 @@ internal sealed partial class MapWidget : HudWidget
     private TrackMap? _angleFor;
     private TrackMap? _builtFor;
     private RectangleF _extent;
+    private float _reach;
     private GraphicsPath? _surface, _centre, _pit, _pitLines;
     private float _pitWidth, _pitLaneWidth;
     private GraphicsPath? _pitLanes;
@@ -133,9 +149,12 @@ internal sealed partial class MapWidget : HudWidget
         _gapTags = v.Options.Bool("gaps");
         _tagBoxes.Clear();
         area = Parts(p, v, area);
+        string back = v.Options.Choice("mapBack");
+        _circle = back == MapBackdrop.Circle ? MapBackdrop.Disc(area) : RectangleF.Empty;
+        MapBackdrop.Draw(p, back, area);
         float side = Math.Min(area.Width, area.Height);
         float dot = Math.Clamp(side / 60, 4, 8) * d * (float)(v.Options.Number("dotSize") / 100);
-        if (v.Options.Bool("positions") && v.Options.Value("dotStyle") is not ("pill" or "circle")) dot = Math.Max(dot, LabelDot(p, v));
+        if (v.Options.Bool("positions") && v.Options.Value("dotStyle") is not ("pill" or "circle" or ArrowDots)) dot = Math.Max(dot, LabelDot(p, v));
         Build(map);
         float mine = (dot + 2 * d) * (float)(v.Options.Number("myDotSize") / 100);
         float widthScale = (float)(v.Options.Number("trackWidth") / 100);
@@ -144,16 +163,20 @@ internal sealed partial class MapWidget : HudWidget
         _view = View(p, v, map, area, Math.Max(dot, mine) + 2 * d, edgePx, grow);
         float radar = RadarZoom(p, v, map, area, Math.Max(dot, mine) + 2 * d);
         var (track, edge) = MapTrackLook.Colors(p, v.Options);
+        bool neon = v.Options.Choice("trackStyle") == NeonTrack;
+        if (neon && !MapTrackLook.Picking(v.Options)) track = p.P.Accent;
+        UpdateHeat(p, v, map);
         var g = p.G;
-        g.SetClip(area);
+        _backdrop.Clip(p, back, area);
         _toScreen.Reset();
         _toScreen.Translate(_view.Screen.X, _view.Screen.Y);
         _toScreen.Rotate(_view.Angle * 180 / MathF.PI);
         _toScreen.Scale(_view.Scale, _view.Scale);
         _toScreen.Translate(-_view.Centre.X, -_view.Centre.Y);
         var pitColor = v.Options.ColorOf("pitColor") ?? p.P.MapPit ?? p.P.Lapped;
-        DrawTrackLayer(p, map, new TrackLook(track, edge, pitColor, widthScale, edgePx, v.Options.Bool("pitLane")), area);
+        DrawTrackLayer(p, map, new TrackLook(track, edge, pitColor, widthScale, edgePx, v.Options.Bool("pitLane"), neon, _heat is null ? 0 : _heatVersion), area);
         if (v.Options.Choice("sectors") is var sectorMode && sectorMode != SectorsOff) Sectors(p, v, map, widthScale, edgePx, sectorMode == SectorTimes);
+        if (v.Options.Bool("brakeMarks")) BrakeMarks(p, v, map, widthScale, edgePx);
         Watch(p, v);
         if (v.Options.Bool("startLine") && map.StartLine is { } sf)
         {
@@ -163,10 +186,15 @@ internal sealed partial class MapWidget : HudWidget
             p.Line(a.X, a.Y, b.X, b.Y, p.P.Heading, Math.Max(2, 3 * d));
         }
         _avoidCount = 0;
+        _colors.Begin(p, v);
+        if (v.Options.Bool("trail")) Trail(p, v, map, mine);
+        _zoomBox = v.Options.Bool("cornerZoom") && radar < 0.5f ? ZoomBox(p, v, map, area) : RectangleF.Empty;
         if (radar >= 0.5f) RadarCars(p, v, radar, area);
         else if (v.Options.Value("dotStyle") is "pill" or "circle") Badges(p, v, map, dot, mine);
         else Cars(p, v, map, dot, mine);
-        if (v.Options.Bool("turns")) Turns(p, map, area);
+        if (v.Options.Bool("paceCar")) PaceCar(p, v, map, dot);
+        if (v.Options.Bool("turns")) Turns(p, map, area, MapCornerLabels.Px(v.Options));
+        if (!_zoomBox.IsEmpty) CornerZoom(p, v, map, area, _zoomBox, track, edge, widthScale, neon ? 0 : edgePx);
         g.ResetClip();
     }
 
@@ -320,15 +348,15 @@ internal sealed partial class MapWidget : HudWidget
             {
                 double? best = i < _bestSectors.Length ? _bestSectors[i] : null;
                 var grade = Grade(time, best, previous is not null && i < previous.Count ? previous[i] : null);
-                edge = grade switch { SectorGrade.Best => p.P.Fastest, SectorGrade.Faster => p.P.Good, _ => p.P.Warn };
-                ink = grade switch { SectorGrade.Best => p.P.Fastest, SectorGrade.Faster => p.P.GoodText, _ => p.P.WarnText };
+                edge = MapSectorColors.Of(p, v.Options, grade);
+                ink = MapSectorColors.PickedFor(p, v.Options, grade) ?? grade switch { SectorGrade.Best => p.P.Fastest, SectorGrade.Faster => p.P.GoodText, _ => p.P.WarnText };
                 value = best is { } b ? RaceFormat.Gap(time - b, 2) : RaceFormat.LapTime(time, 2);
             }
             else if (i == tracker.CurrentSector)
             {
                 value = "now";
-                ink = p.P.Heading;
-                edge = p.P.Heading;
+                ink = MapSectorColors.CurrentPicked(p, v.Options) ?? p.P.Heading;
+                edge = ink;
             }
             var inner = box.Inflated(-6 * d, 0);
             string label = i < SectorNames.Length ? SectorNames[i] : "S";
@@ -339,7 +367,7 @@ internal sealed partial class MapWidget : HudWidget
         }
     }
 
-    private readonly record struct TrackLook(Color Track, Color Edge, Color Pit, float Width, float EdgePx, bool PitLane);
+    private readonly record struct TrackLook(Color Track, Color Edge, Color Pit, float Width, float EdgePx, bool PitLane, bool Neon, int Heat);
 
     private readonly record struct TrackLayerKey(TrackMap Map, MapView View, TrackLook Look, RectangleF Area, System.Numerics.Matrix3x2 Device, float Density);
 
@@ -416,7 +444,8 @@ internal sealed partial class MapWidget : HudWidget
     {
         float k = _view.Scale;
         float edge = look.EdgePx / k;
-        if (_surface is not null && look.Width >= 1)
+        if (look.Neon) DrawNeon(g, p, map, look);
+        else if (_surface is not null && look.Width >= 1)
         {
             float grow = (look.Width - 1) * map.Width;
             if (edge > 0) g.DrawPath(p.Pen(look.Edge, grow + 2 * edge), _surface);
@@ -429,6 +458,7 @@ internal sealed partial class MapWidget : HudWidget
             if (edge > 0) g.DrawPath(p.Pen(look.Edge, w + 2 * edge), _centre);
             g.DrawPath(p.Pen(look.Track, w), _centre);
         }
+        DrawHeat(g, p, map, look);
         if (look.PitLane)
         {
             float lanePx = Math.Max(PitMinPx * p.Density, _pitLaneWidth * k);
@@ -451,10 +481,14 @@ internal sealed partial class MapWidget : HudWidget
     public override void Dispose()
     {
         DropLayer();
+        _backdrop.Dispose();
         foreach (var path in new[] { _surface, _centre, _pit, _pitLines, _pitLanes }) path?.Dispose();
         (_surface, _centre, _pit, _pitLines, _pitLanes) = (null, null, null, null, null);
         foreach (var path in _sectorPaths) path?.Dispose();
         _sectorPaths = Array.Empty<GraphicsPath?>();
+        for (int i = 0; i < _heatPaths.Length; i++) { _heatPaths[i]?.Dispose(); _heatPaths[i] = null; }
+        for (int i = 0; i < _heatPens.Length; i++) { _heatPens[i]?.Dispose(); _heatPens[i] = null; }
+        _heatFor = (null, null);
         _sectorMap = null;
         _builtFor = null;
         _toScreen.Dispose();
@@ -469,7 +503,7 @@ internal sealed partial class MapWidget : HudWidget
         bool turning = v.Options.Bool("rotate");
         float zoom = (float)v.Options.Number("zoom");
         var room = new SizeF(Math.Max(1, area.Width - margin * 2), Math.Max(1, area.Height - margin * 2));
-        float k = MapView.FitScale(extent, room, turning) * zoom;
+        float k = (!_circle.IsEmpty ? MapBackdrop.FitScale(_reach + grow, area, margin) : turning ? MapView.FitScale(extent, room, true) : MapView.FitScale(extent, room, FixedAngle(v.Options))) * zoom;
         var middle = new PointF(extent.X + extent.Width / 2, extent.Y + extent.Height / 2);
         int me = f.PlayerCarIdx;
         double pct = me >= 0 && me < TelemetryFrame.MaxCars ? f.CarLapDistPct[me] : -1;
@@ -480,15 +514,17 @@ internal sealed partial class MapWidget : HudWidget
             float follow = Math.Clamp(zoom - 1, 0, 1);
             centre = new PointF(middle.X + (car.X - middle.X) * follow, middle.Y + (car.Y - middle.Y) * follow);
         }
-        float target = 0;
+        float target = turning ? 0 : FixedAngle(v.Options);
         if (turning && pct >= 0) target = MapView.UpAngle(Heading(map, pct, f.Session.TrackLengthKm));
         long now = Stopwatch.GetTimestamp();
-        if (!_angleSet || p.IsPreview) _angle = MapView.Wrap(target);
+        if (!_angleSet || p.ReducedMotion) _angle = MapView.Wrap(target);
         else _angle = MapView.Ease(_angle, target, Stopwatch.GetElapsedTime(_angleAt, now).TotalSeconds, TurnSettleSeconds);
         _angleSet = true;
         _angleAt = now;
         return new MapView(new PointF(area.X + area.Width / 2, area.Y + area.Height / 2), centre, k, _angle);
     }
+
+    internal static float FixedAngle(HudOptions o) => MapView.Wrap((float)(o.Number("mapAngle") * Math.PI / 180));
 
     private static PointF Heading(TrackMap map, double pct, double? trackKm)
     {
@@ -499,17 +535,17 @@ internal sealed partial class MapWidget : HudWidget
         return len <= 0 ? map.Heading(pct) : new PointF((float)((b.X - a.X) / len), (float)((b.Y - a.Y) / len));
     }
 
-    private void Turns(HudPainter p, TrackMap map, RectangleF area)
+    private void Turns(HudPainter p, TrackMap map, RectangleF area, float size)
     {
         _labels.Clear();
-        var font = p.Tiny;
+        var font = size == MapCornerLabels.BaseSize ? p.Tiny : p.Font(size, false);
         float h = p.LineHeight(font);
         foreach (var t in map.Turns)
         {
             var at = _view.ToScreen(t.At);
             float w = p.Measure(t.Text, font) + 4;
             var box = new RectangleF(at.X - w / 2, at.Y - h / 2, w, h);
-            if (!area.Contains(box)) continue;
+            if (!area.Contains(box) || _zoomBox.IntersectsWith(box) || !_circle.IsEmpty && !MapBackdrop.Inside(_circle, box)) continue;
             bool overlaps = false;
             foreach (var other in _labels)
                 if (other.IntersectsWith(box)) { overlaps = true; break; }
@@ -546,7 +582,7 @@ internal sealed partial class MapWidget : HudWidget
         long now = Stopwatch.GetTimestamp();
         double dt = _meDirAt == 0 ? 0 : Math.Min(0.5, Stopwatch.GetElapsedTime(_meDirAt, now).TotalSeconds);
         _meDirAt = now;
-        bool snap = dt <= 0 || p.IsPreview || p.ReducedMotion || _meDir.X * target.X + _meDir.Y * target.Y < -0.5f;
+        bool snap = dt <= 0 || p.ReducedMotion || _meDir.X * target.X + _meDir.Y * target.Y < -0.5f;
         _meDir = snap ? target : RadarAround.Blend(_meDir, target, 1 - Math.Exp(-dt / MarkerTurnSeconds));
         var h = _meDir;
         float cos = MathF.Cos(_view.Angle), sin = MathF.Sin(_view.Angle);
@@ -562,6 +598,32 @@ internal sealed partial class MapWidget : HudWidget
         _marker.Draw(p, x, y, r, dir.X, dir.Y, color);
         float outer = MapMarker.Outer(r, p.Density), shift = outer * (MapMarker.TipReach - 1) / 2;
         Avoid(x + dir.X * shift, y + dir.Y * shift, outer + shift, outer + shift);
+    }
+
+    private readonly MapCarColors _colors = new();
+    private readonly PointF[] _trail = new PointF[MapTrail.Points];
+    private readonly bool[] _trailPlaced = new bool[MapTrail.Points];
+
+    private void Trail(HudPainter p, HudView v, TrackMap map, float myDot)
+    {
+        var f = v.Frame;
+        int me = f.PlayerCarIdx;
+        if (me < 0 || me >= TelemetryFrame.MaxCars || f.CarLapDistPct[me] is var pct && pct < 0) return;
+        double share = MapTrail.Share(v.Options, f.Session.TrackLengthKm);
+        for (int i = 0; i < MapTrail.Points; i++)
+        {
+            _trail[i] = _view.ToScreen(map.At(MapTrail.At(pct, share, i)));
+            _trailPlaced[i] = true;
+        }
+        var color = MapTrail.Ink(p, v.Options);
+        MapTrail.Draw(p, _trail, _trailPlaced, color, Math.Max(2 * p.Density, myDot * 0.9f), float.MaxValue);
+    }
+
+    private Color CarColor(HudPainter p, HudView v, SessionInfo s, DriverEntry driver, int car, double pct, bool onPit, bool multiclass, bool oneColor, Color others)
+    {
+        if (_colors.Rule(v, car, driver, pct, onPit) is { } rule) return onPit && !_colors.PitsColored ? HudPalette.Alpha(rule, 110) : rule;
+        var color = oneColor ? others : _colors.Class(s, driver.ClassId) ?? (multiclass ? p.ClassColor(s, driver.ClassId) : others);
+        return onPit ? HudPalette.Alpha(color, 110) : color;
     }
 
     private void Cars(HudPainter p, HudView v, TrackMap map, float dot, float myDot)
@@ -580,6 +642,10 @@ internal sealed partial class MapWidget : HudWidget
         var others = v.Options.ColorOf("carColor") ?? p.P.MapCars ?? HudPalette.Mix(p.P.Surface, p.P.Text, 0.8);
         bool oneColor = v.Options.ColorOf("carColor") is not null;
         var myColor = v.Options.ColorOf("myColor") ?? p.P.Player;
+        bool arrows = v.Options.Value("dotStyle") == ArrowDots;
+        if (arrows) text = false;
+        float outline = MapDotOutline.Scale(v.Options);
+        var outlineColor = MapDotOutline.Ink(p, v.Options);
         int n = 0;
         for (int pass = 0; pass < 2; pass++)
             for (int car = 0; car < TelemetryFrame.MaxCars; car++)
@@ -592,17 +658,25 @@ internal sealed partial class MapWidget : HudWidget
                 if (onPit && !pit && !mine) continue;
                 var at = _view.ToScreen(map.At(pct));
                 float x = at.X, y = at.Y;
-                var color = mine ? myColor : multiclass && !oneColor ? p.ClassColor(s, driver.ClassId) : others;
-                if (onPit && !mine) color = HudPalette.Alpha(color, 110);
+                var color = mine ? myColor : CarColor(p, v, s, driver, car, pct, onPit, multiclass, oneColor, others);
                 float r = mine ? myDot : dot;
                 int laps = lapColors && !mine ? LapDiff(f, car, pct, myPct, myDist) : 0;
                 if (mine) Me(p, map, pct, s.TrackLengthKm, x, y, r, color);
+                else if (arrows)
+                {
+                    var ring = Ring(p, v, car);
+                    var status = ring ?? (laps > 0 ? p.P.Lapping : laps < 0 ? p.P.Lapped : null);
+                    ArrowCar(p, x, y, r, CarHeading(map, pct), color, status ?? outlineColor, status is null ? outline : Math.Max(1, outline));
+                    Avoid(x, y, r * 1.5f + d, r * 1.5f + d);
+                    RivalRing(p, car, x, y, r * 1.2f);
+                    if (ring is not null && _ringGap[car] is { } close) CloseTag(p, x, y, r, close);
+                }
                 else
                 {
                     var ring = Ring(p, v, car);
                     if (ring is { } rc) p.Dot(x, y, r + 2.5f * d, rc);
                     else if (laps != 0) p.Dot(x, y, r + 2 * d, laps > 0 ? p.P.Lapping : p.P.Lapped);
-                    else p.Dot(x, y, r + Math.Max(1, d), p.P.Bg);
+                    else if (outline > 0) p.Dot(x, y, r + Math.Max(1, d) * outline, outlineColor);
                     p.Dot(x, y, r, color);
                     Avoid(x, y, r + d, r + d);
                     RivalRing(p, car, x, y, r);
@@ -626,7 +700,7 @@ internal sealed partial class MapWidget : HudWidget
         {
             int car = _dotCar[i];
             if (_dotCovered[i] || !s.ByCar.TryGetValue(car, out var driver) || Label(f, driver, car, carNumbers) is not { Length: > 0 } label) continue;
-            DotLabels.Draw(p, label, _dotX[i], _dotY[i], _dotR[i], _dotColor[i]);
+            if (!InZoom(_dotX[i], _dotY[i], _dotR[i])) DotLabels.Draw(p, label, _dotX[i], _dotY[i], _dotR[i], _dotColor[i]);
         }
     }
 
@@ -674,8 +748,7 @@ internal sealed partial class MapWidget : HudWidget
             if (pct < 0 || !s.ByCar.TryGetValue(car, out var driver) || !driver.Races || !v.ClassShown(car)) continue;
             bool onPit = f.CarOnPitRoad[car];
             if (onPit && !pit) continue;
-            var color = multiclass && !oneColor ? p.ClassColor(s, driver.ClassId) : others;
-            if (onPit) color = HudPalette.Alpha(color, 110);
+            var color = CarColor(p, v, s, driver, car, pct, onPit, multiclass, oneColor, others);
             int laps = lapColors ? LapDiff(f, car, pct, myPct, myDist) : 0;
             string? label = text ? Label(f, driver, car, carNumbers) : null;
             if (label is { Length: > 0 }) widest = Math.Max(widest, p.Measure(label, font));
@@ -687,7 +760,8 @@ internal sealed partial class MapWidget : HudWidget
             n++;
         }
         var size = BadgeSize(circle, Math.Max(dot * BadgeHeight, text && widest > 0 ? p.LineHeight(font) * 0.85f : 0), text ? widest : 0);
-        float edge = 1.5f * d;
+        float outline = MapDotOutline.Scale(v.Options), edge = 1.5f * d, plain = edge * outline;
+        var outlineColor = MapDotOutline.Ink(p, v.Options);
         for (int i = 0; i < n; i++)
         {
             _badges[i].HalfW = size.Width / 2 + edge;
@@ -700,7 +774,7 @@ internal sealed partial class MapWidget : HudWidget
         double dt = _badgesAt == 0 ? 0 : Math.Min(0.5, Stopwatch.GetElapsedTime(_badgesAt, now).TotalSeconds);
         _badgesAt = now;
         bool spread = text && hasMe && v.Options.Bool("spread");
-        bool snap = p.IsPreview || dt <= 0;
+        bool snap = p.ReducedMotion || dt <= 0;
         double trackPx = Math.Max(1, map.Length * _view.Scale);
         if (spread)
         {
@@ -728,14 +802,15 @@ internal sealed partial class MapWidget : HudWidget
             ref var b = ref _badges[_order[k]];
             var box = new RectangleF(b.X - size.Width / 2, b.Y - size.Height / 2, size.Width, size.Height);
             Avoid(b.X, b.Y, b.HalfW, b.HalfH);
+            float rim = b.Edge is null ? plain : Math.Max(edge, plain);
             if (circle)
             {
-                p.Dot(b.X, b.Y, size.Width / 2 + edge, b.Edge ?? p.P.Bg);
+                if (rim > 0) p.Dot(b.X, b.Y, size.Width / 2 + rim, b.Edge ?? outlineColor);
                 p.Dot(b.X, b.Y, size.Width / 2, b.Color);
             }
             else
             {
-                p.Fill(RectangleF.Inflate(box, edge, edge), b.Edge ?? p.P.Bg, size.Height / 2 + edge);
+                if (rim > 0) p.Fill(RectangleF.Inflate(box, rim, rim), b.Edge ?? outlineColor, size.Height / 2 + rim);
                 p.Fill(box, b.Color, size.Height / 2);
             }
             RivalRing(p, b.Car, b.X, b.Y, circle ? size.Width / 2 + edge : b.HalfH);
@@ -750,12 +825,12 @@ internal sealed partial class MapWidget : HudWidget
             if (covered) _clearSince[b.Car] = 0;
             else if (_clearSince[b.Car] == 0) _clearSince[b.Car] = now;
             bool show = !covered && (snap || Stopwatch.GetElapsedTime(_clearSince[b.Car], now).TotalSeconds >= TextReturnSeconds);
-            if (show) p.Text(label, font, HudPalette.On(b.Color), box, HAlign.Center, VAlign.Center, false);
+            if (show && !InZoom(b.X, b.Y, b.HalfW)) p.Text(label, font, HudPalette.On(b.Color), box, HAlign.Center, VAlign.Center, false);
         }
         if (hasMe)
         {
             Me(p, map, myPct, s.TrackLengthKm, mineAt.X, mineAt.Y, myDot, myColor);
-            if (myLabel is { Length: > 0 }) DotLabels.Draw(p, myLabel, mineAt.X, mineAt.Y, myDot, myColor);
+            if (myLabel is { Length: > 0 } && !InZoom(mineAt.X, mineAt.Y, myDot)) DotLabels.Draw(p, myLabel, mineAt.X, mineAt.Y, myDot, myColor);
         }
     }
 
@@ -856,28 +931,29 @@ internal sealed partial class MapWidget : HudWidget
                 if (_sectorPaths[i] is not { } path) continue;
                 Color? color = null;
                 if (i < current.Count && current[i] is { } time)
-                    color = Grade(time, i < _bestSectors.Length ? _bestSectors[i] : null, previous is not null && i < previous.Count ? previous[i] : null) switch
-                    {
-                        SectorGrade.Best => p.P.Fastest,
-                        SectorGrade.Faster => p.P.Good,
-                        _ => p.P.Warn,
-                    };
-                else if (i == tracker.CurrentSector) color = p.P.Accent;
+                    color = MapSectorColors.Of(p, v.Options, Grade(time, i < _bestSectors.Length ? _bestSectors[i] : null, previous is not null && i < previous.Count ? previous[i] : null));
+                else if (i == tracker.CurrentSector) color = MapSectorColors.Current(p, v.Options);
                 if (color is { } c) p.G.DrawPath(p.Pen(HudPalette.Alpha(c, 210), width), path);
             }
             p.G.MultiplyTransform(_back);
         }
-        float half = map.Width * widthScale / 2 + (edgePx + 3 * d) / _view.Scale;
+        var divider = MapSectorColors.Divider(p, v.Options);
         for (int i = 0; i < n; i++)
         {
             double pct = starts[i];
             if (pct is <= 0.0005 or >= 0.9995) continue;
-            var at = map.At(pct);
-            var h = map.Heading(pct);
-            var a = _view.ToScreen(new PointF(at.X - h.Y * half, at.Y + h.X * half));
-            var b = _view.ToScreen(new PointF(at.X + h.Y * half, at.Y - h.X * half));
-            p.Line(a.X, a.Y, b.X, b.Y, p.P.Muted, Math.Max(1.5f, 2 * d));
+            Across(p, map, pct, widthScale, edgePx, divider, Math.Max(1.5f, 2 * d));
         }
+    }
+
+    private void Across(HudPainter p, TrackMap map, double pct, float widthScale, float edgePx, Color color, float width)
+    {
+        float half = map.Width * widthScale / 2 + (edgePx + 3 * p.Density) / _view.Scale;
+        var at = map.At(pct);
+        var h = map.Heading(pct);
+        var a = _view.ToScreen(new PointF(at.X - h.Y * half, at.Y + h.X * half));
+        var b = _view.ToScreen(new PointF(at.X + h.Y * half, at.Y - h.X * half));
+        p.Line(a.X, a.Y, b.X, b.Y, color, width);
     }
 
     private static bool Same(IReadOnlyList<double> a, double[] b)
@@ -1022,6 +1098,7 @@ internal sealed partial class MapWidget : HudWidget
         if (ReferenceEquals(map, _builtFor)) return;
         _builtFor = map;
         _extent = Extent(map);
+        _reach = MapBackdrop.Reach(map, _extent, 0);
         foreach (var old in new[] { _surface, _centre, _pit, _pitLines, _pitLanes }) old?.Dispose();
         _surface = map.Surface.Count > 0 ? Path(map.Surface.Select(s => (s, true))) : null;
         _centre = Path(new[] { (map.Centerline, true) });

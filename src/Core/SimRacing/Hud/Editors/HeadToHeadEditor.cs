@@ -13,7 +13,7 @@ internal static class HeadToHeadEditor
                 O("within"), O("cars"),
                 O("colorKey") with { ShowIf = o => o.Choice("style") == Widgets.HeadToHeadWidget.Rows },
                 O("zones") with { ShowIf = o => o.Choice("style") == Widgets.HeadToHeadWidget.Battle },
-                O("sectors") with { ShowIf = o => o.Choice("style") != Widgets.HeadToHeadWidget.Trend }),
+                O("sectors") with { ShowIf = o => o.Choice("style") is not (Widgets.HeadToHeadWidget.Battle or Widgets.HeadToHeadWidget.Trend or Widgets.HeadToHeadWidget.Tug or Widgets.HeadToHeadWidget.FaceOff) }),
         },
     };
 }

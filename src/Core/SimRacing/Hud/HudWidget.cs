@@ -17,6 +17,7 @@ internal enum HudOptionKind
     Classes,
     Set,
     Color,
+    File,
 }
 
 internal sealed record HudChoice(string Id, string Label, string? Help = null, string? Group = null);
@@ -45,6 +46,8 @@ internal sealed record HudOption(string Key, string Label, HudOptionKind Kind, s
         new(key, label, HudOptionKind.Columns, on) { Choices = choices };
 
     public static HudOption Color(string key, string label, string? help = null) => new(key, label, HudOptionKind.Color, "", help);
+
+    public static HudOption File(string key, string label, string filter, string? help = null) => new(key, label, HudOptionKind.File, "", help) { Unit = filter };
 
     public static HudOption Classes(string key, string label, string? help = null) => new(key, label, HudOptionKind.Classes, "", help);
 
@@ -129,6 +132,8 @@ internal sealed class HudOptions
                 return o.Choices.Any(c => c.Id == raw) ? raw : o.Default;
             case HudOptionKind.Color:
                 return ParseColor(raw) is { } rgb ? "#" + rgb.ToString("X6", CultureInfo.InvariantCulture) : o.Default;
+            case HudOptionKind.File:
+                return raw.Trim();
             default:
                 return string.Join(",", raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Where(id => o.Kind == HudOptionKind.Classes || o.Choices.Any(c => c.Id == id)).Distinct());
@@ -204,14 +209,24 @@ internal sealed class HudView
     public required HudWidgetDef Def { get; init; }
     public HudUnits Units => Settings.Units;
 
-    public HudUnits SpeedUnits => Settings.SpeedUnits;
+    public HudWidgetConfig? Outer { get; init; }
+
+    public HudUnits SpeedUnits => Config.UnitsSpeed ?? Outer?.UnitsSpeed ?? Settings.SpeedUnits;
+
+    public HudUnits PlainSpeedUnits => Config.UnitsSpeed ?? Outer?.UnitsSpeed ?? Settings.Units;
+
+    public HudUnits TempUnits => Config.UnitsTemp ?? Outer?.UnitsTemp ?? Settings.Units;
+
+    public HudUnits FuelUnits => Config.UnitsFuel ?? Outer?.UnitsFuel ?? Settings.Units;
+
+    public HudUnits PressureUnits => Config.UnitsPressure ?? Outer?.UnitsPressure ?? Settings.Units;
     public double Now => Race.Now;
 
     public bool ClassShown(int car)
     {
         if (!Frame.Session.ByCar.TryGetValue(car, out var d)) return false;
         if (Def.Option(Editors.HudClassFilter.ScopeKey) is null) return true;
-        switch (Options.Choice(Editors.HudClassFilter.ScopeKey))
+        switch (Widgets.ClassSwitch.Scope(Def.Kind, Options.Choice(Editors.HudClassFilter.ScopeKey)))
         {
             case Editors.HudClassFilter.Mine:
                 return Frame.Session.Player is not { } me || me.ClassId == d.ClassId;
@@ -238,9 +253,12 @@ internal abstract class HudWidget : IDisposable
 
     public void Paint(HudPainter p, HudView v)
     {
-        p.TitleRowShown = v.Def.Option(TitleRow.Key) is null || v.Options.Bool(TitleRow.Key);
         p.UseWidget(v.Config);
+        p.TitleRowShown = (v.Def.Option(TitleRow.Key) is null || v.Options.Bool(TitleRow.Key)) && p.Style.Header != HudHeaderAt.Hidden;
+        p.UseMotion(v.Config);
+        Widgets.ValueRules.Apply(p, v);
         Draw(p, v);
+        p.RuleBorder();
     }
 
     public virtual bool HasContent(HudView v) => true;

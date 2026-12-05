@@ -15,13 +15,13 @@ internal static class HudElements
 {
     public const string Prefix = "el.";
 
-    private static string Temp(HudView v) => v.Units == HudUnits.Imperial ? "°F" : "°C";
-    private static double? T(HudView v, double? c) => c is { } x ? v.Units == HudUnits.Imperial ? x * 9 / 5 + 32 : x : null;
+    private static string Temp(HudView v) => v.TempUnits == HudUnits.Imperial ? "°F" : "°C";
+    private static double? T(HudView v, double? c) => c is { } x ? v.TempUnits == HudUnits.Imperial ? x * 9 / 5 + 32 : x : null;
     private static double? Avg(params double?[] xs) => xs.All(x => x is not null) && xs.Length > 0 ? xs.Average(x => x!.Value) : null;
     private static double? Tyre(HudView v, int i) => Avg(v.Frame.TyreTempInner[i], v.Frame.TyreTempMiddle[i], v.Frame.TyreTempOuter[i]);
     private static double? Wear(HudView v, int i) => Avg(v.Frame.TyreWearInner[i], v.Frame.TyreWearMiddle[i], v.Frame.TyreWearOuter[i]) is { } w ? w * 100 : null;
-    private static double? Fuel(HudView v, double? litres) => litres is { } l ? v.Units == HudUnits.Imperial ? l * 0.264172 : l : null;
-    private static string FuelUnit(HudView v) => v.Units == HudUnits.Imperial ? Units.Gal : Units.L;
+    private static double? Fuel(HudView v, double? litres) => litres is { } l ? v.FuelUnits == HudUnits.Imperial ? l * 0.264172 : l : null;
+    private static string FuelUnit(HudView v) => v.FuelUnits == HudUnits.Imperial ? Units.Gal : Units.L;
 
     private static double? GapTo(HudView v, bool ahead)
     {
@@ -105,7 +105,7 @@ internal static class HudElements
         };
     }
 
-    private static readonly HudChoice[] Tones =
+    internal static readonly HudChoice[] Tones =
     {
         new("auto", "Automatic"), new("text", "White"), new("accent", "Accent"), new("good", "Green"),
         new("warn", "Yellow"), new("danger", "Red"), new("slate", "Blue"), new("plum", "Purple"),
@@ -123,12 +123,12 @@ internal static class HudElements
         _ => auto,
     };
 
-    private static HudOption ToneOption(string key = "tone", string label = "Color") => HudOption.Choice(key, label, "auto", Tones);
+    internal static HudOption ToneOption(string key = "tone", string label = "Color") => HudOption.Choice(key, label, "auto", Tones);
 
-    private static HudOption SourceOption(string value) =>
-        HudOption.Choice("src", "Shows", value, Sources.Select(s => new HudChoice(s.Id, s.Label, null, s.Group)).ToArray());
+    internal static HudOption SourceOption(string value, string key = "src", string label = "Shows") =>
+        HudOption.Choice(key, label, value, Sources.Select(s => new HudChoice(s.Id, s.Label, null, s.Group)).ToArray());
 
-    private static HudWidgetDef Def(string kind, string name, string description, double w, double h, double minW, double minH, Func<HudWidget> create, params HudOption[] options) =>
+    internal static HudWidgetDef Def(string kind, string name, string description, double w, double h, double minW, double minH, Func<HudWidget> create, params HudOption[] options) =>
         new(Prefix + kind, name, description, w, h, create) { MinW = minW, MinH = minH, DefaultHz = 30, Options = options };
 
     public static readonly (string Group, HudWidgetDef[] Defs)[] Groups =
@@ -147,16 +147,15 @@ internal static class HudElements
             Def("title", "Title bar", "A heading strip with your widget's name and the session on the right", 260, 26, 120, 20, () => new TitleElement(),
                 HudOption.Choice("info", "Right side", "session", new HudChoice("session", "Position, lap, time left"), new HudChoice("track", "Track and air temp"), new HudChoice("none", "Nothing")),
                 HudOption.Bool("mark", "Accent mark", true)),
-            Def("text", "Text", "Your own words; the text is the part's name", 120, 28, 40, 18, () => new TextElement(),
+            Def("text", "Text", "Your own words with live values: Fuel {fuel}, {fuelLaps:1} laps", 120, 28, 40, 18, () => new TextElement(),
                 HudOption.Choice("align", "Align", "left", new HudChoice("left", "Left"), new HudChoice("center", "Center"), new HudChoice("right", "Right")),
                 HudOption.Bool("bold", "Bold", true),
                 HudOption.Bool("caps", "Capitals", true),
+                HudOption.Bool("units", "Units after values", true, "Off: write your own, like Fuel {fuel} L"),
                 ToneOption()),
-            Def("panel", "Panel", "A box behind other parts", 140, 80, 10, 10, () => new PanelElement(),
-                HudOption.Int("shade", "Shade", 8, 0, 40, "%"),
-                HudOption.Int("round", "Corners", 6, 0, 30, "PX"),
-                HudOption.Bool("edge", "Accent edge", false)),
-            Def("line", "Line", "A thin divider", 140, 8, 6, 2, () => new LineElement(), ToneOption()),
+            CreatorParts.Panel,
+            CreatorParts.Line,
+            CreatorParts.Image,
         }),
         ("Timing", new[]
         {
@@ -168,7 +167,7 @@ internal static class HudElements
                 HudOption.Choice("ref", "Against", "deltaBest", new HudChoice("deltaBest", "My best lap"), new HudChoice("deltaSession", "Session best"), new HudChoice("deltaOptimal", "Optimal lap"))),
             Def("laptimes", "Lap times", "Current, last and best lap in rows", 160, 66, 120, 54, () => new LapTimesElement(),
                 HudOption.Bool("current", "Current lap", true), HudOption.Bool("last", "Last lap", true), HudOption.Bool("best", "Best lap", true), HudOption.Bool("delta", "Delta to best", false)),
-            Def("clock", "Time left", "Session time left as a clock", 110, 40, 70, 26, () => new ClockElement()),
+            CreatorParts.Clock,
             Def("sectors", "Sectors", "This lap's sectors: purple best, green faster than your best lap, yellow slower", 220, 30, 100, 18, () => new SectorsElement(),
                 HudOption.Choice("show", "Shows", "times", new HudChoice("times", "Times"), new HudChoice("delta", "Gap to my best"), new HudChoice("names", "Sector names"))),
             Def("laphistory", "Lap history", "Your recent laps with the gap to your best; taller shows more laps", 170, 110, 170, 62, () => new LapHistoryElement(),
@@ -176,21 +175,45 @@ internal static class HudElements
             Def("spread", "Lap time spread", "How even your laps are: best, average and spread with a dot per lap", 200, 64, 140, 44, () => new SpreadElement()),
             Def("session", "Session", "Session name with laps or time left", 200, 34, 120, 22, () => new SessionElement(),
                 HudOption.Choice("show", "Shows", "auto", new HudChoice("auto", "Automatic"), new HudChoice("time", "Time left"), new HudChoice("laps", "Laps left")), HudOption.Bool("label", "Session name", true)),
+            CreatorParts.Stopwatch,
+            CreatorParts.Countdown,
+            CreatorParts.Target,
+            CreatorParts.Ghost,
         }),
         ("Car", new[]
         {
             Def("gear", "Gear", "The gear, with RPM around it and the speed below", 110, 110, 70, 70, () => new GearElement(),
-                HudOption.Choice("look", "Look", "dial", new HudChoice("dial", "Dial"), new HudChoice("number", "Number only")),
-                HudOption.Bool("speed", "Speed", true), HudOption.Bool("rpm", "RPM", false)),
+                new[]
+                {
+                    HudOption.Choice("look", "Look", "dial", new[] { new HudChoice("dial", "Dial"), new HudChoice("number", "Number only") }.Concat(Tach.Looks).ToArray()),
+                    HudOption.Bool("speed", "Speed", true), HudOption.Bool("rpm", "RPM", false, "Dial and number only: the other looks always show the RPM"),
+                    HudOption.Choice("lights", "Light colors", Tach.Classic, Tach.LightSets),
+                    HudOption.Bool("window", "Shift window", false, "Marks where you shift up in each gear on your fastest clean laps"),
+                }.Concat(RpmOptions.Colors()).Append(RpmOptions.Flash()).Append(RpmOptions.Sweep()).Concat(RpmOptions.NeedleAndTicks()).Concat(RpmOptions.GearInk()).Append(RpmOptions.Memory()).ToArray())
+                with { Editor = RpmParts.GearEditor },
             Def("shift", "Shift lights", "The car's own shift light points as a row of lights", 240, 22, 80, 12, () => new ShiftElement(),
-                HudOption.Int("size", "Light width", 20, 8, 60, "PX", "Longer shift lights get more lights instead of wider ones"),
-                HudOption.Choice("look", "Look", "blocks", new HudChoice("blocks", "Blocks"), new HudChoice("dots", "Dots")), HudOption.Bool("flash", "Flash at the shift point", true)),
+                new[]
+                {
+                    HudOption.Int("size", "Light width", 20, 8, 60, "PX", "Longer shift lights get more lights instead of wider ones"),
+                    HudOption.Choice("look", "Look", "blocks", new HudChoice("blocks", "Blocks"), new HudChoice("dots", "Dots"),
+                        new HudChoice(Tach.Strip, "LED strip", "Round lights in a dark strip"), new HudChoice(Tach.Center, "Center-in lights", "Lights fill from both ends and meet in the middle"),
+                        new HudChoice(Tach.Curved, "Curved bar", "A bar along a wide curve")),
+                    HudOption.Bool("flash", "Flash at the shift point", true),
+                    HudOption.Choice("lights", "Light colors", Tach.Classic, Tach.LightSets),
+                }.Concat(RpmOptions.Colors()).Append(RpmOptions.Flash()).Append(RpmOptions.Sweep()).Append(RpmOptions.Memory()).ToArray())
+                with { Editor = RpmParts.ShiftEditor },
             Def("pedals", "Pedal bars", "Throttle, brake and clutch as bars", 90, 100, 54, 60, () => new PedalsElement(),
+                HudOption.Choice("look", "Look", PedalLooks.Bars, PedalLooks.Looks),
                 HudOption.Bool("clutch", "Clutch", true),
-                HudOption.Bool("numbers", "Numbers", true)),
+                HudOption.Bool("numbers", "Numbers", true, "Bars only"),
+                HudOption.Bool("peak", "Brake peak hold", false, "A mark that stays at your hardest brake press for two seconds")),
             Def("trace", "Input trace", "Throttle and brake over the last few seconds", 240, 70, 120, 40, () => new TraceElement("inputs"),
-                HudOption.Int("seconds", "Seconds shown", 6, 2, 20, Units.S)),
-            Def("steer", "Steering wheel", "A wheel that turns with yours", 70, 70, 36, 36, () => new SteerElement()),
+                HudOption.Int("seconds", "Seconds shown", 6, 2, 20, Units.S),
+                HudOption.Bool("ghost", "Best lap ghost", false, "Your best clean lap's throttle and brake as a faint line, at the same place on track"),
+                HudOption.Bool("trail", "Trail braking shading", false, "Shades where you brake and steer at once"),
+                HudOption.Bool("coast", "Coasting shading", false, "Shades where neither pedal is pressed")),
+            Def("steer", "Steering wheel", "A wheel that turns with yours", 70, 70, 36, 36, () => new SteerElement(),
+                HudOption.Choice("shape", "Shape", WheelShape.Round, WheelShape.Shapes)),
             Def("tyres", "Tires", "Four tires colored by temperature", 100, 110, 60, 64, () => new TyresElement(),
                 HudOption.Bool("numbers", "Numbers", true), HudOption.Choice("show", "Shows", "temp", new HudChoice("temp", "Temperature"), new HudChoice("wear", "Tire left"))),
             Def("gforce", "G-force", "A dot showing cornering and braking force", 90, 90, 56, 56, () => new GForceElement()),
@@ -229,6 +252,8 @@ internal static class HudElements
                 HudOption.Choice("look", "Look", "banner", new HudChoice("banner", "Banner"), new HudChoice("sides", "Arrows to the side"))),
             Def("rejoin", "Rejoin helper", "While you're off track: wait or go, by the gap to the next car", 200, 40, 120, 26, () => new RejoinElement(),
                 HudOption.Number("wait", "Wait below", 2.5, 1, 6, 0.5, Units.S)),
+            CreatorParts.Badge,
+            CreatorParts.Ticker,
         }),
         ("Track", new[]
         {
@@ -236,6 +261,7 @@ internal static class HudElements
             Def("weather", "Weather", "Track and air temperature and how wet it is", 200, 40, 120, 26, () => new WeatherElement(),
                 HudOption.Bool("track", "Track temp", true), HudOption.Bool("air", "Air temp", true), HudOption.Bool("surface", "Surface", true), HudOption.Bool("humidity", "Humidity", false)),
         }),
+        ("Build your own", CreatorParts.Builders),
     };
 
     public static IEnumerable<HudWidgetDef> All => Groups.SelectMany(g => g.Defs);
@@ -408,10 +434,24 @@ internal sealed class TitleElement : ElementWidget
 
 internal sealed class TextElement : ElementWidget
 {
+    private string? _template;
+    private string _expanded = "";
+    private double _expandedAt = double.NegativeInfinity;
+
     public override void Draw(HudPainter p, HudView v)
     {
         var o = v.Options;
         string text = v.Config.Name ?? "Text";
+        if (CreatorText.HasTokens(text))
+        {
+            if (!ReferenceEquals(text, _template) || v.Now - _expandedAt >= 0.25 || v.Now < _expandedAt)
+            {
+                _template = text;
+                _expandedAt = v.Now;
+                _expanded = CreatorText.Expand(text, v, o.Bool("units"));
+            }
+            text = _expanded;
+        }
         if (o.Bool("caps")) text = Caps(text);
         var box = RectangleF.Inflate(p.Bounds, -4, 0);
         p.Text(text, HudElements.Fit(p, box, 0.62f, o.Bool("bold")), HudElements.Tone(p, o.Choice("tone"), p.P.Heading), box, Align(o.Choice("align")));
@@ -420,23 +460,112 @@ internal sealed class TextElement : ElementWidget
 
 internal sealed class PanelElement : ElementWidget
 {
+    private readonly PointF[] _shape = new PointF[6];
+
     public override void Draw(HudPainter p, HudView v)
     {
         var o = v.Options;
         float round = o.Int("round");
-        p.Fill(p.Bounds, p.Raised(o.Int("shade") / 100.0), round);
-        if (o.Bool("edge")) p.Outline(p.Bounds, p.P.Accent, 1, round);
+        string fill = o.Choice("fill");
+        double opacity = o.Int("opacity") / 100.0;
+        var color = fill == "panel" ? p.Raised(o.Int("shade") / 100.0) : HudElements.Tone(p, fill, p.P.Accent);
+        color = HudPalette.Alpha(color, (int)Math.Round(color.A * opacity));
+        var edge = HudElements.Tone(p, o.Choice("edgeTone"), p.P.Accent);
+        var b = p.Bounds;
+        string shape = o.Choice("shape");
+        if (shape == "box")
+        {
+            p.Fill(b, color, round);
+            if (o.Bool("edge")) p.Outline(b, edge, 1, round);
+            return;
+        }
+        var state = p.G.Save();
+        p.G.SmoothingMode = SmoothingMode.AntiAlias;
+        if (shape == "circle")
+        {
+            var r = RectangleF.Inflate(b, -0.5f, -0.5f);
+            p.G.FillEllipse(p.Brush(color), r);
+            if (o.Bool("edge")) p.G.DrawEllipse(p.Pen(edge, 1), r);
+            p.G.Restore(state);
+            return;
+        }
+        int n = Outline(shape, RectangleF.Inflate(b, -0.5f, -0.5f), o.Bool("mirror"));
+        var pts = n == 6 ? _shape : _quad;
+        if (n == 4) Array.Copy(_shape, _quad, 4);
+        p.G.FillPolygon(p.Brush(color), pts);
+        if (o.Bool("edge")) p.G.DrawPolygon(p.Pen(edge, 1), pts);
+        p.G.Restore(state);
     }
+
+    private readonly PointF[] _quad = new PointF[4];
+
+    private int Outline(string shape, RectangleF r, bool mirror)
+    {
+        float l = r.Left, t = r.Top, rt = r.Right, bt = r.Bottom, cy = r.Y + r.Height / 2;
+        switch (shape)
+        {
+            case "hexagon":
+            {
+                float k = MathF.Min(r.Height * 0.29f, r.Width / 2);
+                Set(0, l, cy); Set(1, l + k, t); Set(2, rt - k, t); Set(3, rt, cy); Set(4, rt - k, bt); Set(5, l + k, bt);
+                return 6;
+            }
+            case "chevron":
+            {
+                float k = MathF.Min(r.Height * 0.4f, r.Width / 2);
+                if (mirror) { Set(0, rt, t); Set(1, l + k, t); Set(2, l, cy); Set(3, l + k, bt); Set(4, rt, bt); Set(5, rt - k, cy); }
+                else { Set(0, l, t); Set(1, rt - k, t); Set(2, rt, cy); Set(3, rt - k, bt); Set(4, l, bt); Set(5, l + k, cy); }
+                return 6;
+            }
+            default:
+            {
+                float k = MathF.Min(r.Height * 0.35f, r.Width / 2);
+                if (mirror) { Set(0, l, t); Set(1, rt - k, t); Set(2, rt, bt); Set(3, l + k, bt); }
+                else { Set(0, l + k, t); Set(1, rt, t); Set(2, rt - k, bt); Set(3, l, bt); }
+                return 4;
+            }
+        }
+    }
+
+    private void Set(int i, float x, float y) => _shape[i] = new PointF(x, y);
 }
 
 internal sealed class LineElement : ElementWidget
 {
+    private Pen? _pen;
+    private (int Argb, int Width, string Dash) _penKey;
+
+    public override void Dispose() => _pen?.Dispose();
+
     public override void Draw(HudPainter p, HudView v)
     {
+        var o = v.Options;
         var b = p.Bounds;
-        var c = HudElements.Tone(p, v.Options.Choice("tone"), p.P.LineStrong);
-        if (b.Width >= b.Height) p.Line(b.Left, b.Y + b.Height / 2, b.Right, b.Y + b.Height / 2, c, 1);
-        else p.Line(b.X + b.Width / 2, b.Top, b.X + b.Width / 2, b.Bottom, c, 1);
+        var c = HudElements.Tone(p, o.Choice("tone"), p.P.LineStrong);
+        int width = o.Int("width");
+        string dash = o.Choice("dash"), slant = o.Choice("slant");
+        if (dash == "solid" && slant == "straight")
+        {
+            if (b.Width >= b.Height) p.Line(b.Left, b.Y + b.Height / 2, b.Right, b.Y + b.Height / 2, c, width);
+            else p.Line(b.X + b.Width / 2, b.Top, b.X + b.Width / 2, b.Bottom, c, width);
+            return;
+        }
+        var key = (c.ToArgb(), width, dash);
+        if (_pen is null || key != _penKey)
+        {
+            _pen?.Dispose();
+            _penKey = key;
+            _pen = new Pen(c, width) { DashStyle = dash switch { "dashed" => DashStyle.Dash, "dotted" => DashStyle.Dot, _ => DashStyle.Solid } };
+            if (dash == "dotted") _pen.DashCap = DashCap.Round;
+        }
+        var state = p.G.Save();
+        if (slant != "straight") p.G.SmoothingMode = SmoothingMode.AntiAlias;
+        float inset = width / 2f;
+        if (slant == "up") p.G.DrawLine(_pen, b.Left + inset, b.Bottom - inset, b.Right - inset, b.Top + inset);
+        else if (slant == "down") p.G.DrawLine(_pen, b.Left + inset, b.Top + inset, b.Right - inset, b.Bottom - inset);
+        else if (b.Width >= b.Height) p.G.DrawLine(_pen, b.Left, b.Y + b.Height / 2, b.Right, b.Y + b.Height / 2);
+        else p.G.DrawLine(_pen, b.X + b.Width / 2, b.Top, b.X + b.Width / 2, b.Bottom);
+        p.G.Restore(state);
     }
 }
 
@@ -469,25 +598,33 @@ internal sealed class DeltaElement : ElementWidget
 
 internal sealed class TraceElement(string what) : ElementWidget
 {
-    private readonly float[] _a = new float[200], _b = new float[200];
+    private readonly float[] _a = new float[200], _b = new float[200], _c = new float[200], _d = new float[200];
     private int _count;
-    private double _sampled;
+    private double _sampled = double.NegativeInfinity;
+    private readonly GraphicsPath _path = new();
 
     public override bool Animating => true;
+
+    public override void Dispose() => _path.Dispose();
 
     public override void Draw(HudPainter p, HudView v)
     {
         var box = RectangleF.Inflate(p.Bounds, -3, -3);
-        double span = what == "inputs" ? v.Options.Int("seconds") : 20;
-        if (v.Now - _sampled >= span / _a.Length)
+        bool inputs = what == "inputs";
+        double span = inputs ? v.Options.Int("seconds") : 20;
+        if (v.Now - _sampled >= span / _a.Length || v.Now < _sampled)
         {
             _sampled = v.Now;
             Array.Copy(_a, 1, _a, 0, _a.Length - 1);
             Array.Copy(_b, 1, _b, 0, _b.Length - 1);
-            if (what == "inputs")
+            Array.Copy(_c, 1, _c, 0, _c.Length - 1);
+            Array.Copy(_d, 1, _d, 0, _d.Length - 1);
+            if (inputs)
             {
                 _a[^1] = (float)(v.Frame.Throttle ?? 0);
                 _b[^1] = (float)(v.Frame.Brake ?? 0);
+                _c[^1] = (float)(InputsWidget.SteerDegrees(v.Frame.Steering) ?? 0);
+                _d[^1] = v.Frame.LapDist is { } ld && double.IsFinite(ld) ? (float)ld : float.NaN;
             }
             else
             {
@@ -502,15 +639,69 @@ internal sealed class TraceElement(string what) : ElementWidget
         var state = p.G.Save();
         if (_count < 2)
         {
-            Sample(p, box, what == "inputs" ? p.P.ThrottleInput : p.P.Accent, 0);
-            if (what == "inputs") Sample(p, box, p.P.BrakeInput, 1);
+            Sample(p, box, inputs ? p.P.ThrottleInput : p.P.Accent, 0);
+            if (inputs) Sample(p, box, p.P.BrakeInput, 1);
             p.G.Restore(state);
             return;
         }
         p.G.SmoothingMode = SmoothingMode.AntiAlias;
-        Lines(p, box, _a, what == "inputs" ? p.P.ThrottleInput : p.P.Accent);
-        if (what == "inputs") Lines(p, box, _b, p.P.BrakeInput);
+        if (inputs)
+        {
+            var o = v.Options;
+            if (o.Bool("coast")) Shade(p, box, false, HudPalette.Alpha(p.P.Muted, 38));
+            if (o.Bool("trail")) Shade(p, box, true, HudPalette.Alpha(p.P.Plum, 70));
+            if (o.Bool("ghost") && GhostLap.Of(v, p) is { LengthM: > 0 } best)
+            {
+                Ghost(p, box, best, Core.SessionStats.TraceChannel.Brake, HudPalette.Alpha(p.P.BrakeInput, 120));
+                Ghost(p, box, best, Core.SessionStats.TraceChannel.Throttle, HudPalette.Alpha(p.P.ThrottleInput, 120));
+            }
+        }
+        Lines(p, box, _a, inputs ? p.P.ThrottleInput : p.P.Accent);
+        if (inputs) Lines(p, box, _b, p.P.BrakeInput);
         p.G.Restore(state);
+    }
+
+    private float X(RectangleF r, int i) => r.Left + r.Width * (_a.Length - _count + i) / (_a.Length - 1);
+
+    private void Shade(HudPainter p, RectangleF r, bool trail, Color c)
+    {
+        int start = _a.Length - _count;
+        float from = float.NaN;
+        for (int i = 0; i < _count; i++)
+        {
+            int k = start + i;
+            bool on = trail ? InputsWidget.TrailBraking(_b[k], _c[k]) : InputsWidget.Coasting(_a[k], _b[k]);
+            float x = X(r, i);
+            if (on && float.IsNaN(from)) from = x;
+            else if (!on && !float.IsNaN(from)) { p.Fill(RectangleF.FromLTRB(from, r.Top, x, r.Bottom), c); from = float.NaN; }
+        }
+        if (!float.IsNaN(from)) p.Fill(RectangleF.FromLTRB(from, r.Top, r.Right, r.Bottom), c);
+    }
+
+    private void Ghost(HudPainter p, RectangleF r, Core.SessionStats.LapTrace best, Core.SessionStats.TraceChannel channel, Color c)
+    {
+        _path.Reset();
+        int start = _a.Length - _count;
+        bool have = false, open = false;
+        PointF last = default;
+        double lastDist = double.NaN;
+        for (int i = 0; i < _count; i++)
+        {
+            float dist = _d[start + i];
+            if (float.IsNaN(dist)) { have = open = false; continue; }
+            double d = dist % best.LengthM;
+            if (have && Math.Abs(d - lastDist) > 60) have = open = false;
+            var pt = new PointF(X(r, i), r.Bottom - 2 - (r.Height - 4) * (float)Math.Clamp(best.At(channel, d) ?? 0, 0, 1));
+            if (have)
+            {
+                if (!open) { _path.StartFigure(); open = true; }
+                _path.AddLine(last, pt);
+            }
+            last = pt;
+            lastDist = d;
+            have = true;
+        }
+        if (_path.PointCount > 1) p.G.DrawPath(p.Pen(c, 1.3f), _path);
     }
 
     private static void Sample(HudPainter p, RectangleF r, Color c, int kind)
@@ -527,11 +718,16 @@ internal sealed class TraceElement(string what) : ElementWidget
 
     private void Lines(HudPainter p, RectangleF r, float[] values, Color c)
     {
+        _path.Reset();
         int start = values.Length - _count;
-        var pts = new PointF[_count];
-        for (int i = 0; i < _count; i++)
-            pts[i] = new PointF(r.Left + r.Width * (values.Length - _count + i) / (values.Length - 1), r.Bottom - 2 - (r.Height - 4) * values[start + i]);
-        p.G.DrawLines(p.Pen(c, 1.8f), pts);
+        var last = new PointF(X(r, 0), r.Bottom - 2 - (r.Height - 4) * values[start]);
+        for (int i = 1; i < _count; i++)
+        {
+            var pt = new PointF(X(r, i), r.Bottom - 2 - (r.Height - 4) * values[start + i]);
+            _path.AddLine(last, pt);
+            last = pt;
+        }
+        p.G.DrawPath(p.Pen(c, 1.8f), _path);
     }
 }
 
@@ -565,27 +761,91 @@ internal sealed class LapTimesElement : ElementWidget
 
 internal sealed class ClockElement : ElementWidget
 {
+    private readonly string[] _text = { "", "" };
+    private readonly long[] _key = { -1, -1 };
+
+    public override bool Animating => _animating;
+
+    private bool _animating;
+
+    private string Time(int slot, double? seconds, bool twelve, bool withSeconds)
+    {
+        if (seconds is not { } s || !double.IsFinite(s)) return RaceFormat.Missing;
+        long key = (long)Math.Floor(s) * 4 + (twelve ? 2 : 0) + (withSeconds ? 1 : 0);
+        if (key != _key[slot])
+        {
+            _key[slot] = key;
+            _text[slot] = CreatorClock.TimeOfDay(s, twelve, withSeconds);
+        }
+        return _text[slot];
+    }
+
     public override void Draw(HudPainter p, HudView v)
     {
-        var t = v.Frame.SessionTimeRemain is { } x && x < 1e6 ? x : (double?)null;
-        ValueElement.Number(p, RaceFormat.Clock(t), "", p.P.Heading, RectangleF.Inflate(p.Bounds, -4, -2), HAlign.Center, 0.8f);
+        var o = v.Options;
+        string show = o.Choice("show");
+        var box = RectangleF.Inflate(p.Bounds, -4, -2);
+        _animating = show != "left";
+        if (show == "left")
+        {
+            var t = v.Frame.SessionTimeRemain is { } x && x < 1e6 ? x : (double?)null;
+            ValueElement.Number(p, RaceFormat.Clock(t), "", p.P.Heading, box, HAlign.Center, 0.8f);
+            return;
+        }
+        string hours = o.Choice("hours");
+        bool twelve = hours == "12" || hours == "auto" && Core.Services.Dates.TwelveHour;
+        bool secs = o.Bool("seconds");
+        string real = Time(0, DateTime.Now.TimeOfDay.TotalSeconds, twelve, secs);
+        string sim = Time(1, v.Frame.SimTimeOfDay, twelve, secs);
+        if (show != "both")
+        {
+            ValueElement.Number(p, show == "sim" ? sim : real, "", p.P.Heading, box, HAlign.Center, 0.8f);
+            return;
+        }
+        float h = box.Height / 2;
+        ElementDraw.Row(p, new RectangleF(box.X, box.Y, box.Width, h), "LOCAL", real, p.LabelColor, p.P.Heading, 0.62f);
+        ElementDraw.Row(p, new RectangleF(box.X, box.Y + h, box.Width, h), "SIM", sim, p.LabelColor, p.P.Heading, 0.62f);
     }
 }
 
 internal sealed class GearElement : ElementWidget
 {
+    private readonly TachScratch _scratch = new();
+    private readonly RpmStyle _style = new();
+    private readonly GearInk _ink = new();
+    private readonly StartSweep _sweeper = new();
+
+    public override void Dispose() => _scratch.Dispose();
+
     public override void Draw(HudPainter p, HudView v)
     {
         var f = v.Frame;
         var box = p.Bounds;
         string gear = f.Gear is { } g ? g < 0 ? "R" : g == 0 ? "N" : g.ToString(System.Globalization.CultureInfo.InvariantCulture) : RaceFormat.Missing;
         bool speed = v.Options.Bool("speed");
-        if (v.Options.Choice("look") == "number")
+        string look = v.Options.Choice("look");
+        _style.Read(v.Options, p.P.Night);
+        var s = f.Session;
+        double top0 = Math.Max(s.RedlineRpm ?? 0, Math.Max(s.BlinkRpm ?? 0, s.ShiftRpm ?? 0));
+        if (top0 <= 0) top0 = 8000;
+        double shiftAt = Math.Min(s.ShiftRpm ?? top0 * 0.95, top0);
+        double? rpmNow = f.Rpm;
+        if (_sweeper.Fraction(StartSweep.InCar(f), v.Now, _style.Sweep && !p.ReducedMotion && !p.IsPreview) is { } k) rpmNow = k * top0;
+        _ink.Update(v, p, _style, shiftAt);
+        var ink = _ink.Of(p, _style, f.Gear, v.Now, p.P.Heading);
+        if (Tach.IsLook(look))
+        {
+            var t = Tach.ForElement(v, p, rpmNow, v.Options.Choice("lights"), v.Options.Bool("window"), true, speed, false, _style, ink);
+            Tach.Draw(p, _scratch, look, box, t);
+            RpmFlash.Draw(p, _style, box, rpmNow >= t.Shift, v.Now);
+            return;
+        }
+        if (look == "number")
         {
             bool rpmLine = v.Options.Bool("rpm");
             int lines = (speed ? 1 : 0) + (rpmLine ? 1 : 0);
             var top = new RectangleF(box.X, box.Y, box.Width, box.Height * (1 - 0.24f * lines));
-            ValueElement.Number(p, gear, "", p.P.Heading, top, HAlign.Center, 0.95f);
+            ValueElement.Number(p, gear, "", ink, top, HAlign.Center, 0.95f);
             float y = top.Bottom, lh = box.Height * 0.24f;
             if (speed) { Speed(p, v, new RectangleF(box.X, y, box.Width, lh)); y += lh; }
             if (rpmLine) Rpm(p, v, new RectangleF(box.X, y, box.Width, lh), p.P.Muted);
@@ -595,17 +855,24 @@ internal sealed class GearElement : ElementWidget
         var ring = new RectangleF(box.X + (box.Width - size) / 2, box.Y + (box.Height - size) / 2, size, size);
         float w = MathF.Max(2, size * 0.075f);
         var arc = RectangleF.Inflate(ring, -w / 2, -w / 2);
-        var s = f.Session;
         double max = s.RedlineRpm ?? s.ShiftRpm ?? 8000, shift = s.ShiftRpm ?? max * 0.95;
-        double frac = f.Rpm is { } rpm && max > 0 ? Math.Clamp(rpm / max, 0, 1) : 0;
+        double frac = rpmNow is { } rpm && max > 0 ? Math.Clamp(rpm / max, 0, 1) : 0;
         p.G.DrawArc(p.FlatPen(p.Raised(0.12), w), arc, 135, 270);
-        var color = f.Rpm >= shift ? p.P.Danger : p.P.Good;
+        string lights = v.Options.Choice("lights");
+        var color = lights == Tach.Classic ? rpmNow >= shift ? _style.Blink ?? p.P.Danger : p.P.Good
+            : rpmNow >= shift ? Tach.ShiftColor(p, lights, _style) : Tach.LightColor(p, lights, frac, _style);
         if (frac > 0) p.G.DrawArc(p.FlatPen(color, w), arc, 135, (float)(270 * frac));
+        if (v.Options.Bool("window") && ShiftWindow.Of(v, p, f.Gear) is { Known: true } band && max > 0)
+        {
+            float a = 135 + 270 * (float)Math.Clamp(band.Lo / max, 0, 1), b = Math.Max(135 + 270 * (float)Math.Clamp(band.Hi / max, 0, 1), a + 3);
+            p.G.DrawArc(p.FlatPen(Tach.BandInk(p), MathF.Max(1.5f, w * 0.4f)), RectangleF.Inflate(arc, -w, -w), a, b - a);
+        }
         var mid = new RectangleF(ring.X, ring.Y + size * 0.16f, ring.Width, size * 0.5f);
-        ValueElement.Number(p, gear, "", p.P.Heading, mid, HAlign.Center, 0.95f);
+        ValueElement.Number(p, gear, "", ink, mid, HAlign.Center, 0.95f);
         bool rpmOn = v.Options.Bool("rpm");
         if (speed) Speed(p, v, new RectangleF(ring.X + size * 0.22f, ring.Y + size * 0.66f, size * 0.56f, size * 0.16f));
         if (rpmOn) Rpm(p, v, new RectangleF(ring.X + size * 0.25f, ring.Y + (speed ? size * 0.82f : size * 0.68f), size * 0.5f, size * 0.13f), f.Rpm >= shift ? p.P.Danger : p.P.Muted);
+        RpmFlash.Draw(p, _style, box, rpmNow >= shift, v.Now);
     }
 
     private static void Rpm(HudPainter p, HudView v, RectangleF r, Color c)
@@ -623,27 +890,46 @@ internal sealed class GearElement : ElementWidget
 
 internal sealed class ShiftElement : ElementWidget
 {
+    private readonly RpmStyle _style = new();
+    private readonly StartSweep _sweeper = new();
+
     public override bool Animating => true;
 
     public override void Draw(HudPainter p, HudView v)
     {
         var f = v.Frame;
         var s = f.Session;
+        _style.Read(v.Options, p.P.Night);
         int n = Math.Clamp((int)Math.Round(p.Bounds.Width / Math.Max(4, v.Options.Int("size"))), 3, 40);
         double shift = s.ShiftRpm ?? s.RedlineRpm ?? 7500, first = s.ShiftLightFirstRpm is { } fl && fl < shift ? fl : shift * 0.75;
         double rpm = f.Rpm ?? 0;
+        if (_sweeper.Fraction(StartSweep.InCar(f), v.Now, _style.Sweep && !p.ReducedMotion && !p.IsPreview) is { } k) rpm = k * Math.Max(shift, s.BlinkRpm ?? 0);
         if (p.IsPreview && rpm < first) rpm = first + (shift - first) * 0.62;
-        int lit = rpm <= first ? 0 : (int)Math.Ceiling(Math.Clamp((rpm - first) / Math.Max(1, shift - first), 0, 1) * n);
-        bool flash = v.Options.Bool("flash") && rpm >= shift && ((int)(v.Now * 8) & 1) == 0;
+        string look = v.Options.Choice("look"), lights = v.Options.Choice("lights");
         var box = p.Bounds;
+        if (look is Tach.Strip or Tach.Center or Tach.Curved)
+        {
+            var t = Tach.ForElement(v, p, rpm, lights, false, false, false, !v.Options.Bool("flash"), _style);
+            if (look == Tach.Curved) Tach.CurvedBar(p, box, t);
+            else
+            {
+                float u = Math.Max(0.2f, box.Height / 20f);
+                int count = look == Tach.Center ? Math.Max(4, n / 2 * 2) : n;
+                Tach.Leds(p, RectangleF.FromLTRB(box.Left + 2 * u, box.Top + 2 * u, box.Right - 2 * u, box.Bottom - 2 * u), t, count, look == Tach.Center, u);
+            }
+            if (v.Options.Bool("flash")) RpmFlash.Draw(p, _style, box, rpm >= shift, v.Now);
+            return;
+        }
+        int lit = rpm <= first ? 0 : (int)Math.Ceiling(Math.Clamp((rpm - first) / Math.Max(1, shift - first), 0, 1) * n);
+        bool flash = v.Options.Bool("flash") && rpm >= shift && !p.NoFlash && ((int)(v.Now * 8) & 1) == 0;
         float gap = MathF.Max(1.5f, box.Width / n * 0.12f);
         float w = (box.Width - gap * (n - 1)) / n;
-        bool dots = v.Options.Choice("look") == "dots";
+        bool dots = look == "dots";
         for (int i = 0; i < n; i++)
         {
             double at = (double)i / n;
-            var on = at < 0.4 ? p.P.Good : at < 0.75 ? p.P.Warn : p.P.Danger;
-            if (rpm >= shift && v.Options.Bool("flash")) on = p.P.Slate;
+            var on = lights == Tach.Classic ? at < 0.4 ? p.P.Good : at < 0.75 ? p.P.Warn : p.P.Danger : Tach.LightColor(p, lights, n > 1 ? (double)i / (n - 1) : 1, _style);
+            if (rpm >= shift && v.Options.Bool("flash")) on = lights == Tach.Classic ? _style.Blink ?? p.P.Slate : Tach.ShiftColor(p, lights, _style);
             var c = i < lit && !(rpm >= shift && flash) ? on : p.Raised(0.1);
             var r = new RectangleF(box.X + i * (w + gap), box.Y, w, box.Height);
             if (dots)
@@ -653,57 +939,74 @@ internal sealed class ShiftElement : ElementWidget
             }
             else p.Fill(r, c, MathF.Min(3, box.Height / 4));
         }
+        if (v.Options.Bool("flash")) RpmFlash.Draw(p, _style, box, rpm >= shift, v.Now);
     }
 }
 
 internal sealed class PedalsElement : ElementWidget
 {
+    private static readonly string[] Labels = { "CLU", "BRK", "THR" };
+    private readonly TachScratch _scratch = new();
+    private readonly PedalSlosh _slosh = new();
+    private double _peak, _peakAt = double.NegativeInfinity;
+
+    public override bool Animating => true;
+
+    public override void Dispose() => _scratch.Dispose();
+
     public override void Draw(HudPainter p, HudView v)
     {
         var f = v.Frame;
-        bool clutch = v.Options.Bool("clutch"), numbers = v.Options.Bool("numbers");
-        var bars = new List<(string Label, double Value, Color Color)>();
-        if (clutch) bars.Add(("CLU", 1 - (f.Clutch ?? 1), p.P.ClutchInput));
-        bars.Add(("BRK", f.Brake ?? 0, p.P.BrakeInput));
-        bars.Add(("THR", f.Throttle ?? 0, p.P.ThrottleInput));
+        bool clutch = v.Options.Bool("clutch"), numbers = v.Options.Bool("numbers"), peakOn = v.Options.Bool("peak");
+        double c = 1 - (f.Clutch ?? 1), b = f.Brake ?? 0, t = f.Throttle ?? 0;
+        _peak = PedalLooks.HoldPeak(_peak, _peakAt, b, v.Now, out _peakAt);
+        _slosh.Update(v.Now, t, b, c);
         var box = RectangleF.Inflate(p.Bounds, -2, -2);
-        float gap = MathF.Max(3, box.Width * 0.08f), w = (box.Width - gap * (bars.Count - 1)) / bars.Count;
-        float head = numbers ? Math.Clamp(box.Height * 0.18f, 11, 16) : 0, foot = Math.Clamp(box.Height * 0.17f, 10, 14);
-        for (int i = 0; i < bars.Count; i++)
+        string look = v.Options.Choice("look");
+        if (look != PedalLooks.Bars)
         {
+            PedalLooks.Draw(p, _scratch, _slosh, look, box, new PedalInput(t, b, c, true, true, clutch, p.P.BrakeInput, peakOn ? _peak : 0, true, v.Now, Math.Max(0.4f, box.Height / 100f)));
+            return;
+        }
+        int count = clutch ? 3 : 2;
+        float gap = MathF.Max(3, box.Width * 0.08f), w = (box.Width - gap * (count - 1)) / count;
+        float head = numbers ? Math.Clamp(box.Height * 0.18f, 11, 16) : 0, foot = Math.Clamp(box.Height * 0.17f, 10, 14);
+        for (int i = 0; i < count; i++)
+        {
+            int which = clutch ? i : i + 1;
+            double value = which == 0 ? c : which == 1 ? b : t;
+            var color = which == 0 ? p.P.ClutchInput : which == 1 ? p.P.BrakeInput : p.P.ThrottleInput;
             float x = box.X + i * (w + gap);
             var track = new RectangleF(x, box.Y + head + 2, w, box.Height - head - foot - 4);
             p.Fill(track, p.Sunken(0.3), 3);
-            float h = (float)(track.Height * Math.Clamp(bars[i].Value, 0, 1));
-            if (h > 0) p.Fill(new RectangleF(track.X, track.Bottom - h, w, h), bars[i].Color, 3);
-            if (numbers) p.Text(Math.Round(bars[i].Value * 100).ToString(System.Globalization.CultureInfo.InvariantCulture), p.Font(MathF.Max(7, head * 0.78f), true), p.P.Heading, new RectangleF(x - 4, box.Y, w + 8, head), HAlign.Center, ellipsis: false);
-            p.Text(bars[i].Label, p.Font(MathF.Max(7, foot * 0.78f), true), p.LabelColor, new RectangleF(x - 4, box.Bottom - foot, w + 8, foot), HAlign.Center, ellipsis: false);
+            float h = (float)(track.Height * Math.Clamp(value, 0, 1));
+            if (h > 0) p.Fill(new RectangleF(track.X, track.Bottom - h, w, h), color, 3);
+            if (which == 1 && peakOn && _peak > 0.03)
+            {
+                float py = track.Bottom - (float)(track.Height * Math.Clamp(_peak, 0, 1));
+                p.Line(track.X - 1, py, track.Right + 1, py, p.P.Heading, 1.6f);
+            }
+            if (numbers) p.Text(PooledText.Number("", (long)Math.Round(value * 100)), p.Font(MathF.Max(7, head * 0.78f), true), p.P.Heading, new RectangleF(x - 4, box.Y, w + 8, head), HAlign.Center, ellipsis: false);
+            p.Text(Labels[which], p.Font(MathF.Max(7, foot * 0.78f), true), p.LabelColor, new RectangleF(x - 4, box.Bottom - foot, w + 8, foot), HAlign.Center, ellipsis: false);
         }
     }
 }
 
 internal sealed class SteerElement : ElementWidget
 {
+    private readonly PointF[] _poly = new PointF[8];
+
     public override void Draw(HudPainter p, HudView v)
     {
         var box = p.Bounds;
         float size = MathF.Min(box.Width, box.Height) - 4;
-        var ring = new RectangleF(box.X + (box.Width - size) / 2, box.Y + (box.Height - size) / 2, size, size);
         float w = MathF.Max(2, size * 0.1f);
+        float angle = (float)(-(v.Frame.Steering ?? 0) * 180 / Math.PI);
         var state = p.G.Save();
         p.G.SmoothingMode = SmoothingMode.AntiAlias;
-        var rim = RectangleF.Inflate(ring, -w / 2, -w / 2);
-        p.G.DrawEllipse(p.FlatPen(p.Raised(0.2), w), rim);
-        float angle = (float)(-(v.Frame.Steering ?? 0) * 180 / Math.PI);
-        float cx = ring.X + size / 2, cy = ring.Y + size / 2, hub = size * 0.14f, reach = rim.Width / 2;
-        var spoke = p.FlatPen(p.Raised(0.2), MathF.Max(2, w * 0.8f));
-        foreach (float a in new[] { 180f, 0f, 90f })
-        {
-            double rad = (a + angle) * Math.PI / 180;
-            p.G.DrawLine(spoke, cx + (float)Math.Cos(rad) * hub, cy + (float)Math.Sin(rad) * hub, cx + (float)Math.Cos(rad) * reach, cy + (float)Math.Sin(rad) * reach);
-        }
-        p.G.FillEllipse(p.Brush(p.Raised(0.2)), cx - hub, cy - hub, hub * 2, hub * 2);
-        p.G.DrawArc(p.FlatPen(p.P.Accent, w), rim, -90 + angle - 12, 24);
+        var body = p.Raised(0.2);
+        var ink = new WheelShape.Ink(body, body, p.P.Accent, body, w, size * 0.14f);
+        WheelShape.Draw(p, _poly, box.X + box.Width / 2, box.Y + box.Height / 2, size / 2, angle, v.Options.Choice("shape"), ink);
         p.G.Restore(state);
     }
 }

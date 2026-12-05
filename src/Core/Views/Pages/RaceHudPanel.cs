@@ -14,7 +14,7 @@ namespace Core.Views.Pages;
 
 internal sealed partial class RaceHudWidgets
 {
-    private const double WellPad = 8, WellMinHeight = 160, PreviewShare = 1.2, SettingsMin = 470, StackBelowWidth = 820;
+    private const double WellPad = 8, NoteRoom = 22, WellMinHeight = 160, SettingsWidth = 480, StackBelowWidth = 820;
 
     internal readonly record struct PanelTarget(string? SettingId, string? Key, string? Id, string? Tab = null);
 
@@ -23,9 +23,6 @@ internal sealed partial class RaceHudWidgets
     private sealed record EditorTab(string Title, IReadOnlyList<EditorGroup> Groups);
 
     private Grid? _well;
-    private Border? _previewSource;
-    private Button? _previewPause;
-    private static bool _previewActualSize, _previewPaused;
     private Grid? _previewHost;
     private ScrollViewer? _pageScroll;
     private readonly TranslateTransform _previewFollow = new();
@@ -33,8 +30,9 @@ internal sealed partial class RaceHudWidgets
     private string? _tab;
     private StackPanel? _tabBody;
     private Border? _settings;
-    private Border? _tabStrip;
     private List<EditorTab> _tabs = new();
+    private string _foldKind = "";
+    private readonly Dictionary<string, string?> _openFolds = new(StringComparer.OrdinalIgnoreCase);
     private (string? Setting, (string Key, string Id)? Item) _pin;
     private readonly List<(FrameworkElement Head, List<FrameworkElement> Rows)> _groupHeads = new();
 
@@ -43,28 +41,26 @@ internal sealed partial class RaceHudWidgets
         var preview = PreviewCard(w, def);
         var settings = SettingsColumn(w, def);
         var grid = new Grid();
-        var settingsColumn = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = SettingsMin };
+        var previewColumn = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) };
         var gapColumn = new ColumnDefinition { Width = new GridLength(Ui.PanelSpacing) };
-        var previewColumn = new ColumnDefinition { Width = new GridLength(PreviewShare, GridUnitType.Star) };
-        grid.ColumnDefinitions.Add(settingsColumn);
-        grid.ColumnDefinitions.Add(gapColumn);
+        var settingsColumn = new ColumnDefinition { Width = new GridLength(SettingsWidth) };
         grid.ColumnDefinitions.Add(previewColumn);
+        grid.ColumnDefinitions.Add(gapColumn);
+        grid.ColumnDefinitions.Add(settingsColumn);
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetColumn(preview, 2);
-        grid.Children.Add(settings);
+        Grid.SetColumn(settings, 2);
         grid.Children.Add(preview);
+        grid.Children.Add(settings);
         bool stacked = false;
         grid.SizeChanged += (_, e) =>
         {
             bool stack = e.NewSize.Width < StackBelowWidth;
             if (stack == stacked) return;
             stacked = stack;
-            settingsColumn.MinWidth = stack ? 0 : SettingsMin;
             gapColumn.Width = new GridLength(stack ? 0 : Ui.PanelSpacing);
-            previewColumn.Width = stack ? new GridLength(0) : new GridLength(PreviewShare, GridUnitType.Star);
-            Grid.SetColumn(preview, stack ? 0 : 2);
-            Grid.SetRow(preview, stack ? 0 : 0);
+            settingsColumn.Width = stack ? new GridLength(0) : new GridLength(SettingsWidth);
+            Grid.SetColumn(settings, stack ? 0 : 2);
             Grid.SetRow(settings, stack ? 1 : 0);
             settings.Margin = new Thickness(0, stack ? Ui.PanelSpacing : 0, 0, 0);
         };
@@ -77,6 +73,7 @@ internal sealed partial class RaceHudWidgets
         {
             Def = def, W = w, Frame = _section.Preview.Race.Frame, KnownClasses = S.KnownClasses,
             Set = values => SetValues(w, def, values), Rebuild = Fill, Pictures = (id, choices) => Pictures(w, def, id, choices),
+            Overlay = S, OverlayChanged = () => { Changed(); if (_preview is not null) DrawPreview(w); },
         };
         _preview = new LiveImage { Stretch = Stretch.None, RenderTransform = _previewNudge };
         RenderOptions.SetBitmapScalingMode(_preview, BitmapScalingMode.NearestNeighbor);
@@ -91,9 +88,10 @@ internal sealed partial class RaceHudWidgets
         };
         _previewHost = previewHost;
         if (!IsCustom(w)) HookPreviewDrag(previewHost, w);
+        _previewNote = TextFit.TipWhenTrimmed(new TextBlock { Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(WellPad, 0, WellPad, 0) });
         var scroll = new ScrollViewer
         {
-            Content = previewHost, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = new StackPanel { Children = { previewHost, _previewNote } }, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalAlignment = VerticalAlignment.Top, Focusable = false, RenderTransform = _previewFollow,
         };
         _well = new Grid { ClipToBounds = true, MinHeight = WellMinHeight, Children = { scroll } };
@@ -108,7 +106,6 @@ internal sealed partial class RaceHudWidgets
         _well.Background = Brushes.Transparent;
 
         var title = new TextBlock { Text = "Preview", Style = Ui.Res<Style>("H3"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-        _previewNote = TextFit.TipWhenTrimmed(new TextBlock { Style = Ui.Res<Style>("Caption"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Right, Margin = new Thickness(10, 0, 0, 0) });
         _previewHidden = Ui.IconText("I.EyeOff", new TextBlock { Text = "Hidden in game", Style = Ui.Res<Style>("Caption") }, "TextMuted");
         _previewHidden.VerticalAlignment = VerticalAlignment.Center;
         _previewHidden.Margin = new Thickness(0, 0, 10, 0);
@@ -127,33 +124,7 @@ internal sealed partial class RaceHudWidgets
         }
         head.Children.Add(_previewHidden);
         head.Children.Add(new FrameworkElement());
-        _previewSource = Ui.Chip("Sample data", "SlateSoft", "SlateDeep");
-        _previewSource.Margin = new Thickness(0, 0, 8, 0);
-        _previewSource.VerticalAlignment = VerticalAlignment.Center;
-        var zoom = Ui.Segmented(new[] { "Fit", "100%" }, _previewActualSize ? 1 : 0, i =>
-        {
-            _previewActualSize = i == 1;
-            DrawPreview(w);
-        }, "hudpreviewzoom");
-        zoom.VerticalAlignment = VerticalAlignment.Center;
-        zoom.Margin = new Thickness(4, 0, 0, 0);
-        zoom.ToolTip = "Fit the preview to this panel, or show it at the size it's drawn in game";
-        var pause = Ui.IconButton(_previewPaused ? "I.Play" : "I.Pause", _previewPaused ? "Play the sample race" : "Pause the sample race", () => { }, "QuietIconButton");
-        pause.VerticalAlignment = VerticalAlignment.Center;
-        pause.Margin = new Thickness(6, 0, 0, 0);
-        pause.Click += (_, _) =>
-        {
-            _previewPaused = !_previewPaused;
-            pause.Content = new Icon { Data = Ui.Res<Geometry>(_previewPaused ? "I.Play" : "I.Pause"), Width = 13, Height = 13 };
-            pause.ToolTip = _previewPaused ? "Play the sample race" : "Pause the sample race";
-            System.Windows.Automation.AutomationProperties.SetName(pause, (string)pause.ToolTip);
-        };
-        _previewPause = pause;
-        var toolButtons = new StackPanel { Orientation = Orientation.Horizontal, Children = { _previewSource, zoom, pause } };
-        DockPanel.SetDock(toolButtons, Dock.Left);
-        var tools = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = true, Children = { toolButtons, _previewNote } };
-        var heading = new StackPanel { Children = { head, tools } };
-        var headBar = new Tile { Style = Ui.Res<Style>("Inset"), Padding = new Thickness(14, 10, 10, 10), Child = heading, Margin = new Thickness(0, 0, 0, Ui.PanelSpacing) };
+        var headBar = new Tile { Style = Ui.Res<Style>("Inset"), Padding = new Thickness(14, 10, 10, 10), Child = head, Margin = new Thickness(0, 0, 0, Ui.PanelSpacing) };
 
         var body = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(headBar, Dock.Top);
@@ -180,18 +151,37 @@ internal sealed partial class RaceHudWidgets
     private void FillSettings(HudWidgetConfig w, HudWidgetDef def)
     {
         _tabs = Tabs(w, def);
-        int index = Math.Max(0, _tabs.FindIndex(t => t.Title == _tab));
-        _tab = _tabs[index].Title;
-        _tabBody = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
-        _tabStrip = Ui.PageTabs(_tabs.Select(t => t.Title).ToList(), index, i =>
+        _foldKind = w.Kind;
+        if (!_openFolds.ContainsKey(w.Kind)) _openFolds[w.Kind] = _tabs[0].Title;
+        if (_tab is { } wanted && _tabs.Any(t => t.Title == wanted)) OpenFold = wanted;
+        _tabBody = new StackPanel();
+        var headBar = new Tile
         {
-            _tab = _tabs[i].Title;
-            ShowTab();
-            if (Motion.Flourish && _tabBody is { } shown) Motion.FadeIn(shown);
-        }, "hudtab", compact: true);
-        _tabStrip.HorizontalAlignment = HorizontalAlignment.Stretch;
-        _tabStrip.Margin = new Thickness(0, 0, 10, 0);
-        _settings!.Child = new StackPanel { Children = { _tabStrip, _tabBody } };
+            Style = Ui.Res<Style>("Inset"), Padding = new Thickness(14, 10, 10, 10), Margin = new Thickness(0, 0, 0, Ui.PanelSpacing),
+            Child = new TextBlock { Text = "Settings", Style = Ui.Res<Style>("H3"), VerticalAlignment = VerticalAlignment.Center },
+        };
+        var column = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(headBar, Dock.Top);
+        column.Children.Add(headBar);
+        column.Children.Add(_tabBody);
+        _settings!.Child = column;
+        ShowTab();
+    }
+
+    private string? OpenFold
+    {
+        get => _openFolds.GetValueOrDefault(_foldKind);
+        set => _openFolds[_foldKind] = value;
+    }
+
+    private void ToggleFold(string tab)
+    {
+        if (OpenFold == tab) OpenFold = null;
+        else
+        {
+            OpenFold = tab;
+            _tab = tab;
+        }
         ShowTab();
     }
 
@@ -200,19 +190,111 @@ internal sealed partial class RaceHudWidgets
         if (_tabBody is null || _tabs.Count == 0) return;
         _rows.Clear();
         _groupHeads.Clear();
+        _subRows.Clear();
         _tabBody.Children.Clear();
-        var tab = _tabs.FirstOrDefault(t => t.Title == _tab) ?? _tabs[0];
-        foreach (var group in tab.Groups)
+        var open = OpenFold;
+        foreach (var tab in _tabs)
         {
-            var rows = group.Rows();
-            var box = new SettingGroup(group.Title, true, null, foldable: false);
-            foreach (var r in rows) box.Add(r);
-            var tile = new Tile { Style = Ui.Res<Style>("Inset"), Padding = new Thickness(10, 2, 12, 8), Margin = new Thickness(0, 0, 0, 12), Child = box };
-            _groupHeads.Add((tile, rows));
-            _tabBody.Children.Add(tile);
+            bool isOpen = open == tab.Title;
+            var fold = new StackPanel { Children = { FoldHead(tab, isOpen) } };
+            if (isOpen)
+            {
+                var body = new StackPanel { Margin = new Thickness(0, 0, 0, 4) };
+                foreach (var group in tab.Groups)
+                {
+                    var rows = group.Rows();
+                    var box = new SettingGroup(group.Title, true, null, foldable: false);
+                    foreach (var r in Arrange(group, rows)) box.Add(r);
+                    _groupHeads.Add((box, rows));
+                    body.Children.Add(box);
+                }
+                fold.Children.Add(body);
+            }
+            _tabBody.Children.Add(new Tile { Style = Ui.Res<Style>("Inset"), Padding = new Thickness(6, 2, 12, 2), Margin = new Thickness(0, 0, 0, 8), Child = fold });
         }
-        if (_tabBody.Children.Count > 0 && _tabBody.Children[^1] is FrameworkElement last) last.Margin = new Thickness(0);
+        if (_tabBody.Children[^1] is FrameworkElement last) last.Margin = new Thickness(0);
         RefreshVisibility();
+    }
+
+    private List<FrameworkElement> Arrange(EditorGroup group, List<FrameworkElement> rows)
+    {
+        if (_context is not { } c || group.Settings.Count != rows.Count) return rows;
+        var editor = c.Def.EditorDef;
+        var settings = group.Settings.Select(id => editor.Setting(id)).ToList();
+        bool IsSwitch(HudSetting? s) => s is OptionSetting o && c.Def.Option(o.Key) is { Kind: HudOptionKind.Bool };
+        int PairKind(HudSetting? s) => IsSwitch(s) ? 1 : s is OptionSetting o && c.Def.Option(o.Key) is { Kind: HudOptionKind.Int or HudOptionKind.Number, Slider: false } ? 2 : 0;
+        int pairKind = 0;
+        var parent = new int[rows.Count];
+        for (int i = 0; i < rows.Count; i++)
+        {
+            parent[i] = -1;
+            if (settings[i] is not { ShowIf: not null } s) continue;
+            for (int p = i - 1; p >= 0; p--)
+                if (IsSwitch(settings[p]) && Follows(c, s, ((OptionSetting)settings[p]!).Key)) { parent[i] = p; break; }
+        }
+        var laid = new List<FrameworkElement>();
+        var pairs = new List<FrameworkElement>();
+        void Flush()
+        {
+            if (pairs.Count == 1) laid.Add(pairs[0]);
+            else if (pairs.Count > 1)
+            {
+                var split = new SplitColumns { ColumnGap = 12 };
+                foreach (var r in pairs) split.Children.Add(r);
+                laid.Add(split);
+            }
+            pairs.Clear();
+        }
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (parent[i] >= 0) continue;
+            var children = Enumerable.Range(i + 1, rows.Count - i - 1).Where(k => parent[k] == i).ToList();
+            if (children.Count == 0 && PairKind(settings[i]) is > 0 and var kind)
+            {
+                if (kind != pairKind) Flush();
+                pairKind = kind;
+                pairs.Add(rows[i]);
+                continue;
+            }
+            Flush();
+            laid.Add(rows[i]);
+            if (children.Count == 0) continue;
+            var under = new StackPanel();
+            foreach (var k in children) under.Children.Add(rows[k]);
+            var indent = new Border { Child = under, BorderThickness = Hairline.Edges(Sides.Left), Padding = new Thickness(12, 0, 0, 0), Margin = new Thickness(SubIndent, 0, 0, 2) };
+            indent.SetResourceReference(Border.BorderBrushProperty, "LineStrong");
+            _subRows.Add((indent, under));
+            laid.Add(indent);
+        }
+        Flush();
+        return laid;
+    }
+
+    private const double SubIndent = 9;
+
+    private readonly List<(Border Indent, StackPanel Rows)> _subRows = new();
+
+    private static bool Follows(HudSettingContext c, HudSetting s, string key)
+    {
+        var on = new HudWidgetConfig { Options = new Dictionary<string, string>(c.W.Options, StringComparer.OrdinalIgnoreCase) { [key] = "true" } };
+        var off = new HudWidgetConfig { Options = new Dictionary<string, string>(c.W.Options, StringComparer.OrdinalIgnoreCase) { [key] = "false" } };
+        return s.Visible(new HudOptions(c.Def, on)) && !s.Visible(new HudOptions(c.Def, off));
+    }
+
+    private Button FoldHead(EditorTab tab, bool open)
+    {
+        var chevron = new Icon { Width = 11, Height = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 9, 0), Data = Ui.Res<Geometry>(open ? "I.ChevronDown" : "I.ChevronRight") };
+        chevron.SetResourceReference(Control.ForegroundProperty, open ? "Accent" : "TextMuted");
+        var text = new StackPanel { Children = { new TextBlock { Text = tab.Title, Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold } } };
+        var line = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(chevron, Dock.Left);
+        line.Children.Add(chevron);
+        line.Children.Add(text);
+        var head = new Button { Style = Ui.Res<Style>("QuietButton"), Content = line, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(6, 8, 2, 8) };
+        ClickGuard.SetAllowRepeat(head, true);
+        System.Windows.Automation.AutomationProperties.SetName(head, tab.Title);
+        head.Click += (_, _) => ToggleFold(tab.Title);
+        return head;
     }
 
     private void RebuildTab() => _tabBody?.Dispatcher.BeginInvoke(ShowTab, System.Windows.Threading.DispatcherPriority.Background);
@@ -236,14 +318,19 @@ internal sealed partial class RaceHudWidgets
         return tabs.OrderBy(t => TabRank(t.Title)).ToList();
     }
 
-    private static int TabRank(string title) => title switch
+    private static double TabRank(string title) => title switch
     {
         PartsTab => -1,
         "Display" => 0,
-        "Visibility" => 1,
+        SimRacing.Hud.Editors.TablePages.Shows => 1,
+        SimRacing.Hud.Editors.TablePages.Look => 2,
         "Bars" => 3,
+        SimRacing.Hud.Editors.TablePages.Warnings => 3.5,
+        SimRacing.Hud.Editors.TablePages.More => 5,
         "Sections" => 4,
-        "Placement" => 5,
+        StyleTab => 6,
+        "Visibility" => 7,
+        "Placement" => 8,
         _ => 2,
     };
 
@@ -275,13 +362,13 @@ internal sealed partial class RaceHudWidgets
         if (_pageScroll is not null && _well.IsVisible && _pageScroll.IsAncestorOf(_well))
         {
             double above = -_well.TranslatePoint(new Point(0, 0), _pageScroll).Y;
-            double room = _well.ActualHeight - WellPad * 2 - _laidHeight * _previewScale;
+            double room = _well.ActualHeight - WellPad * 2 - NoteRoom - _laidHeight * _previewScale;
             shift = Math.Round(Math.Clamp(above, 0, Math.Max(0, room)));
         }
         if (Math.Abs(_previewFollow.Y - shift) > 0.1) _previewFollow.Y = shift;
     }
 
-    private double WellHeight() => Math.Max(WellMinHeight, Math.Ceiling(_laidHeight * _previewScale + WellPad * 2));
+    private double WellHeight() => Math.Max(WellMinHeight, Math.Ceiling(_laidHeight * _previewScale + WellPad * 2 + NoteRoom));
 
     private void ClosePanel()
     {
@@ -294,13 +381,12 @@ internal sealed partial class RaceHudWidgets
     private void OpenPanel(PanelTarget target)
     {
         string? tab = target.Tab ?? (target.SettingId is { } sid ? TabOf(sid) : _tabs.FirstOrDefault()?.Title);
-        if (tab is not null && tab != _tab)
+        if (tab is not null && _tabs.Any(t => t.Title == tab))
         {
-            int index = _tabs.FindIndex(t => t.Title == tab);
-            if (index >= 0 && _tabStrip is not null) Ui.SetSegment(_tabStrip, index);
-            if (_tab != tab)
+            _tab = tab;
+            if (OpenFold != tab)
             {
-                _tab = tab;
+                OpenFold = tab;
                 ShowTab();
             }
         }
@@ -324,6 +410,7 @@ internal sealed partial class RaceHudWidgets
     private FrameworkElement Row(HudSetting setting)
     {
         var row = Linked(setting, SettingRows.Build(setting, _context!));
+        SettingRows.MarkUnavailable(setting, row, _context!.Options);
         _rows.Add((setting, row));
         return row;
     }
@@ -393,34 +480,54 @@ internal sealed partial class RaceHudWidgets
         }
 
         var grid = new Grid { Margin = new Thickness(0, lanes.Count > 1 ? 10 : 4, 0, 2) };
+        int laidColumns = 0;
+        double laidWidth = 0;
         void Lay()
         {
-            int columns = grid.ActualWidth is > 0 and < 520 ? 2 : 3;
-            if (grid.ColumnDefinitions.Count == columns * 2 - 1 && grid.Children.Count > 0) return;
+            double width = grid.ActualWidth;
+            int columns = width is > 0 and < 520 ? 2 : 3;
+            if (grid.Children.Count > 0 && columns == laidColumns && Math.Abs(width - laidWidth) < 24) return;
+            laidColumns = columns;
+            laidWidth = width;
             grid.Children.Clear();
             grid.ColumnDefinitions.Clear();
-            grid.RowDefinitions.Clear();
+            var stacks = new StackPanel[columns];
             for (int c = 0; c < columns; c++)
             {
                 if (c > 0) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.PanelSpacing) });
                 grid.ColumnDefinitions.Add(new ColumnDefinition());
+                stacks[c] = new StackPanel();
+                Grid.SetColumn(stacks[c], c * 2);
+                grid.Children.Add(stacks[c]);
             }
-            var blocks = groups.Count == 1 && groups[0].Title is null
-                ? groups[0].Ticks.Chunk((groups[0].Ticks.Count + columns - 1) / columns).Select(c => ((string?)null, c.ToList())).ToList()
-                : groups;
-            for (int i = 0; i < blocks.Count; i++)
+            bool loose = groups.Count == 1 && groups[0].Title is null;
+            var blocks = new List<StackPanel>();
+            foreach (var (title, ticks) in loose ? groups[0].Ticks.Select(t => ((string?)null, new List<FrameworkElement> { t })).ToList() : groups)
             {
-                var stack = new StackPanel { Margin = new Thickness(0, i < columns ? 0 : 10, 0, 0) };
-                if (blocks[i].Item1 is { } title) stack.Children.Add(TerminalFx.Prompted(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), Margin = new Thickness(0, 0, 0, 4) }));
-                foreach (var tick in blocks[i].Item2)
+                var block = new StackPanel();
+                if (title is not null) block.Children.Add(TerminalFx.Prompted(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), Margin = new Thickness(0, 0, 0, 4) }));
+                foreach (var tick in ticks)
                 {
                     if (tick.Parent is Panel old) old.Children.Remove(tick);
-                    stack.Children.Add(tick);
+                    block.Children.Add(tick);
                 }
-                if (i % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                Grid.SetRow(stack, i / columns);
-                Grid.SetColumn(stack, i % columns * 2);
-                grid.Children.Add(stack);
+                blocks.Add(block);
+            }
+            double gap = loose ? 0 : 10;
+            double columnWidth = width > 0 ? Math.Max(60, (width - Ui.PanelSpacing * (columns - 1)) / columns) : 200;
+            var heights = blocks.Select(b =>
+            {
+                System.Windows.Documents.TextElement.SetFontFamily(b, System.Windows.Documents.TextElement.GetFontFamily(grid));
+                System.Windows.Documents.TextElement.SetFontSize(b, System.Windows.Documents.TextElement.GetFontSize(grid));
+                b.Measure(new Size(columnWidth, double.PositiveInfinity));
+                return b.DesiredSize.Height + gap;
+            }).ToList();
+            var placed = GridLayout.SplitEven(heights, columns);
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                var column = stacks[placed[i]];
+                blocks[i].Margin = new Thickness(0, column.Children.Count == 0 ? 0 : gap, 0, 0);
+                column.Children.Add(blocks[i]);
             }
         }
         Lay();

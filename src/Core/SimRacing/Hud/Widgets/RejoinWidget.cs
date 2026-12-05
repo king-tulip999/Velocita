@@ -6,9 +6,9 @@ using Core.SimRacing.Telemetry;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class RejoinWidget : HudWidget
+internal sealed partial class RejoinWidget : HudWidget
 {
-    public const string Go = "go", Line = "line", Countdown = "countdown";
+    public const string Go = "go", Line = "line", Countdown = "countdown", Light = "light", Lane = "lane";
     public const double W = 352, H = 172;
     private const int MaxRows = 12;
     private const double Lookahead = 30, Sample = 0.64, LeaveKmh = 10;
@@ -22,7 +22,9 @@ internal sealed class RejoinWidget : HudWidget
         HudOption.Choice("style", "Style", Countdown,
             new HudChoice(Go, "Wait / go", "One big word, red or green"),
             new HudChoice(Line, "Traffic line", "The cars coming as a line with the next estimated gap boxed"),
-            new HudChoice(Countdown, "Countdown", "Counts down to the next estimated gap with the next cars")),
+            new HudChoice(Countdown, "Countdown", "Counts down to the next estimated gap with the next cars"),
+            new HudChoice(Light, "Traffic light", "A red, amber and green light for when it's safe to go"),
+            new HudChoice(Lane, "Lane strip", "The cars coming drawn on a strip up to you, with seconds to reach you")),
         TitleRow,
         HudOption.Number("gap", "Gap needed", 3, 1, 10, 0.5, Units.S, "How much room to the next car you want before rejoining"),
         HudOption.Number("slow", "Shows below", 30, 5, 100, 5, Units.Kmh, "Also shows when you're on track but slower than this"),
@@ -30,6 +32,7 @@ internal sealed class RejoinWidget : HudWidget
         HudOption.Bool("highlight", "Highlight the next car", true),
         HudOption.Bool("fasterNote", "Faster class note", true),
         HudOption.Bool("scaleLabels", "Scale labels", true),
+        HudOption.Bool("goIn", "Go countdown", false, "Counts down the seconds to the next gap in traffic"),
     };
 
     private struct Row
@@ -79,7 +82,7 @@ internal sealed class RejoinWidget : HudWidget
         else FillSample(p, v);
         _plan = Rejoin.Plan(_cars, needed);
         double fraction;
-        if (!live) fraction = _plan.Go ? 0 : Sample;
+        if (!live) fraction = _plan.Go ? 0 : Math.Clamp(Sample + _closing * 0.12, 0.05, 1);
         else if (_plan.Go) { _ringMax = 0; fraction = 0; }
         else
         {
@@ -90,6 +93,8 @@ internal sealed class RejoinWidget : HudWidget
         {
             case Go: DrawGo(p, v, needed); break;
             case Line: DrawLine(p, v, needed); break;
+            case Light: DrawLight(p, v, needed); break;
+            case Lane: DrawLane(p, v, needed); break;
             default: DrawCountdown(p, v, needed, fraction); break;
         }
     }
@@ -118,9 +123,14 @@ internal sealed class RejoinWidget : HudWidget
 
     private static readonly double[] SampleTimes = { 1.4, 3.1, 8.0 };
 
+    private double _closing;
+
+    private double SampleTime(int i) => SampleTimes[i] + _closing;
+
     private void FillSample(HudPainter p, HudView v)
     {
         var f = v.Frame;
+        _closing = p.ReducedMotion ? 0 : 3 - (v.Now % 8.0) * 0.45;
         if (f.Session.ByCar.Count > 0)
         {
             Rejoin.Collect(f, v.Race.Profile, _cars);
@@ -133,7 +143,7 @@ internal sealed class RejoinWidget : HudWidget
                 _count = SampleTimes.Length;
                 for (int i = 0; i < _count; i++)
                 {
-                    var c = _cars[i] with { TimeToYou = SampleTimes[i] };
+                    var c = _cars[i] with { TimeToYou = SampleTime(i) };
                     _cars[i] = c;
                     f.Session.ByCar.TryGetValue(c.Car, out var d);
                     _rows[i] = new Row
@@ -150,13 +160,13 @@ internal sealed class RejoinWidget : HudWidget
             }
         }
         _cars.Clear();
-        _cars.Add(new Approaching(1, 1.4, false));
-        _cars.Add(new Approaching(2, 3.1, false));
-        _cars.Add(new Approaching(3, 8.0, true));
+        _cars.Add(new Approaching(1, SampleTime(0), false));
+        _cars.Add(new Approaching(2, SampleTime(1), false));
+        _cars.Add(new Approaching(3, SampleTime(2), true));
         _count = 3;
-        _rows[0] = new Row { Car = 1, Number = "#65", Class = "GT3", Color = p.P.Attack, Time = 1.4 };
-        _rows[1] = new Row { Car = 2, Number = "#72", Class = "GT3", Color = p.P.Attack, Time = 3.1 };
-        _rows[2] = new Row { Car = 3, Number = "#6", Class = "GTP", Color = p.P.Fastest, Time = 8.0, Faster = true };
+        _rows[0] = new Row { Car = 1, Number = "#65", Class = "GT3", Color = p.P.Attack, Time = SampleTime(0) };
+        _rows[1] = new Row { Car = 2, Number = "#72", Class = "GT3", Color = p.P.Attack, Time = SampleTime(1) };
+        _rows[2] = new Row { Car = 3, Number = "#6", Class = "GTP", Color = p.P.Fastest, Time = SampleTime(2), Faster = true };
     }
 
     private static string Seconds(double s) => PooledText.Number("", s, "0.0", Inv, SecondsUnit);
@@ -346,7 +356,10 @@ internal sealed class RejoinWidget : HudWidget
         float captionH = p.LineHeight(p.SmallBold);
         bool caption = bigH >= 46 * d;
         var word = caption ? new RectangleF(big.X, big.Y + 4 * d, big.Width, big.Height - captionH - 10 * d) : big;
-        p.Display(go ? "GO" : "WAIT", Math.Clamp(word.Height / d * 0.62f, 12f, 44f), ink, word, HAlign.Center, VAlign.Center);
+        string goWord = go ? "GO" : v.Options.Bool("goIn") ? GoIn(_plan.Wait) : "WAIT";
+        float goPx = Math.Clamp(word.Height / d * 0.62f, 12f, 44f), goW = p.DisplaySize(goWord, goPx).Width;
+        if (goW > word.Width - 12 * d && goW > 0) goPx *= (word.Width - 12 * d) / goW;
+        p.Display(goWord, goPx, ink, word, HAlign.Center, VAlign.Center);
         if (caption)
         {
             string sub;
@@ -374,7 +387,7 @@ internal sealed class RejoinWidget : HudWidget
         float d = p.Density, gap = 6 * d;
         var area = p.Header("Coming up behind");
         if (_plan.Go) Chip(p, "Clear", p.P.GoodSoft, p.P.GoodText);
-        else Chip(p, "Hold", p.P.WarnSoft, p.P.WarnText);
+        else Chip(p, v.Options.Bool("goIn") ? GoInSeconds(_plan.Wait) : "Hold", p.P.WarnSoft, p.P.WarnText);
         var small = p.Small;
         var label = p.Label;
         float lineH = p.LineHeight(p.SmallBold) + 10 * d + 26 * d + p.LineHeight(p.Tiny) + p.LineHeight(p.SmallBold) + 14 * d, sayH = p.LineHeight(small) + 10 * d;

@@ -4,12 +4,12 @@ using Core.SimRacing.Race;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class LapsWidget : HudWidget
+internal sealed partial class LapsWidget : HudWidget
 {
     public const string BarsLook = "bars", TrendLook = "trend", LastLook = "last", SectorsLook = "sectors";
     public const double BarRange = 1.5, TrendRange = 1.5, AverageRange = 1, MinSector = 0.01;
     private const float NaturalW = 400, NaturalH = 440, HeaderRoom = 27;
-    private const double Settled = 1000, DeltaBarRange = 0.8;
+    private const double Settled = 1000, PreviewRest = 3.5, DeltaBarRange = 0.8;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private static readonly string[] BarsParts = { "best", "laps", "stats" };
     private static readonly string[] TrendParts = { "best", "chart" };
@@ -23,7 +23,7 @@ internal sealed class LapsWidget : HudWidget
 
     private string FuelHead(HudView v)
     {
-        string unit = RaceFormat.FuelUnit(v.Units);
+        string unit = RaceFormat.FuelUnit(v.FuelUnits);
         var known = _fuelHead;
         if (ReferenceEquals(known.Unit, unit)) return known.Head;
         _fuelHead = (unit, "FUEL " + unit.ToUpperInvariant());
@@ -40,7 +40,9 @@ internal sealed class LapsWidget : HudWidget
     private string _seenLook = "";
     private string _headRight = "", _headShort = "";
 
-    public override bool Animating => _now < _until;
+    private readonly BestPulse _best = new();
+
+    public override bool Animating => _now < _until || _best.Animating;
 
     public override void Dispose()
     {
@@ -54,7 +56,10 @@ internal sealed class LapsWidget : HudWidget
             new HudChoice(BarsLook, "Delta bars", "One row per lap, the lap in progress on top, with how far each was off your best in words and a bar"),
             new HudChoice(TrendLook, "Trend chart", "Your laps as a line against your best"),
             new HudChoice(LastLook, "Last lap first", "The last lap large, your best and fuel, then earlier laps as tiles"),
-            new HudChoice(SectorsLook, "Sector cells", "Each lap split into its sectors, colored against your best sectors")),
+            new HudChoice(SectorsLook, "Sector cells", "Each lap split into its sectors, colored against your best sectors"),
+            new HudChoice(LapBarsLook, "Lap bars", "A bar per lap by its time, your best lap lit, pit laps faded"),
+            new HudChoice(SparkLook, "Spark line", "Just a small line of your lap times with your last and best"),
+            new HudChoice(DotsLook, "Lap dots", "Each lap as a dot by its time: your best lit, laps with incidents in amber, pit laps as rings")),
         TitleRow,
         HudOption.Int("count", "Laps listed", 10, 3, 30),
         HudOption.Int("window", "Laps in the statistics", 10, 3, 50),
@@ -65,13 +70,28 @@ internal sealed class LapsWidget : HudWidget
         HudOption.Bool("tags", "Lap notes", true, "Pit, yellow, incidents and off-track tags"),
         HudOption.Bool("optimal", "Optimal lap row", true),
         HudOption.Bool("legend", "Color key", true),
+        HudOption.Bool("band", "Consistency band", false, "A band around your average lap (one spread each side) so laps outside it stand out"),
+        BestPulse.Options[0], BestPulse.Options[1], BestPulse.Options[2],
     };
 
-    public static SizeF Natural(HudOptions o) => new(NaturalW, NaturalH - (o.Bool(TitleRow.Key) ? 0 : HeaderRoom));
+    public static SizeF Natural(HudOptions o) => o.Choice("look") switch
+    {
+        SparkLook => new(SparkW, SparkH - (o.Bool(TitleRow.Key) ? 0 : HeaderRoom)),
+        LapBarsLook => new(NaturalW, LapBarsH - (o.Bool(TitleRow.Key) ? 0 : HeaderRoom)),
+        DotsLook => new(NaturalW, DotsH - (o.Bool(TitleRow.Key) ? 0 : HeaderRoom)),
+        _ => new(NaturalW, NaturalH - (o.Bool(TitleRow.Key) ? 0 : HeaderRoom)),
+    };
 
     private readonly record struct Summary(double? Best, int BestLap, double? Optimal, LapStats? Stats, double?[] BestSectors);
 
     public override void Draw(HudPainter p, HudView v)
+    {
+        _best.Track(v);
+        DrawLaps(p, v);
+        _best.Draw(p, v, p.PanelBox());
+    }
+
+    private void DrawLaps(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v, "Laps")) return;
         var laps = v.Race.Laps.Laps;
@@ -89,11 +109,14 @@ internal sealed class LapsWidget : HudWidget
         int sectors = v.Race.Laps.SectorCount;
         var s = SummaryFor(laps, v.Options.Int("window"), sectors);
         string look = v.Options.Choice("look");
-        Clock(v.Now, laps.Count, look, EntranceLength(look, Math.Min(v.Options.Int("count"), laps.Count), sectors));
+        Clock(v.Now, laps.Count, look, EntranceLength(look, Math.Min(v.Options.Int("count"), laps.Count), sectors), p.IsPreview && !p.ReducedMotion);
         switch (look)
         {
             case TrendLook: DrawTrend(p, v, area, s); break;
             case LastLook: DrawLast(p, v, area, s); break;
+            case LapBarsLook: DrawLapBars(p, v, area, s); break;
+            case SparkLook: DrawSpark(p, v, area, s); break;
+            case DotsLook: DrawDots(p, v, area, s); break;
             case SectorsLook:
                 if (!DrawSectors(p, v, area, s)) DrawBars(p, v, area, s);
                 break;
@@ -121,10 +144,10 @@ internal sealed class LapsWidget : HudWidget
         _ => 0.9 + 0.07 * shown,
     };
 
-    private void Clock(double now, int count, string look, double length)
+    private void Clock(double now, int count, string look, double length, bool replay)
     {
-        if (double.IsNaN(_start) || now < _start) _start = now - Settled;
-        else if (count != _seenCount || look != _seenLook) _start = now;
+        if (double.IsNaN(_start) || now < _start) _start = replay ? now : now - Settled;
+        else if (count != _seenCount || look != _seenLook || replay && now - _start > length + PreviewRest) _start = now;
         _seenCount = count;
         _seenLook = look;
         _now = now;
@@ -249,7 +272,7 @@ internal sealed class LapsWidget : HudWidget
     }
 
     private static string FuelNumber(double? litres, HudView v) =>
-        litres is { } l && double.IsFinite(l) ? PooledText.Number("", RaceFormat.FuelValue(l, v.Units), "0.00", Inv) : RaceFormat.Missing;
+        litres is { } l && double.IsFinite(l) ? PooledText.Number("", RaceFormat.FuelValue(l, v.FuelUnits), "0.00", Inv) : RaceFormat.Missing;
 
     private static Color Tile(HudPainter p) => p.Solid(p.Raised(0.035));
 
@@ -469,6 +492,8 @@ internal sealed class LapsWidget : HudWidget
             p.Text("average", small, p.LabelColor, new RectangleF(chart.X, ay - sh - 1, chart.Width, sh), HAlign.Left, VAlign.Center, false);
         }
 
+        if (v.Options.Bool("band") && s.Stats is { } bandStats && s.Best is { } bandBest)
+            Band(p, RectangleF.FromLTRB(chart.X, top, chart.Right, bottom), (bandStats.Average - bandStats.StdDev - bandBest) / range, (bandStats.Average + bandStats.StdDev - bandBest) / range, false);
         float step = m > 1 ? (right - left) / (m - 1) : 0;
         for (int i = 0; i < m; i++)
         {
@@ -597,7 +622,7 @@ internal sealed class LapsWidget : HudWidget
         float ea = In(0.15f, 0.4f), eb = In(0.2f, 0.4f);
         StatTile(p, Pop(new RectangleF(tiles.X, tiles.Y, half, tileH), ea, 0.92f), "Your best", RaceFormat.LapTime(s.Best), tileFont, BestText(p), ea);
         var right = Pop(new RectangleF(tiles.X + half + 6 * d, tiles.Y, half, tileH), eb, 0.92f);
-        if (fuel) StatTile(p, right, "Fuel used last lap", RaceFormat.Fuel(last.FuelUsed, v.Units), tileFont, p.P.Heading, eb);
+        if (fuel) StatTile(p, right, "Fuel used last lap", RaceFormat.Fuel(last.FuelUsed, v.FuelUnits), tileFont, p.P.Heading, eb);
         else StatTile(p, right, "Optimal", RaceFormat.LapTime(s.Optimal), tileFont, p.P.Heading, eb);
 
         if (stats)

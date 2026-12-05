@@ -6,6 +6,10 @@ internal static class WindEditor
 {
     public static readonly HudEditorDef Def = new()
     {
-        Groups = new HudGroup[] { new("main", null, HudTab.Layout, true, O("turn"), O("colors"), O("speedUnit"), O("unit"), O("word"), O("north"), O("title")) },
+        Groups = new HudGroup[]
+        {
+            new("main", null, HudTab.Layout, true, O("turn"), O("colors"), O("speedUnit"), O("unit"), O("word"), O("straight"),
+                O("north"), O("title")),
+        },
     };
 }

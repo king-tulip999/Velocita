@@ -18,8 +18,9 @@ internal sealed class HudAlert(string id, string key, string title, string? deta
     public bool Sticky { get; } = sticky;
     public int? Lap { get; } = lap;
     public bool Active { get; set; } = true;
+    public DateTime At { get; init; } = DateTime.Now;
 }
-internal readonly record struct AlertChoice(bool Enabled, double Cooldown, double? Threshold, double Duration);
+internal readonly record struct AlertChoice(bool Enabled, double Cooldown, double? Threshold, double Duration, string? Text = null);
 
 internal static class AlertCatalog
 {
@@ -31,6 +32,7 @@ internal static class AlertCatalog
         new("pit.speed", "Pit speed limit exceeded", "Faster than the pit lane limit (plus the tolerance) on pit road.", AlertLevel.Critical, true, 0.5, Units.Kmh, 2, Sticky: true),
         new("pit.limiter", "Pit limiter off", "On pit road without the pit limiter (only cars that report it).", AlertLevel.Warning, true, DefaultCooldown: 10, Sticky: true),
         new("traffic.faster", "Faster class approaching", "A car of a faster class is closer behind than the threshold and closing. Stays until it's past you or drops back.", AlertLevel.Info, true, 2.0, Units.S, 25, Sticky: true),
+        new("car.slow", "Slow car ahead", "A car on track ahead of you, within the distance set here, is crawling or stopped. Speeds are worked out from how far each car moves, so it shows a moment after a car slows.", AlertLevel.Warning, true, 400, Units.M, 15, Sticky: true),
         new("traffic.slower", "Slower class ahead", "Catching a car of a slower class (seconds until you reach it). Stays until you're past it or it pulls away.", AlertLevel.Info, false, 3.0, Units.S, 25, Sticky: true),
         new("side.car", "Car alongside", "A call for every car alongside, from iRacing's spotter signal.", AlertLevel.Warning, false, DefaultCooldown: 0),
         new("flag.yellow", "Yellow / caution", "Local yellows and full-course cautions.", AlertLevel.Warning, true, DefaultCooldown: 15, Sticky: true),
@@ -47,6 +49,7 @@ internal static class AlertCatalog
         new("weather.rain", "Rain", "Rain heavier than the threshold.", AlertLevel.Warning, true, 5, "%", 300),
         new("weather.wet", "Track wetness changed", "The track got wetter or dried out (iRacing's wetness level).", AlertLevel.Info, true, DefaultCooldown: 120),
         new("weather.trend", "Track temperature changing", "The track temperature moved faster than the threshold over the last 10 minutes (needs 5 minutes of readings).", AlertLevel.Info, true, 3, "°C / 10 min", 600),
+        new("tires.range", "Tires out of range", "Tire pressures or temperatures outside the ranges set here. iRacing updates tire data in the pit box, so this is checked when you get new readings there.", AlertLevel.Warning, false, DefaultCooldown: 30),
         new("engine.warning", "Engine warning", "Water / oil temperature or pressure, or fuel pressure warning from the car.", AlertLevel.Critical, true, DefaultCooldown: 30, Sticky: true),
         new("stint.limit", "Stint time", "Warns this many minutes before your stint (since leaving the pits) reaches Longest stint on the Fuel tab.", AlertLevel.Warning, true, 5, "min", 300),
         new("telemetry.lost", "Telemetry lost", "Data stopped arriving while driving.", AlertLevel.Warning, true, DefaultCooldown: 30, Sticky: true),
@@ -61,17 +64,17 @@ internal static class AlertCatalog
     {
         ("fuel", "Fuel and strategy", "I.Gauge", new[] { "fuel.low", "fuel.short" }),
         ("pit", "Pit and stint", "I.Clock", new[] { "pit.window", "pit.speed", "pit.limiter", "stint.limit" }),
-        ("traffic", "Traffic and spotter", "I.Target", new[] { "traffic.faster", "traffic.slower", "side.car" }),
+        ("traffic", "Traffic and spotter", "I.Target", new[] { "traffic.faster", "traffic.slower", "side.car", "car.slow" }),
         ("flags", "Flags and penalties", "I.Flag", new[] { "flag.yellow", "flag.blue", "flag.white", "flag.penalty", "incidents.limit", "incident.new" }),
         ("laps", "Laps and position", "I.Trophy", new[] { "lap.pb", "lap.unclean", "pace.drop", "position.change", "track.limits" }),
         ("weather", "Weather", "I.Sun", new[] { "weather.rain", "weather.wet", "weather.trend" }),
-        ("car", "Car and telemetry", "I.Alert", new[] { "engine.warning", "telemetry.lost", "field.partial" }),
+        ("car", "Car and telemetry", "I.Alert", new[] { "engine.warning", "tires.range", "telemetry.lost", "field.partial" }),
     };
 }
 
 internal sealed class AlertEngine
 {
-    public const int HistorySize = 100;
+    public const int HistorySize = 300;
     private readonly Func<AlertDef, AlertChoice> _choice;
     private readonly Func<int?>? _lap;
     private readonly Dictionary<string, double> _lastRaised = new();
@@ -119,7 +122,8 @@ internal sealed class AlertEngine
         if (!choice.Enabled) return false;
         if (_lastRaised.TryGetValue(key, out var last) && now - last < choice.Cooldown) return false;
         _lastRaised[key] = now;
-        var alert = new HudAlert(id, key, title ?? def.Title, detail, def.Level, now, sticky ?? def.Sticky, _lap?.Invoke());
+        (title, detail) = AlertText.Shown(choice.Text, def.Title, title, detail);
+        var alert = new HudAlert(id, key, title, detail, def.Level, now, sticky ?? def.Sticky, _lap?.Invoke());
         _visible.RemoveAll(a => a.Key == key);
         _visible.Add(alert);
         _history.Add(alert);
@@ -156,5 +160,23 @@ internal sealed class AlertEngine
         _condition.Clear();
         _dismissed.Clear();
         _visible.Clear();
+    }
+}
+internal static class AlertText
+{
+    public const int MaxLength = 40;
+
+    public static string? Clean(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        string t = text.Trim();
+        return t.Length > MaxLength ? t[..MaxLength].TrimEnd() : t;
+    }
+
+    public static (string Title, string? Detail) Shown(string? own, string fallback, string? title, string? detail)
+    {
+        if (Clean(own) is not { } mine) return (title ?? fallback, detail);
+        string? said = title is { Length: > 0 } t && t != fallback && t != mine ? t : null;
+        return (mine, detail is { Length: > 0 } ? detail : said);
     }
 }

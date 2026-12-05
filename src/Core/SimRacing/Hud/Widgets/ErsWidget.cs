@@ -6,7 +6,7 @@ using Units = Core.Services.CapsUnits;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class ErsWidget : HudWidget
+internal sealed partial class ErsWidget : HudWidget
 {
     public const string Battery = "battery", PushToPass = "p2p", Ring = "ring";
     public const double W = 320, H = 210;
@@ -19,7 +19,10 @@ internal sealed class ErsWidget : HudWidget
         HudOption.Choice("style", "Style", Battery,
             new HudChoice(Battery, "Battery", "Charge, deploy and regen this lap, mode and recent laps"),
             new HudChoice(PushToPass, "Push to pass", "What's left, ready / active and whether it lasts"),
-            new HudChoice(Ring, "Ring", "A compact ring with deploy or regen, boost and mode")),
+            new HudChoice(Ring, "Ring", "A compact ring with deploy or regen, boost and mode"),
+            new HudChoice(Cells, "Battery cells", "Charge as a row of cells that light up, with deploy, regen and mode"),
+            new HudChoice(Flow, "Deploy / regen bar", "One bar from the middle: right while deploying, left while charging"),
+            new HudChoice(P2PRing, "Push-to-pass ring", "A ring that empties as pushes run out, the count in the middle")),
         TitleRow,
         HudOption.Bool("status", "State", true, "Deploying / charging, or ready / active / empty"),
         HudOption.Bool("tiles", "Figure tiles", true),
@@ -56,8 +59,8 @@ internal sealed class ErsWidget : HudWidget
     {
         var f = v.Frame;
         var log = v.Race.Ers;
-        sample = !Reports(f, log) && (p.IsPreview || f.Simulated);
-        if (sample) return Sample(f.Lap);
+        sample = (p.IsPreview && !p.ReducedMotion) || !Reports(f, log) && (p.IsPreview || f.Simulated);
+        if (sample) return Sample(f.Lap, p.ReducedMotion ? 0 : v.Now);
         bool hybrid = HybridLive(f) || f.DeployMode is not null;
         bool active = log.HasP2P && f.PushToPassActive == true;
         var e = new Energy
@@ -88,13 +91,19 @@ internal sealed class ErsWidget : HudWidget
         return e;
     }
 
-    private Energy Sample(int? lap)
+    private Energy Sample(int? lap, double now)
     {
+        const double cycle = 8, per = 3;
+        long use = (long)Math.Floor(now / cycle);
+        double phase = now - use * cycle;
+        bool active = phase < per;
+        int count = 33 - (int)(use % 6);
+        double charge = 0.58 + 0.12 * Math.Sin(now * 0.7);
         ReadOnlySpan<double> starts = stackalloc double[] { 0.48, 0.52, 0.44, 0.41, 0.6, 0.55 };
         starts.CopyTo(_starts);
         return new Energy
         {
-            Battery = 0.58, Power = 48000, Mode = 3, Deploy = 0.1, Regen = 0, Count = 33, First = 50, Active = true, Uses = 17, PerUse = 3, BoostLeft = 1.9,
+            Battery = charge, Power = active ? 42000 + 8000 * Math.Sin(now * 2.1) : -16000 - 8000 * Math.Sin(now * 1.3), Mode = 3, Deploy = 0.1, Regen = 0, Count = count, First = 50, Active = active, Uses = 17, PerUse = per, BoostLeft = active ? per - phase : null,
             LapsLeft = 11, LapsToGo = 25, CountsDown = true, Manifold = 1.42, ManifoldMax = 2, Net = -0.062, Starts = 6, Lap = lap ?? 8,
         };
     }
@@ -102,7 +111,7 @@ internal sealed class ErsWidget : HudWidget
     public override void Draw(HudPainter p, HudView v)
     {
         string style = v.Options.Choice("style");
-        string title = style switch { PushToPass => "Push to pass", Ring => "Energy", _ => "Hybrid" };
+        string title = style switch { PushToPass or P2PRing => "Push to pass", Ring => "Energy", _ => "Hybrid" };
         if (DrawWaiting(p, v, title)) return;
         var e = Read(p, v, out _);
         if (!e.Hybrid && !e.P2P && !e.Boost && e.Drs is null && e.Mode is null)
@@ -113,15 +122,20 @@ internal sealed class ErsWidget : HudWidget
         }
         if (style == PushToPass && !e.P2P) style = e.Hybrid ? Battery : Ring;
         if (style == Battery && !e.Hybrid) style = e.P2P ? PushToPass : Ring;
+        if (style == P2PRing && !e.P2P) style = e.Hybrid ? Battery : Ring;
+        if (style is Cells or Flow && !e.Hybrid) style = e.P2P ? PushToPass : Ring;
         if (p.Bounds.Height < 110 * p.Density)
         {
-            Compact(p, e, style);
+            Compact(p, e, style == P2PRing ? PushToPass : style);
             return;
         }
         switch (style)
         {
             case PushToPass: DrawP2P(p, v, e); break;
             case Ring: DrawRing(p, v, e); break;
+            case Cells: DrawCells(p, v, e); break;
+            case Flow: DrawFlow(p, v, e); break;
+            case P2PRing: DrawP2PRing(p, v, e); break;
             default: DrawBattery(p, v, e); break;
         }
     }

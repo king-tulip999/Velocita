@@ -7,9 +7,9 @@ using Core.SimRacing.TrackMaps;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class FlatMapWidget : HudWidget
+internal sealed partial class FlatMapWidget : HudWidget
 {
-    public const string Strip = "strip", Around = "around", Lanes = "lanes", Profile = "profile", Bar = "bar";
+    public const string Strip = "strip", Around = "around", Lanes = "lanes", Profile = "profile", Bar = "bar", Ring = "ring";
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
@@ -18,7 +18,8 @@ internal sealed class FlatMapWidget : HudWidget
             new HudChoice(Around, "Around me", "Your car stays in the middle"),
             new HudChoice(Lanes, "Class lanes", "One line per class"),
             new HudChoice(Profile, "Corner profile", "The line bends up for left turns and down for right turns"),
-            new HudChoice(Bar, "Thin bar", "No title row")),
+            new HudChoice(Bar, "Thin bar", "No title row"),
+            new HudChoice(Ring, "Ring lap", "The lap as a circle, start / finish at the top, cars going round clockwise")),
         HudOption.Bool("upright", "Upright", false, "Start / finish at the bottom, the lap running upwards"),
         HudOption.Choice("range", "Range", "half",
             new HudChoice("half", "½ lap"), new HudChoice("quarter", "¼ lap"), new HudChoice("eighth", "⅛ lap")),
@@ -30,6 +31,9 @@ internal sealed class FlatMapWidget : HudWidget
         HudOption.Bool("pulse", "Pulse around my dot", true),
         HudOption.Bool("lapColors", "Lap colors", true, "Race only. Red edge: lapping you. Blue edge: a lap or more behind you"),
         HudOption.Number("bend", "Bend strength", 100, 50, 200, 10, "%"),
+        HudOption.Choice("bendBy", "Line bends with", "turns",
+            new HudChoice("turns", "Turns", "Up for left turns, down for right turns"),
+            new HudChoice("speed", "My best lap's speed", "Up where you're fast, down where you're slow, so straights and corners show. Needs Session Stats and 3 clean laps in this car and track")),
         HudOption.Bool("turns", "Turn numbers", true),
         HudOption.Bool("sectors", "Sector marks", true),
         HudOption.Bool("pit", "Cars on pit road", true, "On the pit lane under the track"),
@@ -46,7 +50,10 @@ internal sealed class FlatMapWidget : HudWidget
         HudOption.Bool("startLine", "Start / finish line", true),
         HudClassFilter.Scope,
         HudClassFilter.List,
-    };
+        MapTrail.On,
+        MapTrail.Length,
+        MapTrail.Color,
+    }.Concat(MapCarColors.All).ToArray();
 
 
     private const float StripDot = 7, AroundDot = 6.5f, LaneDot = 6.5f, ProfileDot = 6, BarDot = 5;
@@ -122,10 +129,14 @@ internal sealed class FlatMapWidget : HudWidget
         bool bar = _style == Bar;
         if (DrawWaiting(p, v, bar ? null : _style == Around ? "Around me" : "Track map")) return;
         var f = v.Frame;
-        Build(_maps.Get(p, f), f.Session.TrackLengthKm);
+        var map = _maps.Get(p, f);
+        Build(map, f.Session.TrackLengthKm);
+        _shape = _bends;
+        _shapeNote = false;
+        if (_style == Profile && v.Options.Choice("bendBy") == "speed") SpeedShape(p, f, map);
         float d = p.Density;
         float size = (float)(v.Options.Number("dotSize") / 100);
-        float dot = d * size * _style switch { Around => AroundDot, Lanes => LaneDot, Profile => ProfileDot, Bar => BarDot, _ => StripDot };
+        float dot = d * size * _style switch { Around => AroundDot, Lanes => LaneDot, Profile => ProfileDot, Bar => BarDot, Ring => RingDot, _ => StripDot };
         int me = f.PlayerCarIdx;
         _myPct = me >= 0 && me < TelemetryFrame.MaxCars && f.CarLapDistPct[me] >= 0 ? f.CarLapDistPct[me] : 0;
         _upright = bar && v.Options.Bool("upright");
@@ -155,9 +166,11 @@ internal sealed class FlatMapWidget : HudWidget
             case Lanes: LayoutLanes(p, v, area); break;
             case Profile: LayoutProfile(p, v, area); break;
             case Bar: LayoutBar(p, v, area); break;
+            case Ring: LayoutRing(p, v, area); break;
             default: LayoutStrip(p, v, area); break;
         }
         if (_style == Lanes) MyLaneLine(p);
+        if (_shapeNote) ShapeNote(p, area);
         Cars(p, v, dot);
         TurnTexts(p);
         if (_style == Around) AroundMarks(p, v);
@@ -528,7 +541,7 @@ internal sealed class FlatMapWidget : HudWidget
         if (marks) _amp = Math.Min(_amp, _boxes[0].Height / 2 - 6 * d);
         _x0 = area.X + 14 * d;
         _x1 = area.Right - 14 * d;
-        var key = (_x0, _x1, _mid, _amp, (float[]?)_bends);
+        var key = (_x0, _x1, _mid, _amp, (float[]?)_shape);
         if (key != _profileFor)
         {
             _profileFor = key;
@@ -553,12 +566,12 @@ internal sealed class FlatMapWidget : HudWidget
             for (int i = 0; i < _turnPct.Length; i++)
             {
                 double pct = _turnPct[i];
-                float side = FlatMapShape.At(_bends, pct) >= 0 ? -1 : 1;
+                float side = FlatMapShape.At(_shape, pct) >= 0 ? -1 : 1;
                 TurnText(p, i, X(pct), ProfileY(pct) + side * ProfileLabel * d);
             }
     }
 
-    private float ProfileY(double pct) => _mid - FlatMapShape.At(_bends, pct) * _amp;
+    private float ProfileY(double pct) => _mid - FlatMapShape.At(_shape, pct) * _amp;
 
     private void LayoutBar(HudPainter p, HudView v, RectangleF area)
     {
@@ -626,6 +639,9 @@ internal sealed class FlatMapWidget : HudWidget
                 x = X(pct);
                 y = ProfileY(pct);
                 return true;
+            case Ring:
+                (x, y) = RingAt(pct);
+                return true;
             case Bar when _upright:
                 x = _cx;
                 y = UprightY(pct);
@@ -641,6 +657,35 @@ internal sealed class FlatMapWidget : HudWidget
         }
     }
 
+    private readonly MapCarColors _colors = new();
+    private readonly PointF[] _trail = new PointF[MapTrail.Points];
+    private readonly bool[] _trailPlaced = new bool[MapTrail.Points];
+
+    private Color CarColor(HudPainter p, HudView v, SessionInfo s, DriverEntry driver, int car, double pct, bool onPit, bool plain, bool oneColor, Color others)
+    {
+        if (_colors.Rule(v, car, driver, pct, onPit) is { } rule) return onPit && !_colors.PitsColored ? HudPalette.Alpha(rule, 110) : rule;
+        var color = oneColor ? others : _colors.Class(s, driver.ClassId) ?? (plain ? others : p.ClassColor(s, driver.ClassId));
+        return onPit ? HudPalette.Alpha(color, 110) : color;
+    }
+
+    private void Trail(HudPainter p, HudView v, float myDot, bool pitLane)
+    {
+        var f = v.Frame;
+        int me = f.PlayerCarIdx;
+        if (me < 0 || me >= TelemetryFrame.MaxCars || f.CarLapDistPct[me] is var pct && pct < 0) return;
+        double share = MapTrail.Share(v.Options, f.Session.TrackLengthKm);
+        bool onPit = f.CarOnPitRoad[me];
+        for (int i = 0; i < MapTrail.Points; i++)
+        {
+            double at = MapTrail.At(pct, share, i);
+            at -= Math.Floor(at);
+            _trailPlaced[i] = Place(f, me, at, onPit, pitLane, out float x, out float y);
+            _trail[i] = new PointF(x, y);
+        }
+        float jump = Math.Max(12 * p.Density, Math.Min(p.Bounds.Width, p.Bounds.Height) / 3);
+        MapTrail.Draw(p, _trail, _trailPlaced, MapTrail.Ink(p, v.Options), Math.Max(2 * p.Density, Math.Min(_trackW, myDot)), jump);
+    }
+
     private void Cars(HudPainter p, HudView v, float dot)
     {
         var f = v.Frame;
@@ -648,8 +693,8 @@ internal sealed class FlatMapWidget : HudWidget
         float d = p.Density;
         bool multiclass = s.NumCarClasses > 1;
         bool around = _style == Around;
-        bool text = (_style == Strip || _style == Lanes) && v.Options.Bool("positions");
-        bool carNumbers = _style == Strip && v.Options.Value("dotText") == "number";
+        bool text = (_style == Strip || _style == Lanes || _style == Ring) && v.Options.Bool("positions");
+        bool carNumbers = (_style == Strip || _style == Ring) && v.Options.Value("dotText") == "number";
         bool pitLane = _style == Strip && v.Options.Bool("pit");
         int me = f.PlayerCarIdx;
         bool lapColors = around && v.Options.Bool("lapColors") && f.SessionKind == SessionKind.Race && me >= 0 && me < TelemetryFrame.MaxCars && f.CarLapDistPct[me] >= 0;
@@ -657,6 +702,8 @@ internal sealed class FlatMapWidget : HudWidget
         var others = v.Options.ColorOf("carColor") ?? p.P.MapCars ?? HudPalette.Mix(p.P.Surface, p.P.Text, 0.8);
         bool oneColor = v.Options.ColorOf("carColor") is not null;
         var myColor = v.Options.ColorOf("myColor") ?? p.P.Player;
+        _colors.Begin(p, v);
+        if (v.Options.Bool("trail")) Trail(p, v, dot + 2 * d, pitLane);
         int n = 0;
         for (int pass = 0; pass < 2; pass++)
             for (int car = 0; car < TelemetryFrame.MaxCars; car++)
@@ -668,8 +715,7 @@ internal sealed class FlatMapWidget : HudWidget
                 bool onPit = f.CarOnPitRoad[car];
                 if (onPit && !mine && _style == Strip && !pitLane) continue;
                 if (!Place(f, car, pct, onPit, pitLane, out float x, out float y)) continue;
-                var color = mine ? myColor : around || !multiclass || oneColor ? others : p.ClassColor(s, driver.ClassId);
-                if (onPit && !mine) color = HudPalette.Alpha(color, 110);
+                var color = mine ? myColor : CarColor(p, v, s, driver, car, pct, onPit, around || !multiclass || oneColor, oneColor, others);
                 float r = mine ? dot + 2 * d : dot;
                 int laps = lapColors && !mine ? MapWidget.LapDiff(f, car, pct, _myPct, myDist) : 0;
                 if (mine)
@@ -677,7 +723,8 @@ internal sealed class FlatMapWidget : HudWidget
                     float halo = MapMarker.Outer(r, d);
                     if (_pulse) MapMarks.Pulse(p, x, y, halo, p.P.AccentText, _now);
                     if (p.P.Dark && !p.ReducedGlow) p.Dot(x, y, halo + 3 * d, HudPalette.Alpha(p.P.Accent, 50));
-                    _me.Draw(p, x, y, r, _upright ? 0 : 1, _upright ? -1 : 0, color);
+                    var (mx, my) = _style == Ring ? RingTangent(pct) : (_upright ? 0f : 1f, _upright ? -1f : 0f);
+                    _me.Draw(p, x, y, r, mx, my, color);
                     r = halo;
                 }
                 else

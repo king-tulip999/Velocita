@@ -4,7 +4,7 @@ using Core.SimRacing.Telemetry;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class SessionWidget : HudWidget
+internal sealed partial class SessionWidget : HudWidget
 {
     public const string Tall = "tall", StripStyle = "strip", PositionFirst = "position", Grid = "grid";
     private const string LongClock = "8:88:88", LongLaps = "888 / 888", LongPosition = "P88";
@@ -24,7 +24,10 @@ internal sealed class SessionWidget : HudWidget
             new HudChoice(Tall, "Tall", "The first value big with the second beside it, a progress bar and the rest in a line under it"),
             new HudChoice(StripStyle, "Strip", "One low row for the top or bottom edge of the screen"),
             new HudChoice(PositionFirst, "Position first", "Your position big, with time and laps left beside it"),
-            new HudChoice(Grid, "Grid", "The first value big beside a grid of the rest")),
+            new HudChoice(Grid, "Grid", "The first value big beside a grid of the rest"),
+            new HudChoice(RingStyle, "Countdown ring", "The first value inside a ring that empties as the session runs down, the rest beside it"),
+            new HudChoice(TrackStyle, "Progress track", "The session as a line from start to flag with a marker at how far through you are"),
+            new HudChoice(FlipStyle, "Flip clock", "The first value in big flip-card digits, the rest under it")),
         TitleRow,
         HudOption.Columns("fields", "Shows", "remain,lapsleft,lap,cpos",
             new HudChoice("remain", "Time left"), new HudChoice("lapsleft", "Laps left", "Timed races: estimated from the pace"), new HudChoice("elapsed", "Time elapsed"),
@@ -34,10 +37,18 @@ internal sealed class SessionWidget : HudWidget
             new HudChoice("irchange", "iRating gain / loss (est.)", "Races: what you'd gain or lose if the race finished in this order"),
             new HudChoice("offtracks", "Off-tracks", "Every time all four wheels left the track this session, and where the last one was"),
             new HudChoice("consistency", "Consistency", "Half the spread of your last 5 clean laps"),
-            new HudChoice("trend", "Track temperature trend", "Change over the last 10 minutes (needs 5 minutes of readings)")),
+            new HudChoice("trend", "Track temperature trend", "Change over the last 10 minutes (needs 5 minutes of readings)"),
+            new HudChoice("pitwindow", "Pit window", "Laps (and time) until the fuel pit window opens, then until it closes, from the fuel plan"),
+            new HudChoice("start", "Race start countdown", "Time until the race session, then the get-in-car countdown, warm-up and pace laps. iRacing gives no time for warm-up or pace laps")),
         HudOption.Bool("progress", "Progress bar", true),
         HudOption.Bool("status", "Session status", true, "Racing, Caution, Red flag, Final lap or Checkered, with a colored dot"),
+        HudOption.Choice(ClockFromKey, "Time of day from", "pc", new HudChoice("pc", "This PC"), new HudChoice("sim", "The sim", "The time of day on track in iRacing")),
+        HudOption.Choice(ClockHoursKey, "Clock", "overlay", new HudChoice("overlay", "Overlay setting"), new HudChoice("12", "12 hour"), new HudChoice("24", "24 hour")),
     };
+
+    public const string ClockFromKey = "clockFrom", ClockHoursKey = "clockHours";
+
+    private static bool Clock24(HudView v) => v.Options.Choice(ClockHoursKey) switch { "12" => false, "24" => true, _ => v.Settings.Clock24h };
 
     public override void Draw(HudPainter p, HudView v)
     {
@@ -62,6 +73,9 @@ internal sealed class SessionWidget : HudWidget
             case StripStyle: DrawStrip(p, v, title, track, bar, done); break;
             case PositionFirst: DrawPosition(p, v, title, track, bar, done); break;
             case Grid: DrawGrid(p, v, title, track, bar, done); break;
+            case RingStyle: DrawRing(p, v, title, track, done); break;
+            case TrackStyle: DrawTrack(p, v, title, track, done); break;
+            case FlipStyle: DrawFlip(p, v, title, track, bar, done); break;
             default: DrawTall(p, v, title, track, bar, done); break;
         }
     }
@@ -90,13 +104,21 @@ internal sealed class SessionWidget : HudWidget
                     break;
                 case "phase": cells.Add((id, "Phase", RaceControl.SessionPhaseLabel(f.Phase) is { Length: > 0 } ph ? ph : RaceFormat.Missing)); break;
                 case "track": cells.Add((id, "Track", f.Session.TrackConfig.Length > 0 ? f.Session.TrackConfig : f.Session.TrackDisplayName)); break;
-                case "temps": cells.Add((id, "Air / track", PooledText.Concat(RaceFormat.Temp(f.AirTemp, v.Units), " / ", RaceFormat.Temp(f.TrackTemp, v.Units)))); break;
+                case "temps": cells.Add((id, "Air / track", PooledText.Concat(RaceFormat.Temp(f.AirTemp, v.TempUnits), " / ", RaceFormat.Temp(f.TrackTemp, v.TempUnits)))); break;
                 case "inc": cells.Add((id, "Incidents", f.Incidents is { } i ? (f.Session.NextIncidentLimit(i) is { } lim ? PooledText.Number("", i, "x / ", lim, "x") : PooledText.Number("", i, "x")) : RaceFormat.Missing)); break;
-                case "clock": cells.Add((id, "Time", RaceFormat.TimeOfDay(DateTime.Now, v.Settings.Clock24h))); break;
+                case "clock":
+                    if (v.Options.Choice(ClockFromKey) == "sim")
+                        cells.Add((id, "Sim time", f.SimTimeOfDay is { } sim ? RaceFormat.TimeOfDay(DateTime.Today.AddSeconds(sim % 86400), Clock24(v)) : RaceFormat.Missing));
+                    else cells.Add((id, "Time", RaceFormat.TimeOfDay(DateTime.Now, Clock24(v))));
+                    break;
+                case "start":
+                    var (startLabel, startValue) = SessionCountdown.Of(f.SessionKind, f.Phase, f.SessionTimeRemain, SessionCountdown.RaceLater(f.Session, f.SessionNum));
+                    cells.Add((id, startLabel, startValue));
+                    break;
                 case "finish":
                     double? togo = v.Race.Fuel?.LapsToGo ?? (f.SessionKind == SessionKind.Race ? v.Race.LapsToGo(f) : null);
                     double? left = session?.Laps is > 0 ? (togo is { } lt && LapMath.Stats(v.Race.Laps.Laps, 5)?.Average is { } avg ? lt * avg : null) : f.SessionTimeRemain;
-                    cells.Add((id, "Finish at", left is { } s ? RaceFormat.TimeOfDay(DateTime.Now.AddSeconds(s), v.Settings.Clock24h) : RaceFormat.Missing));
+                    cells.Add((id, "Finish at", left is { } s ? RaceFormat.TimeOfDay(DateTime.Now.AddSeconds(s), Clock24(v)) : RaceFormat.Missing));
                     break;
                 case "irchange":
                     cells.Add((id, "iRating ± est.", v.Race.IRatingChangeOf(me) is { } ir ? RaceFormat.Signed(Math.Round(ir), "0") : RaceFormat.Missing));
@@ -108,8 +130,12 @@ internal sealed class SessionWidget : HudWidget
                 case "consistency":
                     cells.Add((id, "Consistency", RaceFormat.Spread(LapMath.Stats(v.Race.Laps.Laps, 5) is { Count: >= 3 } cs ? cs.Spread : null)));
                     break;
+                case "pitwindow":
+                    var (wl, wv) = PitWindow(v);
+                    cells.Add((id, wl, wv));
+                    break;
                 case "trend":
-                    cells.Add((id, "Track 10 min", v.Race.Weather.TrackPerWindow is { } tr ? PooledText.Concat(tr < 0 ? "−" : "+", RaceFormat.TempDelta(Math.Abs(tr), v.Units)) : RaceFormat.Missing));
+                    cells.Add((id, "Track 10 min", v.Race.Weather.TrackPerWindow is { } tr ? PooledText.Concat(tr < 0 ? "−" : "+", RaceFormat.TempDelta(Math.Abs(tr), v.TempUnits)) : RaceFormat.Missing));
                     break;
             }
             while (_tones.Count < cells.Count) _tones.Add(Tone(p, v, id));
@@ -124,6 +150,7 @@ internal sealed class SessionWidget : HudWidget
     private static Color Tone(HudPainter p, HudView v, string id) => id switch
     {
         "inc" => IncidentsWidget.StateText(p, IncidentsWidget.StateOf(v), p.P.Heading),
+        "pitwindow" => v.Race.Fuel is { Stops: 0 } ? p.P.GoodText : v.Race.Fuel is { Stops: > 0, WindowOpensIn: <= 0 } ? p.P.WarnText : p.P.Heading,
         "irchange" => v.Race.IRatingChangeOf(v.Frame.PlayerCarIdx) is { } ir && Math.Round(ir) != 0 ? ir > 0 ? p.P.GoodText : p.P.DangerText : p.P.Heading,
         _ => p.P.Heading,
     };

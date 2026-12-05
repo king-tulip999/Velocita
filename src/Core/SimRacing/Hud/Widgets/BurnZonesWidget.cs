@@ -6,14 +6,14 @@ using Core.SimRacing.TrackMaps;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class BurnZonesWidget : HudWidget
+internal sealed partial class BurnZonesWidget : HudWidget
 {
     public const string Map = "map", Bar = "bar", Gears = "gears";
     public const double W = 340, H = 250;
     private const int Pieces = BurnZones.Pieces, MapSamples = 240, PerPiece = MapSamples / Pieces, MaxSectorTiles = 6;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
-    private static readonly string[] MapParts = { "map", "legend", "tiles" }, MapTiles = { "perlap", "target", "save" };
-    private static readonly string[] BarParts = { "strip", "legend", "sectors", "tip" }, GearParts = { "head", "list", "foot" };
+    private static readonly string[] MapParts = { "map", "legend", "tiles" }, MapTiles = { "perlap", "target", "save", "saved" };
+    private static readonly string[] BarParts = { "strip", "legend", "sectors", "tip", "lifts", "saved" }, GearParts = { "head", "list", "foot" };
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
@@ -29,6 +29,8 @@ internal sealed class BurnZonesWidget : HudWidget
         HudOption.Bool("tiles", "Per lap, target and save", true),
         HudOption.Bool("sectors", "Fuel per sector", true),
         HudOption.Bool("tip", "Lift tip", true),
+        HudOption.Bool("liftList", "Lift tips list", false, "Up to three straights into a braking zone, ranked by where a lift saves the most"),
+        HudOption.Bool("saved", "Saved this lap", false, "Fuel used so far this lap against your usual lap to the same point"),
         HudOption.Bool("rate", "Fuel per minute", true),
         HudOption.Bool("shift", "Shift at", true, "The average rpm you upshift at in each gear"),
         HudOption.Bool("foot", "Footnote", true),
@@ -111,10 +113,10 @@ internal sealed class BurnZonesWidget : HudWidget
         return FuelSave.Target(v.Race.Fuel, v.Frame.Fuel ?? 0, v.Race.Tank, least);
     }
 
-    private static string FuelText(double litres, HudView v) => RaceFormat.Fuel(litres, v.Units);
+    private static string FuelText(double litres, HudView v) => RaceFormat.Fuel(litres, v.FuelUnits);
 
     private static string TargetText(HudView v, FuelSaveTarget? t, string fallback) =>
-        t is { Spare: false } s ? PooledText.Concat("Need ", PooledText.Concat(RaceFormat.Signed(-RaceFormat.FuelValue(s.Save, v.Units), "0.00", Inv), PooledText.Concat(" ", PooledText.Concat(RaceFormat.FuelUnit(v.Units), "/lap"))))
+        t is { Spare: false } s ? PooledText.Concat("Need ", PooledText.Concat(RaceFormat.Signed(-RaceFormat.FuelValue(s.Save, v.FuelUnits), "0.00", Inv), PooledText.Concat(" ", PooledText.Concat(RaceFormat.FuelUnit(v.FuelUnits), "/lap"))))
         : t is { Spare: true } ? "On target" : fallback;
 
     private static Color TargetColor(HudPainter p, FuelSaveTarget? t) => t is null ? p.P.Muted : t.Value.Spare ? p.P.GoodText : p.P.WarnText;
@@ -136,7 +138,8 @@ internal sealed class BurnZonesWidget : HudWidget
         bool legendOn = v.Options.Bool("legend"), tilesOn = v.Options.Bool("tiles");
         float mapH = 160 * d, legendH = legendOn ? 18 * d : 0, tileH = tilesOn ? StatHeight(p) : 0, gap = tilesOn ? 6 * d : 0;
         float body = mapH + legendH + gap + tileH;
-        p.NeedWidth(220 * d);
+        float fourW = SavedTileWidth(p) * 4 + 18 * d;
+        p.NeedWidth(tilesOn && v.Options.Bool("saved") ? Math.Max(220 * d, fourW + 32 * d) : 220 * d);
         p.NeedBelow(p.HeaderBody(), body);
         var area = p.Header("Fuel burn", LapsText(v), p.P.Muted, body);
         bool tiles = (legendOn || tilesOn) && area.Height >= 80 * d + legendH + gap + tileH;
@@ -153,8 +156,10 @@ internal sealed class BurnZonesWidget : HudWidget
         if (!tilesOn) return;
         var row = boxes[2];
         float y = row.Y <= area.Y ? row.Y : row.Bottom - tileH;
-        Span<RectangleF> cells = stackalloc RectangleF[3];
-        p.Arrange(v, "burn.map.tiles", new RectangleF(row.X, y, row.Width, tileH), true, gap, MapTiles, stackalloc float[] { 0, 0, 0 }, cells);
+        bool savedOn = v.Options.Bool("saved") && row.Width >= fourW - 1;
+        Span<RectangleF> cells = stackalloc RectangleF[4];
+        p.Arrange(v, "burn.map.tiles", new RectangleF(row.X, y, row.Width, tileH), true, gap, MapTiles, stackalloc float[] { 0, 0, 0, savedOn ? 0 : -1 }, cells);
+        if (savedOn) SavedTile(p, v, cells[3]);
         var t = Target(v);
         double? perLap = learned ? _lap : v.Race.Fuel?.PerLap;
         Stat(p, cells[0], "Per lap", perLap is { } pl ? FuelText(pl, v) : RaceFormat.Missing, p.P.Heading);
@@ -266,11 +271,24 @@ internal sealed class BurnZonesWidget : HudWidget
         g.SmoothingMode = old;
     }
 
+    private const double SweepPeriod = 4;
+
     private void Strip(HudPainter p, HudView v, RectangleF r, bool turns)
     {
         float d = p.Density, gap = Math.Max(1, d);
         float w = (r.Width - gap * (Pieces - 1)) / Pieces;
-        for (int i = 0; i < Pieces; i++) p.Fill(new RectangleF(r.X + i * (w + gap), r.Y, w, r.Height), Ramp(p, Heat(i)), p.CornerRadius(2));
+        bool sweep = p.IsPreview && v.Frame.Simulated && !p.ReducedMotion;
+        double band = sweep ? v.Now % SweepPeriod / SweepPeriod * 1.4 - 0.2 : 0;
+        for (int i = 0; i < Pieces; i++)
+        {
+            var c = Ramp(p, Heat(i));
+            if (sweep)
+            {
+                double near = 1 - Math.Abs((i + 0.5) / Pieces - band) / 0.12;
+                if (near > 0) c = HudPalette.Mix(c, p.P.Heading, 0.35 * near);
+            }
+            p.Fill(new RectangleF(r.X + i * (w + gap), r.Y, w, r.Height), c, p.CornerRadius(2));
+        }
         float me = v.Frame.LapDistPct is { } pct ? r.X + (float)(pct - Math.Floor(pct)) * r.Width : float.NaN;
         if (float.IsFinite(me))
         {
@@ -301,7 +319,8 @@ internal sealed class BurnZonesWidget : HudWidget
         float footH = p.LineHeight(p.Bold) + p.LineHeight(p.Small) + 14 * d;
         float stripH = 6 * d + barH + turnsH;
         float sectorsH = sectorsOn ? gap + tileH : 0, tipH = tipOn ? gap + footH : 0;
-        float body = stripH + legendH + sectorsH + tipH;
+        float liftsH = o.Bool("liftList") ? gap + LiftsHeight(p) : 0, savedH = o.Bool("saved") ? gap + SavedHeight(p) : 0;
+        float body = stripH + legendH + sectorsH + tipH + liftsH + savedH;
         p.NeedWidth(260 * d);
         p.NeedBelow(p.HeaderBody(), body);
         var t = Target(v);
@@ -312,13 +331,15 @@ internal sealed class BurnZonesWidget : HudWidget
             Learning(p, new RectangleF(area.X, area.Y + 4 * d, area.Width, body - 4 * d));
             return;
         }
-        bool legend = legendOn && area.Height >= stripH + legendH + sectorsH + tipH - 1;
-        Span<RectangleF> boxes = stackalloc RectangleF[4];
-        p.Arrange(v, "burn.bar", area, false, 0, BarParts, stackalloc float[] { stripH, legend ? legendH : -1, sectorsOn ? sectorsH : -1, tipOn ? tipH : -1 }, boxes);
+        bool legend = legendOn && area.Height >= stripH + legendH + sectorsH + tipH + liftsH + savedH - 1;
+        Span<RectangleF> boxes = stackalloc RectangleF[6];
+        p.Arrange(v, "burn.bar", area, false, 0, BarParts, stackalloc float[] { stripH, legend ? legendH : -1, sectorsOn ? sectorsH : -1, tipOn ? tipH : -1, liftsH > 0 ? liftsH : -1, savedH > 0 ? savedH : -1 }, boxes);
         Strip(p, v, new RectangleF(area.X, boxes[0].Y + 6 * d, area.Width, barH), turnsOn);
         if (legend) Legend(p, boxes[1]);
         if (sectorsOn && boxes[2].Height > 0) Sectors(p, v, new RectangleF(area.X, boxes[2].Y + gap / 2, area.Width, tileH));
         if (tipOn && boxes[3].Height > 0) Tip(p, v, t, new RectangleF(area.X, boxes[3].Y + gap / 2, area.Width, footH));
+        if (liftsH > 0 && boxes[4].Height > 0) Lifts(p, v, new RectangleF(area.X, boxes[4].Y + gap / 2, area.Width, liftsH - gap));
+        if (savedH > 0 && boxes[5].Height > 0) SavedRow(p, v, new RectangleF(area.X, boxes[5].Y + gap / 2, area.Width, savedH - gap));
     }
 
     private void Sectors(HudPainter p, HudView v, RectangleF r)
@@ -383,7 +404,7 @@ internal sealed class BurnZonesWidget : HudWidget
             : PooledText.Number("", tip.LiftPct * 100, "0", Inv, "% of the lap");
         string head = tip.Enough ? PooledText.Concat("Lift ", PooledText.Concat(distance, PooledText.Concat(" earlier into ", turn)))
             : PooledText.Concat("Coast the whole straight into ", turn);
-        string saves = PooledText.Concat(RaceFormat.About(RaceFormat.Fuel(tip.Saves, v.Units)), PooledText.Concat(" a lap of ", PooledText.Concat(RaceFormat.Fuel(t.Save, v.Units), " needed")));
+        string saves = PooledText.Concat(RaceFormat.About(RaceFormat.Fuel(tip.Saves, v.FuelUnits)), PooledText.Concat(" a lap of ", PooledText.Concat(RaceFormat.Fuel(t.Save, v.FuelUnits), " needed")));
         TipBox(p, r, head, saves, p.P.Warn);
     }
 
@@ -422,7 +443,7 @@ internal sealed class BurnZonesWidget : HudWidget
         p.Arrange(v, "burn.gears", area, false, 2 * d, GearParts, stackalloc float[] { headH, 0, foot ? footH : -1 }, boxes);
         float y = boxes[0].Y;
         var head = new RectangleF(area.X, y, area.Width, headH);
-        string rateHead = PooledText.Concat(RaceFormat.FuelUnit(v.Units), "/MIN");
+        string rateHead = PooledText.Concat(RaceFormat.FuelUnit(v.FuelUnits), "/MIN");
         p.Text(p.LabelText(GearHeads[0]), p.Label, p.LabelColor, new RectangleF(area.X + 8 * d, y, gearW, headH), HAlign.Left, VAlign.Center, false);
         p.Text(p.LabelText(GearHeads[1]), p.Label, p.LabelColor, new RectangleF(area.X + gearW, y, timeW, headH), HAlign.Right, VAlign.Center, false);
         p.Text(p.LabelText(GearHeads[2]), p.Label, p.LabelColor, new RectangleF(barX, y, Math.Max(0, barRight - barX), headH), HAlign.Left, VAlign.Center);
@@ -457,7 +478,7 @@ internal sealed class BurnZonesWidget : HudWidget
             if (rateCol)
             {
                 double rate = time > 0 ? fuel / time : 0;
-                string rateText = used ? PooledText.Number("", RaceFormat.FuelValue(rate * 60, v.Units), "0.00", Inv) : RaceFormat.Missing;
+                string rateText = used ? PooledText.Number("", RaceFormat.FuelValue(rate * 60, v.FuelUnits), "0.00", Inv) : RaceFormat.Missing;
                 p.Text(rateText, p.Body, now ? p.P.Heading : used ? p.P.Text : p.P.Faint, new RectangleF(rateX, row.Y, rateW, rowH), HAlign.Right, VAlign.Center, false);
             }
             p.Text(used && burn.GearFuelTotal > 0 ? Percent(share) : RaceFormat.Missing, p.Bold, now ? p.P.PlayerText : used ? p.P.Heading : p.P.Faint, new RectangleF(shareX, row.Y, shareW, rowH), HAlign.Right, VAlign.Center, false);

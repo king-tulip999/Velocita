@@ -9,9 +9,9 @@ using Core.SimRacing.Race;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class CoachWidget : HudWidget
+internal sealed partial class CoachWidget : HudWidget
 {
-    public const string Strip = "strip", Call = "call", RacingLine = "line", Compare = "compare", Debrief = "debrief";
+    public const string Strip = "strip", Call = "call", RacingLine = "line", Compare = "compare", Debrief = "debrief", Card = "card";
     private const double BoardsM = 200, PastBrakeM = 50, StraightM = 250, TrailM = 160, AheadM = 260, BehindM = 120, OnLineM = 0.5, LineRangeM = 4, BrakeRangeM = 30, SteerRangeDeg = 140;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -22,7 +22,8 @@ internal sealed class CoachWidget : HudWidget
             new HudChoice(Call, "One call", "Only the call for the turn coming up, large, with the brake boards counting down"),
             new HudChoice(RacingLine, "Racing line", "A zoomed map that turns with the car: your best lap's line and yours"),
             new HudChoice(Compare, "Compare", "Your pedals, steering, line and brake point against your best lap at this spot"),
-            new HudChoice(Debrief, "Lap debrief", "Your pace and the turns where this lap lost the most")),
+            new HudChoice(Debrief, "Lap debrief", "Your pace and the turns where this lap lost the most"),
+            new HudChoice(Card, "Corner card", "A small drawing of the next corner with your best line and where you usually lose time")),
         TitleRow,
         HudOption.Bool("pace", "Show pace", true, "The lap time you're on for and the gap to your best"),
         HudOption.Bool("pedals", "Show pedals", false, "Your brake and throttle next to your best lap's at this spot"),
@@ -57,6 +58,8 @@ internal sealed class CoachWidget : HudWidget
         HudOption.Color("best", "Best color", "Your best's bars and markers"),
         HudOption.Bool("beep", "Brake beep", false, "A short tone where your best lap starts braking for each turn"),
         HudOption.Int("volume", "Beep volume", 60, 0, 100, "%") with { Slider = true },
+        HudOption.Bool("brakeBar", "Brake point countdown", false, "A bar that shrinks as you get closer to your best lap's brake point"),
+        HudOption.Bool("grades", "Corner grades", false, "An A to F grade per corner against your best lap"),
     };
 
     public static SizeF Natural(HudOptions o)
@@ -75,6 +78,8 @@ internal sealed class CoachWidget : HudWidget
                 return new SizeF(400, 124);
             case Debrief:
                 return new SizeF(480, o.Bool("map") || o.Bool("lost") || o.Bool("gained") ? 268 : 110);
+            case Card:
+                return new SizeF(440, 190 + (o.Bool("brakeBar") ? 36 : 0));
             default:
                 float w = 400 + (o.Bool("pace") ? 226 : 0) + (o.Bool("pedals") ? 172 : 0) + (o.Bool("next") ? 140 : 0);
                 return new SizeF(w, (o.Bool("result") ? 200 : 168) + (o.Bool("titleRow") ? 26 : 0));
@@ -151,6 +156,7 @@ internal sealed class CoachWidget : HudWidget
             case Compare: DrawCompare(p, v); break;
             case Debrief: DrawDebrief(p, v); break;
             case Call: DrawCall(p, v); break;
+            case Card: DrawCard(p, v); break;
             default: DrawStrip(p, v); break;
         }
     }
@@ -805,7 +811,17 @@ internal sealed class CoachWidget : HudWidget
         if (_sizes[1] > 0 && full.Height - _sizes[1] < least) _sizes[1] = -1;
         p.Arrange(v, "coach.line", full, false, 0, LineIds, _sizes.AsSpan(0, 3), _boxes.AsSpan(0, 3));
         var you = Pick(v, "you", p.P.Accent);
-        if (_boxes[0].Height > 0) LineMap(p, v, _boxes[0], you);
+        if (_boxes[0].Height > 0)
+        {
+            LineMap(p, v, _boxes[0], you);
+            float bbh = BrakeBarHeight(p);
+            if (o.Bool("brakeBar") && _boxes[0].Height >= bbh + 60 * s)
+            {
+                var strip = new RectangleF(body.X, _boxes[0].Y + 10 * s, Math.Min(body.Width * 0.45f, 220 * s), bbh);
+                p.Fill(strip.Inflated(6 * s, 4 * s), p.Solid(p.PanelColor, 210), p.CornerRadius(4));
+                BrakeBar(p, v, strip);
+            }
+        }
         if (_boxes[1].Height > 0)
         {
             var r = _boxes[1];
@@ -1165,11 +1181,11 @@ internal sealed class CoachWidget : HudWidget
         p.Arrange(v, "coach.debrief", new RectangleF(x, y, w, body.Bottom - y), true, 12 * s, DebriefIds, _sizes.AsSpan(0, 2), _boxes.AsSpan(0, 2));
         var lostColor = Pick(v, "lostColor", p.P.Danger);
         var gainedColor = Pick(v, "gainedColor", p.P.Good);
-        if (_boxes[0].Width > 0) DebriefMap(p, _boxes[0], lostColor, gainedColor);
+        if (_boxes[0].Width > 0) DebriefMap(p, _boxes[0], lostColor, gainedColor, o.Bool("grades"));
         if (_boxes[1].Width > 0) DebriefList(p, v, _boxes[1], lostColor, gainedColor);
     }
 
-    private void DebriefMap(HudPainter p, RectangleF mapBox, Color lostColor, Color gainedColor)
+    private void DebriefMap(HudPainter p, RectangleF mapBox, Color lostColor, Color gainedColor, bool grades)
     {
         float s = p.Density;
         var plan = _plan!;
@@ -1203,6 +1219,7 @@ internal sealed class CoachWidget : HudWidget
         }
         var car = _mapAt(Math.Min(_d, plan.Length - plan.Step));
         MapMarks.NowDot(p, car.X, car.Y, 4.5f * s);
+        if (grades) DebriefGrades(p, mapBox);
     }
 
     private static string Against(double gap) => Math.Abs(gap) < 0.005 ? "Level"

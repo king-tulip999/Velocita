@@ -10,6 +10,9 @@ internal sealed class LedBoardWidget : HudWidget
         Unlit = Color.FromArgb(0x1B, 0x1D, 0x20);
 
     public const string FromRace = "race", NoChange = "none", Pop = "pop", Wipe = "wipe", Dissolve = "dissolve";
+    public const string DotsLook = "dots", SegmentLook = "segment", FlipLook = "flip";
+    public const string Round = "round", Square = "square", Diamond = "diamond";
+    private const double FlipSeconds = 0.12, FlipStagger = 0.012;
     private const double ChangeSeconds = 0.25, PopGlowSeconds = 0.4, PopFlashSeconds = 0.18, PlaceFlashSeconds = 0.8;
     private const int Levels = 16;
     private const int Cells = LedBoard.Size * LedBoard.Size;
@@ -34,6 +37,11 @@ internal sealed class LedBoardWidget : HudWidget
         {
             HudOption.Choice("show", "Shows", "gear",
                 new HudChoice("gear", "Gear"), new HudChoice("flag", "Flag", "Blank until a flag is out"), new HudChoice("lap", "Lap"), new HudChoice("pos", "Position"), new HudChoice("left", "Laps left")),
+            HudOption.Choice("look", "Look", DotsLook,
+                new HudChoice(DotsLook, "Dots", "Glowing dots, like a trackside board"),
+                new HudChoice(SegmentLook, "Seven segment", "The number in seven-segment bars"),
+                new HudChoice(FlipLook, "Flip dots", "Discs that flip over when the number changes")),
+            HudOption.Choice("dotShape", "Dot shape", Round, new HudChoice(Round, "Round"), new HudChoice(Square, "Square"), new HudChoice(Diamond, "Diamond")),
             HudOption.Choice("frame", "Frame color", "yellow",
                 new HudChoice("yellow", "Yellow"), new HudChoice("white", "White"), new HudChoice("custom", "Custom"),
                 new HudChoice("off", "Off", "The number fills the board")),
@@ -74,6 +82,9 @@ internal sealed class LedBoardWidget : HudWidget
         if (DrawWaiting(p, v)) return;
         var o = v.Options;
         string show = o.Choice("show");
+        _look = o.Choice("look");
+        _shape = o.Choice("dotShape");
+        _numberArea = false;
         if (show == "flag")
         {
             var flag = PreviewFlag(p, o) ?? LedBoard.FlagOf(HudFlags.BannerKind(v.Frame.Flags, v.Frame.SessionKind == SessionKind.Race));
@@ -147,7 +158,7 @@ internal sealed class LedBoardWidget : HudWidget
         {
             _wordFor = key;
             _wordTop = wordTop;
-            if (key.Length > 0) LedBoard.Word(_word, key, wordTop, WordColor(show));
+            if (key.Length > 0) LedBoard.Word(_word, key, wordTop, p.P.Night ? LedDot.Accent : WordColor(show));
             else Array.Clear(_word);
         }
     }
@@ -188,7 +199,11 @@ internal sealed class LedBoardWidget : HudWidget
         bool still = p.ReducedMotion;
         double since = still ? double.PositiveInfinity : now - _changedAt;
         double progress = Math.Clamp(since / ChangeSeconds, 0, 1);
-        string change = o.Choice("change");
+        string change = _look == DotsLook ? o.Choice("change") : NoChange;
+        _since = since;
+        _numberArea = true;
+        _numX0 = x0;
+        _numX1 = x1;
         bool gear = show == "gear";
         bool rev = gearRev;
         double fill = rev ? LedBoard.RevFill(rpm, first, shift) : 0;
@@ -197,12 +212,18 @@ internal sealed class LedBoardWidget : HudWidget
         bool gained = place && Number(_shown) < Number(_previous);
         int? left = show == "left" && o.Bool("lastLaps") ? Number(_shown) : null;
         bool finalLap = left == 1;
-        bool flashOn = !still && (long)Math.Floor(now * 12) % 2 == 0;
-        bool limiterBlink = limiter && !still && (long)Math.Floor(now * 10) % 2 == 1;
-        double lastPulse = left is <= 3 && !still ? 0.55 + 0.45 * LedFlags.Ease(LedFlags.Tri(now / 0.8)) : 1;
+        bool steady = p.NoFlash;
+        bool flashOn = !steady && (long)Math.Floor(now * 12) % 2 == 0;
+        bool limiterBlink = limiter && !steady && (long)Math.Floor(now * 10) % 2 == 1;
+        double lastPulse = left is <= 3 && !steady ? 0.55 + 0.45 * LedFlags.Ease(LedFlags.Tri(now / 0.8)) : 1;
         int span = _maskHeight + 2;
         int roll = place && progress < 1 ? (int)Math.Round(LedFlags.Ease(progress) * span) * (gained ? 1 : -1) : 0;
+        bool segAnim = _look == SegmentLook && o.Choice("change") != NoChange && progress < 1;
+        _segFade = segAnim ? (float)(0.25 + 0.75 * LedFlags.Ease(progress)) : 1;
+        _segPop = _look == SegmentLook && o.Choice("change") != NoChange && since < PopGlowSeconds ? (float)(1 - since / PopGlowSeconds) : 0;
+        _segShift = _look == SegmentLook && place && progress < 1 ? (float)((1 - LedFlags.Ease(progress)) * 0.3) * (gained ? 1 : -1) : 0;
 
+        _numberLevel = limiterBlink ? 0 : left is <= 3 ? (float)lastPulse : 1;
         LedDot tint = show == "pos" ? LedDot.Yellow : LedDot.White;
         if (limiter) tint = LedDot.Red;
         else if (rev && fill >= 1) tint = flashOn ? LedDot.Red : LedDot.Blue;
@@ -245,6 +266,7 @@ internal sealed class LedBoardWidget : HudWidget
                 _dots[i] = level > 0 ? tint : LedDot.Off;
                 _levels[i] = (float)level;
             }
+        _tint = tint;
     }
 
     private static (LedDot, double) FrameDot(int x, int y, double now, double since, bool limiter, bool rev, double fill, bool flashOn,
@@ -366,6 +388,8 @@ internal sealed class LedBoardWidget : HudWidget
         p.Fill(recess, Recess, side * 0.04f);
         var (box, pitch) = Geometry(p);
         bool fine = pitch * p.PixelScale < 3.2f;
+        bool drawn = _numberArea && _look == SegmentLook;
+        bool flip = _look == FlipLook;
         float r = pitch * (fine ? 0.46f : 0.36f);
         if (fine) p.Fill(box, HudPalette.Mix(Recess, Unlit, 0.55));
         for (int y = 0; y < LedBoard.Size; y++)
@@ -388,9 +412,15 @@ internal sealed class LedBoardWidget : HudWidget
                 if (full != Unlit) full = Neon(full);
                 float level = full == Unlit ? 0 : MathF.Round(_levels[i] * Levels) / Levels;
                 float cx = box.X + (x + 0.5f) * pitch, cy = box.Y + (y + 0.5f) * pitch;
+                if (drawn && InNumber(x, y)) continue;
+                if (flip)
+                {
+                    FlipDisc(p, x, y, cx, cy, r * 1.22f, level > 0 ? full : Unlit, fine);
+                    continue;
+                }
                 if (level <= 0)
                 {
-                    if (!fine) p.Dot(cx, cy, r, Unlit);
+                    if (!fine) DotShape(p, cx, cy, r, Unlit);
                     continue;
                 }
                 if (fine)
@@ -400,9 +430,136 @@ internal sealed class LedBoardWidget : HudWidget
                     p.Fill(RectangleF.FromLTRB(x0, y0, p.Snap(box.X + (x + 1) * pitch), p.Snap(box.Y + (y + 1) * pitch)), c);
                     continue;
                 }
-                if (level > 0.5f) p.Dot(cx, cy, r * 2.1f, HudPalette.Alpha(full, (int)(45 * (level - 0.5f) * 2)));
-                if (level > 0.5f) p.Dot(cx, cy, r * 1.45f, HudPalette.Alpha(full, (int)(130 * (level - 0.5f) * 2)));
-                p.Dot(cx, cy, r, level >= 1 ? full : HudPalette.Mix(Unlit, full, level));
+                if (level > 0.5f) DotShape(p, cx, cy, r * 2.1f, HudPalette.Alpha(full, (int)(45 * (level - 0.5f) * 2)));
+                if (level > 0.5f) DotShape(p, cx, cy, r * 1.45f, HudPalette.Alpha(full, (int)(130 * (level - 0.5f) * 2)));
+                DotShape(p, cx, cy, r, level >= 1 ? full : HudPalette.Mix(Unlit, full, level));
             }
+        if (drawn) DrawNumber(p, box, pitch);
+    }
+
+    private string _look = DotsLook, _shape = Round;
+    private bool _numberArea;
+    private int _numX0, _numX1;
+    private float _numberLevel = 1, _segFade = 1, _segPop, _segShift;
+    private double _since = double.PositiveInfinity;
+    private LedDot _tint = LedDot.White;
+    private readonly PointF[] _poly = new PointF[6], _quad = new PointF[4];
+
+    private bool InNumber(int x, int y) => x >= _numX0 && x < _numX1 && y >= _maskTop && y < _maskTop + _maskHeight;
+
+    private void DotShape(HudPainter p, float cx, float cy, float r, Color c)
+    {
+        switch (_shape)
+        {
+            case Square:
+                p.G.FillRectangle(p.Brush(c), cx - r * 0.9f, cy - r * 0.9f, r * 1.8f, r * 1.8f);
+                break;
+            case Diamond:
+                _quad[0] = new PointF(cx, cy - r * 1.2f);
+                _quad[1] = new PointF(cx + r * 1.2f, cy);
+                _quad[2] = new PointF(cx, cy + r * 1.2f);
+                _quad[3] = new PointF(cx - r * 1.2f, cy);
+                p.G.FillPolygon(p.Brush(c), _quad);
+                break;
+            default:
+                p.Dot(cx, cy, r, c);
+                break;
+        }
+    }
+
+    internal static float FlipTurn(double since, int column)
+    {
+        double t = (since - column * FlipStagger) / FlipSeconds;
+        return t <= 0 ? 0 : t >= 1 ? 1 : (float)t;
+    }
+
+    private void FlipDisc(HudPainter p, int x, int y, float cx, float cy, float r, Color face, bool fine)
+    {
+        var back = HudPalette.Mix(Recess, Unlit, 0.6);
+        bool digit = _numberArea && InNumber(x, y);
+        float width = 1;
+        if (digit && Lit(_now, x, y) != Lit(_before, x, y) && _since < FlipSeconds + LedBoard.Size * FlipStagger)
+        {
+            float t = FlipTurn(_since, x);
+            width = MathF.Abs(MathF.Cos(t * MathF.PI));
+            if (t < 0.5f) face = Lit(_before, x, y) ? face == Unlit ? Neon(Tinted(_tint)) : face : Unlit;
+        }
+        if (fine)
+        {
+            p.G.FillRectangle(p.Brush(face == Unlit ? back : face), cx - r * width * 0.8f, cy - r * 0.8f, r * width * 1.6f, r * 1.6f);
+            return;
+        }
+        DotShape(p, cx, cy, r * 1.08f, HudPalette.Mix(Recess, Color.Black, 0.3));
+        if (width < 0.06f) return;
+        var c = face == Unlit ? back : face;
+        if (_shape == Round) p.G.FillEllipse(p.Brush(c), cx - r * width, cy - r, r * 2 * width, r * 2);
+        else p.G.FillRectangle(p.Brush(c), cx - r * 0.9f * width, cy - r * 0.9f, r * 1.8f * width, r * 1.8f);
+    }
+
+    private Color Tinted(LedDot dot) => dot switch
+    {
+        LedDot.Yellow => HudPalette.FlagYellow,
+        LedDot.Green => HudPalette.FlagGreen,
+        LedDot.Blue => HudPalette.FlagBlue,
+        LedDot.Red => HudPalette.FlagRed,
+        LedDot.Orange => HudPalette.FlagOrange,
+        _ => HudPalette.FlagWhite,
+    };
+
+    private void DrawNumber(HudPainter p, RectangleF box, float pitch)
+    {
+        if (_shown.Length == 0) return;
+        var area = RectangleF.FromLTRB(box.X + _numX0 * pitch, box.Y + _maskTop * pitch, box.X + _numX1 * pitch, box.Y + (_maskTop + _maskHeight) * pitch);
+        int n = _shown.Length;
+        float gap = area.Width * 0.06f;
+        float digitW = Math.Min((area.Width - gap * (n - 1)) / n, area.Height * 0.56f);
+        float dx = area.X + (area.Width - digitW * n - gap * (n - 1)) / 2;
+        var lit = Neon(Tinted(_tint));
+        if (p.P.Night && _tint == LedDot.White) lit = Neon(p.P.Text);
+        for (int i = 0; i < n; i++, dx += digitW + gap) Segments(p, new RectangleF(dx, area.Y + area.Height * (0.04f + _segShift), digitW, area.Height * 0.92f), _shown[i], lit);
+    }
+
+    private void Segments(HudPainter p, RectangleF r, char c, Color lit)
+    {
+        string on = LedBoard.SevenSegments(c);
+        float t = Math.Max(1.5f, r.Width * 0.17f), h = t / 2, mid = r.Y + r.Height / 2, sk = r.Width * 0.06f;
+        var off = HudPalette.Mix(Unlit, Recess, 0.2);
+        float level = _numberLevel * _segFade;
+        var color = level >= 1 ? lit : HudPalette.Mix(off, lit, level);
+        if (_segPop > 0 && level > 0) color = HudPalette.Mix(color, Color.White, 0.5 * _segPop);
+        int glow = 70 + (int)(110 * _segPop);
+        for (int k = 0; k < 7; k++)
+        {
+            char seg = (char)('a' + k);
+            bool horizontal = seg is 'a' or 'g' or 'd';
+            float x0, y0, x1, y1;
+            switch (seg)
+            {
+                case 'a': x0 = r.X + h; x1 = r.Right - h; y0 = y1 = r.Y + h; break;
+                case 'g': x0 = r.X + h; x1 = r.Right - h; y0 = y1 = mid; break;
+                case 'd': x0 = r.X + h; x1 = r.Right - h; y0 = y1 = r.Bottom - h; break;
+                case 'f': x0 = x1 = r.X + h; y0 = r.Y + h; y1 = mid; break;
+                case 'b': x0 = x1 = r.Right - h; y0 = r.Y + h; y1 = mid; break;
+                case 'e': x0 = x1 = r.X + h; y0 = mid; y1 = r.Bottom - h; break;
+                default: x0 = x1 = r.Right - h; y0 = mid; y1 = r.Bottom - h; break;
+            }
+            float inset = t * 0.12f;
+            if (horizontal)
+            {
+                x0 += inset; x1 -= inset;
+                _poly[0] = new PointF(x0, y0); _poly[1] = new PointF(x0 + h, y0 - h); _poly[2] = new PointF(x1 - h, y0 - h);
+                _poly[3] = new PointF(x1, y0); _poly[4] = new PointF(x1 - h, y0 + h); _poly[5] = new PointF(x0 + h, y0 + h);
+            }
+            else
+            {
+                y0 += inset; y1 -= inset;
+                _poly[0] = new PointF(x0, y0); _poly[1] = new PointF(x0 + h, y0 + h); _poly[2] = new PointF(x0 + h, y1 - h);
+                _poly[3] = new PointF(x0, y1); _poly[4] = new PointF(x0 - h, y1 - h); _poly[5] = new PointF(x0 - h, y0 + h);
+            }
+            for (int j = 0; j < 6; j++) _poly[j] = new PointF(_poly[j].X + sk * (mid - _poly[j].Y) / (r.Height / 2), _poly[j].Y);
+            bool isOn = on.Contains(seg) && level > 0;
+            if (isOn && !p.ReducedGlow) p.G.DrawPolygon(p.Pen(HudPalette.Alpha(color, glow), t * (0.5f + 0.6f * _segPop)), _poly);
+            p.G.FillPolygon(p.Brush(isOn ? color : off), _poly);
+        }
     }
 }

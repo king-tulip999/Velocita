@@ -8,9 +8,9 @@ using Core.SimRacing.TrackMaps;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class HeadToHeadWidget : HudWidget
+internal sealed partial class HeadToHeadWidget : HudWidget
 {
-    public const string Rows = "rows", Ticker = "ticker", Corners = "corners", Map = "map", Battle = "battle", Trend = "trend";
+    public const string Rows = "rows", Ticker = "ticker", Corners = "corners", Map = "map", Battle = "battle", Trend = "trend", Tug = "tug", Grid = "grid", FaceOff = "faceoff";
     private const double Hysteresis = 0.25, InRange = 1.0, PieceScale = 0.1, Even = 0.02, PieceEven = 0.004;
     private const int MapSamples = 240, SamplesPerPiece = MapSamples / DuelLog.Pieces;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -23,7 +23,10 @@ internal sealed class HeadToHeadWidget : HudWidget
             new HudChoice(Corners, "Corner bars", "Time gained and lost through 24 parts of the lap, with turn names"),
             new HudChoice(Map, "Track map", "Time gained and lost painted on the track map"),
             new HudChoice(Battle, "Battle line", "Both gaps on one bar, and where to attack or defend"),
-            new HudChoice(Trend, "Gap trend", "The gap at the line each lap, and whether anyone catches before the flag")),
+            new HudChoice(Trend, "Gap trend", "The gap at the line each lap, and whether anyone catches before the flag"),
+            new HudChoice(Tug, "Tug of war", "One bar per car that slides toward you or them as the gap changes"),
+            new HudChoice(Grid, "Sector grid", "Each sector side by side for you and them, the winner's cell lit"),
+            new HudChoice(FaceOff, "Face-off", "Your number big on one side, theirs on the other, the gap between")),
         TitleRow,
         HudOption.Number("within", "Show a car within", 2, 0.5, 10, 0.1, Units.S, "A car shows once the gap to it is this small, and goes again a little after it grows past it"),
         HudOption.Choice("cars", "Cars", "both", new HudChoice("both", "Ahead and behind"), new HudChoice("ahead", "Only the car ahead"), new HudChoice("behind", "Only the car behind")),
@@ -35,6 +38,9 @@ internal sealed class HeadToHeadWidget : HudWidget
     private readonly DuelSnapshot _ahead = new(), _behind = new();
     private readonly MySectors _mine = new();
     private bool _stickyAhead, _stickyBehind, _showAhead, _showBehind;
+    private double _aheadGap, _behindGap;
+    private double? _aheadTrend, _behindTrend;
+    private const double PreviewSwing = 0.35, PreviewPeriod = 7;
     private long _seq = long.MinValue;
     private IReadOnlyList<double>? _rawStarts;
     private int _target = -1;
@@ -54,6 +60,7 @@ internal sealed class HeadToHeadWidget : HudWidget
     {
         if (DrawWaiting(p, v, "Head to head")) return;
         Refresh(v, p.IsPreview);
+        if (p.IsPreview && v.Frame.Simulated && !p.ReducedMotion) Drift(v.Now);
         string style = v.Options.Choice("style");
         if (style != Ticker && p.Bounds.Height < p.PillHeight + 64 * p.Density)
         {
@@ -67,6 +74,9 @@ internal sealed class HeadToHeadWidget : HudWidget
             case Map: DrawMap(p, v); break;
             case Battle: DrawBattle(p, v); break;
             case Trend: DrawTrend(p, v); break;
+            case Tug: DrawTug(p, v); break;
+            case Grid: DrawGrid(p, v); break;
+            case FaceOff: DrawFaceOff(p, v); break;
             default: DrawRows(p, v); break;
         }
     }
@@ -97,6 +107,10 @@ internal sealed class HeadToHeadWidget : HudWidget
             log.FillMine(_mine, me, now);
             MergeSectors(_ahead);
             MergeSectors(_behind);
+            _aheadGap = _ahead.Gap;
+            _behindGap = _behind.Gap;
+            _aheadTrend = _ahead.Trend;
+            _behindTrend = _behind.Trend;
             _mine.Count = DuelSectors.Merge(_mine.Sector, _mine.Count, _groups);
             string cars = v.Options.Choice("cars");
             double within = v.Options.Number("within");
@@ -111,6 +125,21 @@ internal sealed class HeadToHeadWidget : HudWidget
             _showAhead = cars != "behind" && _ahead.HasGap;
             _showBehind = cars != "ahead" && _behind.HasGap;
         }
+    }
+
+    private void Drift(double now)
+    {
+        double phase = 2 * Math.PI * (now % PreviewPeriod) / PreviewPeriod;
+        Swing(_ahead, _aheadGap, _aheadTrend, Math.Sin(phase), Math.Cos(phase));
+        Swing(_behind, _behindGap, _behindTrend, -Math.Sin(phase), -Math.Cos(phase));
+    }
+
+    private static void Swing(DuelSnapshot s, double gap, double? trend, double wave, double slope)
+    {
+        if (!s.HasGap) return;
+        double size = Math.Max(0.1, Math.Abs(gap) + PreviewSwing * wave);
+        s.Gap = gap < 0 ? -size : size;
+        s.Trend = (trend ?? 0) + (gap < 0 ? -1 : 1) * 0.2 * slope;
     }
 
     private void MergeSectors(DuelSnapshot s)
@@ -242,7 +271,7 @@ internal sealed class HeadToHeadWidget : HudWidget
         if (c.State == DuelState.Live)
         {
             p.Outline(new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), p.P.Accent, 1, radius);
-            int alpha = p.ReducedMotion ? 255 : (int)(150 + 105 * Math.Abs(Math.Sin(now * Math.PI)));
+            int alpha = p.NoFlash ? 255 : (int)(150 + 105 * Math.Abs(Math.Sin(now * Math.PI)));
             float dot = 2 * p.Density;
             p.Dot(r.Right - 4 * p.Density, r.Y + 4 * p.Density, dot, HudPalette.Alpha(p.P.AccentText, alpha));
         }

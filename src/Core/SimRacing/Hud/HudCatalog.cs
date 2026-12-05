@@ -7,10 +7,10 @@ internal static class HudCatalog
     public static readonly HudWidgetDef[] All =
     {
         new("relative", "Relative", "The cars nearest you on track, with gaps, classes, licenses and pit stops.", 448, 300, () => new RelativeWidget())
-            { MinW = 180, MinH = 90, DefaultHz = 15, Options = RelativeWidget.Options, Editor = Editors.RelativeEditor.Def,
+            { MinW = 180, MinH = 90, DefaultHz = 15, MovingHz = 30, Options = RelativeWidget.Options, Editor = Editors.RelativeEditor.Def,
               Limits = "Gaps are iRacing's own time estimates, stretched to your best lap so they read in your pace." },
         new("standings", "Standings", "The whole field by class: positions, gaps, laps, pit stops and licenses.", 488, 520, () => new StandingsWidget())
-            { MinW = 200, MinH = 120, DefaultHz = 5, Options = StandingsWidget.Options, Editor = Editors.StandingsEditor.Def,
+            { MinW = 200, MinH = 120, DefaultHz = 5, MovingHz = 30, Options = StandingsWidget.Options, Editor = Editors.StandingsEditor.Def,
               Limits = "Pit stop counts, stints and out laps start when the overlay first sees the session. Other drivers' incidents come from iRacing's session information, which it updates every so often." },
         new("timing", "Lap timing and delta", "Live delta to your best, the session best or your optimal lap, with predicted lap and sectors.", 380, 150, () => new TimingWidget())
             { MinW = 200, MinH = 70, DefaultHz = 20, Options = TimingWidget.Options, Editor = Editors.TimingEditor.Def,
@@ -55,7 +55,7 @@ internal static class HudCatalog
             { MinW = 180, MinH = 30, DefaultHz = 5, MovingHz = 20, Moves = NotesWidget.Moves, Options = NotesWidget.Options, Editor = Editors.NotesEditor.Def, HideWhenEmpty = true, Needed = "Hidden until you get near a corner with a note.",
               Limits = "Notes are written in Session Stats, on the Performance card for each car and track." },
         new("events", "Race events", "A timeline of flags, pit stops, places gained or lost, incidents and best laps.", 320, 200, () => new EventsWidget())
-            { MinW = 300, MinH = 130, DefaultHz = 2, Options = EventsWidget.Options, Editor = Editors.EventsEditor.Def },
+            { MinW = 300, MinH = 34, DefaultHz = 2, MovingHz = 30, Moves = EventsWidget.Moves, Options = EventsWidget.Options, Editor = Editors.EventsEditor.Def },
         new("incidents", "Incident log", "Your incidents against the limit, with the latest ones.", 400, 220, () => new IncidentsWidget())
             { MinW = 240, MinH = 40, DefaultHz = 10, Options = IncidentsWidget.Options, Editor = Editors.IncidentsEditor.Def,
               Limits = "Light contact gives no points, so iRacing doesn't report it. Incidents are named from their points; the log starts when the overlay first sees the session." },
@@ -72,7 +72,7 @@ internal static class HudCatalog
             { MinW = 220, MinH = 110, DefaultHz = 15, Options = PitBoxWidget.Options, Editor = Editors.PitBoxEditor.Def, HideWhenEmpty = true, Needed = "Hidden until you are in the pit lane.",
               Limits = "Shows on pit road. iRacing doesn't publish how long a stop takes or how far along tire changes are, so the countdown follows the fuel going in at the rate it's measured, and repairs. The lane's ends are learned from where cars enter and leave pit road this session." },
         new("cover", "Stream cover", "Hides the setup screen on stream while you're in the garage.", StreamCoverWidget.W, StreamCoverWidget.H, () => new StreamCoverWidget())
-            { MinW = 200, MinH = 100, DefaultHz = 2, Options = StreamCoverWidget.Options, Editor = Editors.StreamCoverEditor.Def, HideWhenEmpty = true, Needed = "Hidden unless you are in the garage.",
+            { MinW = 200, MinH = 100, DefaultHz = 2, MovingHz = 20, Moves = StreamCoverWidget.Moves, Options = StreamCoverWidget.Options, Editor = Editors.StreamCoverEditor.Def, HideWhenEmpty = true, Needed = "Hidden unless you are in the garage.",
               Limits = "Shows only while iRacing's garage screen is open." },
         new("gforce", "G-force meter", "How hard you're cornering, braking and accelerating.", GForceWidget.W, GForceWidget.H, () => new GForceWidget())
             { MinW = 120, MinH = 100, DefaultHz = 30, Options = GForceWidget.Options, Editor = Editors.GForceEditor.Def },
@@ -80,7 +80,7 @@ internal static class HudCatalog
             { MinW = 260, MinH = 120, DefaultHz = 2, Options = LapSpreadWidget.Options, Editor = Editors.LapSpreadEditor.Def,
               Limits = "Pace is the average of each car's recent clean laps as iRacing reports them; laps on pit road or under caution are left out, so a car shows after its first clean lap." },
         new("hstandings", "Horizontal standings", "A thin position strip across the screen.", TickerStandingsWidget.W, TickerStandingsWidget.H, () => new TickerStandingsWidget())
-            { MinW = 360, MinH = 28, DefaultHz = 5, Options = TickerStandingsWidget.Options, Editor = Editors.TickerStandingsEditor.Def,
+            { MinW = 360, MinH = 28, DefaultHz = 5, MovingHz = 30, Options = TickerStandingsWidget.Options, Editor = Editors.TickerStandingsEditor.Def,
               Limits = "Closing and opening come from how the on-track gap changed over the last few seconds, shown per lap of yours." },
         new("burn", "Fuel burn zones", "Where on the lap your fuel goes, with lift-and-coast tips.", BurnZonesWidget.W, BurnZonesWidget.H, () => new BurnZonesWidget())
             { MinW = 180, MinH = 100, DefaultHz = 4, Options = BurnZonesWidget.Options, Editor = Editors.BurnZonesEditor.Def,

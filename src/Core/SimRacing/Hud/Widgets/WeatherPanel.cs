@@ -54,7 +54,7 @@ internal sealed partial class WeatherWidget
                 case "air": _rows.Add(("Air", temp(f.AirTemp), p.P.Heading, true)); break;
                 case "wind":
                     string dir = f.WindDir is { } from ? RaceFormat.Compass(from + Math.PI) : RaceFormat.Missing;
-                    _rows.Add(("Wind", f.WindSpeed is { } ws ? PooledText.Number("", RaceFormat.SpeedValue(ws, v.Units), "0", CultureInfo.InvariantCulture, WindSuffix(RaceFormat.SpeedUnit(v.Units), dir)) : RaceFormat.Missing, p.P.Heading, false));
+                    _rows.Add(("Wind", f.WindSpeed is { } ws ? PooledText.Number("", RaceFormat.SpeedValue(ws, v.PlainSpeedUnits), "0", CultureInfo.InvariantCulture, WindSuffix(RaceFormat.SpeedUnit(v.PlainSpeedUnits), dir)) : RaceFormat.Missing, p.P.Heading, false));
                     break;
                 case "humidity": _rows.Add(("Humidity", f.Humidity is { } h ? PooledText.Number("", h * 100, "0", CultureInfo.InvariantCulture, "%") : RaceFormat.Missing, p.P.Heading, true)); break;
                 case "rain": _rows.Add(("Rain", f.Precipitation is { } r ? PooledText.Number("", r * 100, "0", CultureInfo.InvariantCulture, "%") : RaceFormat.Missing, f.Precipitation is > 0 ? p.P.WarnText : p.P.Heading, true)); break;
@@ -69,8 +69,14 @@ internal sealed partial class WeatherWidget
                     }
                     _rows.Add(("Rubber", rubberText, p.P.Heading, false));
                     break;
+                case RainTrendRow:
+                    _rows.Add(("Rain trend", RainTrendText(v), RainTrendColor(p, v), false));
+                    break;
+                case TrackGraphRow:
+                    _rows.Add(("Track since start", TrackSinceStart(v), p.P.Heading, false));
+                    break;
                 case "trend":
-                    _rows.Add(("Track, last 10 min", v.Race.Weather.TrackPerWindow is { } tr ? (tr < 0 ? "−" : "+") + RaceFormat.TempDelta(Math.Abs(tr), v.Units) : RaceFormat.Missing, p.P.Muted, false));
+                    _rows.Add(("Track, last 10 min", v.Race.Weather.TrackPerWindow is { } tr ? (tr < 0 ? "−" : "+") + RaceFormat.TempDelta(Math.Abs(tr), v.TempUnits) : RaceFormat.Missing, p.P.Muted, false));
                     break;
             }
         }
@@ -87,6 +93,12 @@ internal sealed partial class WeatherWidget
             var valueBox = new RectangleF(row.Right - vw - 2 * d, row.Y, vw, row.Height);
             if (primary) p.Number(value, p.Bold, color, valueBox, HAlign.Right, VAlign.Center);
             else p.Text(value, p.Bold, color, valueBox, HAlign.Right, VAlign.Center, false);
+            if (rows[i] == TrackGraphRow)
+            {
+                float lw = p.Measure(label, p.Small) + 10 * d;
+                TrackSpark(p, v, RectangleF.FromLTRB(row.X + 2 * d + lw, row.Y + 4 * d, valueBox.X - 8 * d, row.Bottom - 4 * d));
+            }
+            if (rows[i] == "track" && TrendRoom(p, v) is > 0 and var room) TrendArrow(p, valueBox.X - room, row.Y + row.Height / 2, 10 * d, v.Race.Weather.TrackPerWindow);
             p.Item("rows", rows[i], row);
             y += rowH;
         }
@@ -100,7 +112,7 @@ internal sealed partial class WeatherWidget
         float s = Math.Min(32 * d, r.Height - 8 * d);
         var icon = new RectangleF(r.X + 2 * d, r.Y + (r.Height - s) / 2, s * 1.15f, s);
         string skyName = f.Session.Skies;
-        Icon(p, icon, skyName, f.Precipitation is > 0, v.Now);
+        Icon(p, icon, skyName, f.Precipitation is > 0, v.Now, LineIcons(v));
         var nameFont = p.Font(15f, true);
         float x = icon.Right + 10 * d, w = Math.Max(0, r.Right - x);
         float nh = p.LineHeight(nameFont), lh = p.LineHeight(p.Small), top = r.Y + (r.Height - nh - lh) / 2;
@@ -126,8 +138,8 @@ internal sealed partial class WeatherWidget
             string word = WindDial.Fit(p, p.SmallBold, wordBox.Width, f.WindSpeed is null || toward is null ? null : relation, bearing);
             p.Text(word, p.SmallBold, color, wordBox, HAlign.Center, VAlign.Center, false);
         }
-        string number = f.WindSpeed is { } ws ? PooledText.Number("", RaceFormat.SpeedValue(ws, v.Units), "0", CultureInfo.InvariantCulture) : RaceFormat.Missing;
-        string unit = RaceFormat.SpeedUnit(v.Units);
+        string number = f.WindSpeed is { } ws ? PooledText.Number("", RaceFormat.SpeedValue(ws, v.PlainSpeedUnits), "0", CultureInfo.InvariantCulture) : RaceFormat.Missing;
+        string unit = RaceFormat.SpeedUnit(v.PlainSpeedUnits);
         var size = p.DisplaySize(number, SpeedPx);
         float uw = p.Measure(unit, p.SmallBold) + 4 * d;
         var speedBox = new RectangleF(r.X + (r.Width - size.Width - uw) / 2, wordBox.Bottom + (speedH - size.Height) / 2, size.Width + 1, size.Height);

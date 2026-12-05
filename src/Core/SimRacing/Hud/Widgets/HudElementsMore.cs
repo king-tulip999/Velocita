@@ -13,8 +13,16 @@ internal static class ElementDraw
 
     public static void Row(HudPainter p, RectangleF r, string left, string right, Color leftColor, Color rightColor, float share = 0.58f)
     {
-        var font = HudElements.Fit(p, r, share, true, 18);
-        float rw = p.Measure(right, font) + 4;
+        float px = MathF.Max(6, MathF.Min(18, MathF.Round(r.Height * share * 2) / 2));
+        var font = p.Font(px, true);
+        float need = p.Measure(left, font) + p.Measure(right, font) + 10;
+        if (need > r.Width && r.Width > 0)
+        {
+            float size = MathF.Max(6, MathF.Floor(px * r.Width / need * 2) / 2);
+            font = p.Font(size, true);
+            if (p.Measure(left, font) + p.Measure(right, font) + 10 > r.Width) right = "";
+        }
+        float rw = right.Length == 0 ? 0 : p.Measure(right, font) + 4;
         p.Text(left, font, leftColor, RectangleF.FromLTRB(r.Left, r.Top, r.Right - rw - 6, r.Bottom), HAlign.Left);
         p.Text(right, font, rightColor, r, HAlign.Right, ellipsis: false);
     }

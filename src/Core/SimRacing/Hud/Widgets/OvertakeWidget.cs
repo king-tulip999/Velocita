@@ -7,9 +7,9 @@ using Core.SimRacing.Telemetry;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class OvertakeWidget : HudWidget
+internal sealed partial class OvertakeWidget : HudWidget
 {
-    public const string Banner = "banner", Edge = "edge", Card = "card";
+    public const string Banner = "banner", Edge = "edge", Card = "card", Chevrons = "chevrons", Mirror = "mirror";
     public const string RightEdge = "right", LeftEdge = "left";
     public const double W = 460, H = 44;
     private const float BannerH = 54, EdgeW = 84, CardW = 352;
@@ -22,7 +22,9 @@ internal sealed class OvertakeWidget : HudWidget
         HudOption.Choice("style", "Style", Banner,
             new HudChoice(Banner, "Top banner", "A banner with who's catching and the gap"),
             new HudChoice(Edge, "Edge glow", "A glowing bar down the screen edge"),
-            new HudChoice(Card, "Who and when", "Who's coming, how fast and the corner they'll reach you in")),
+            new HudChoice(Card, "Who and when", "Who's coming, how fast and the corner they'll reach you in"),
+            new HudChoice(Chevrons, "Edge chevrons", "Chevrons at the end of the side they're coming: make the widget as wide as your screen so its ends sit at the screen edges"),
+            new HudChoice(Mirror, "Mirror", "The warning in a mirror shape, the car growing as it closes")),
         TitleRow,
         HudOption.Number("within", "Show a car within", 1.0, 0.3, 3, 0.1, Units.S, "Shows while a car behind is this close and catching you"),
         HudOption.Bool("sameClass", "Only my class", true),
@@ -32,7 +34,22 @@ internal sealed class OvertakeWidget : HudWidget
             new HudChoice(RightEdge, "Right", "Place the widget on the right edge of the screen"),
             new HudChoice(LeftEdge, "Left", "Place the widget on the left edge of the screen")),
         HudOption.Int("length", "Bar length", 320, 120, 1200, "px"),
+        HudOption.Bool("speed", "Closing speed", false, "How much faster the car behind is going than you, from how quickly the gap shrinks"),
     };
+
+    internal static double? ClosingMetresPerSecond(double? trend, double? mySpeed) =>
+        trend is < 0 and var t && mySpeed is > 1 and var v ? -t * v : null;
+
+    private static string ClosingValue(double metresPerSecond, Config.HudUnits units)
+    {
+        double value = RaceFormat.SpeedValue(metresPerSecond, units);
+        return PooledText.Number("", value, value < 10 ? "0.0" : "0", Inv);
+    }
+
+    private static string SpeedText(string lead, double metresPerSecond, Config.HudUnits units) =>
+        PooledText.Concat(lead, ClosingValue(metresPerSecond, units), PooledText.Concat(" ", RaceFormat.SpeedUnit(units)));
+
+    private static double? Closing(HudView v, OvertakeThreat t) => v.Options.Bool("speed") ? ClosingMetresPerSecond(t.Trend, v.Frame.Speed) : null;
 
     private long _seq = long.MinValue;
     private OvertakeThreat? _live;
@@ -86,6 +103,8 @@ internal sealed class OvertakeWidget : HudWidget
         {
             case Edge: DrawEdge(p, v, threat); break;
             case Card: DrawCard(p, v, threat); break;
+            case Chevrons: DrawChevrons(p, v, threat); break;
+            case Mirror: DrawMirror(p, v, threat); break;
             default: DrawBanner(p, v, threat); break;
         }
     }
@@ -156,7 +175,7 @@ internal sealed class OvertakeWidget : HudWidget
         g.SmoothingMode = old;
     }
 
-    private static readonly string[] BannerParts = { "side", "driver", "gap", "gain" };
+    private static readonly string[] BannerParts = { "side", "driver", "gap", "gain", "speed" };
 
     private static string BannerWord(OvertakeThreat t) => !t.Alongside ? "Closing" : t.Side switch
     {
@@ -185,6 +204,13 @@ internal sealed class OvertakeWidget : HudWidget
         p.Text(p.LabelText(label), p.Label, p.LabelColor, new RectangleF(r.X, top + vh, r.Width - 4 * d, lh), HAlign.Right, VAlign.Center, false);
     }
 
+    private static double Pulse(HudPainter p, HudView v)
+    {
+        if (p.ReducedMotion || p.NoFlash) return 1;
+        double phase = v.Now * 2 % 1;
+        return 0.5 - 0.5 * Math.Cos(phase * Math.PI * 2);
+    }
+
     private void DrawBanner(HudPainter p, HudView v, OvertakeThreat? threat)
     {
         var f = v.Frame;
@@ -200,6 +226,8 @@ internal sealed class OvertakeWidget : HudWidget
         var font = p.Font(16f, true);
         var alarm = t.Alongside ? p.P.Danger : p.P.Warn;
         var ink = HudPalette.On(alarm);
+        double pulse = Pulse(p, v);
+        int chipA = (int)(175 + 65 * pulse);
         string word = p.LabelText(BannerWord(t));
         float icon = 16 * d;
         float chipW = MathF.Ceiling(12 * d + icon + 7 * d + p.Measure(word, font) + 14 * d);
@@ -212,18 +240,23 @@ internal sealed class OvertakeWidget : HudWidget
         if (!showWord) chipW = MathF.Ceiling(icon + 20 * d);
         bool showName = inner.Width >= chipW + gap + figW + gap + minName;
         bool showGain = gain is not null && v.Options.Bool("gain") && inner.Width >= chipW + gap + figW * 2 + gap * 2 + minName * 2.2f;
+        double? closing = Closing(v, t);
+        string speedUnit = RaceFormat.SpeedUnit(v.SpeedUnits);
+        float speedW = MathF.Ceiling(Math.Max(p.Measure("00.0", figFont) + p.Measure(speedUnit, p.SmallBold) + 4 * d, p.Measure(p.LabelText("Closing speed"), p.Label)) + 14 * d);
+        bool showSpeed = closing is not null && inner.Width >= chipW + gap + figW * (showGain ? 2 : 1) + speedW + gap * (showGain ? 3 : 2) + minName * 2.2f;
         string gapNum = GapText(t);
         if (inner.Width < chipW + gap + figW)
         {
-            p.Fill(inner, p.Solid(alarm, 235), p.CornerRadius(4));
+            p.Fill(inner, p.Solid(alarm, chipA), p.CornerRadius(4));
             p.Number(gapNum, Units.S, font, ink, inner, HAlign.Center, VAlign.Center);
             return;
         }
-        Span<RectangleF> parts = stackalloc RectangleF[4];
-        p.Arrange(v, "overtake.banner", inner, true, gap, BannerParts, stackalloc float[] { chipW, showName ? 0 : -1, figW, showGain ? figW : -1 }, parts);
+        Span<RectangleF> parts = stackalloc RectangleF[5];
+        p.Arrange(v, "overtake.banner", inner, true, gap, BannerParts, stackalloc float[] { chipW, showName ? 0 : -1, figW, showGain ? figW : -1, showSpeed ? speedW : -1 }, parts);
         var chip = new RectangleF(parts[0].X, inner.Y, chipW, inner.Height);
         p.Glow(chip, alarm, p.CornerRadius(5));
-        p.Gradient(chip, p.Solid(alarm, 240), p.Solid(HudPalette.Mix(alarm, Color.White, 0.25), 240), p.CornerRadius(5));
+        if (p.P.Dark && !p.ReducedGlow) p.Fill(chip.Inflated(3 * d, 3 * d), HudPalette.Alpha(alarm, (int)(10 + 40 * pulse)), p.CornerRadius(5) + 3 * d);
+        p.Gradient(chip, p.Solid(alarm, chipA), p.Solid(HudPalette.Mix(alarm, Color.White, 0.25 * pulse), chipA), p.CornerRadius(5));
         if (showWord)
         {
             SideIcon(p, t, chip.X + 12 * d + icon / 2, chip.Y + chip.Height / 2, icon, ink);
@@ -234,8 +267,9 @@ internal sealed class OvertakeWidget : HudWidget
         if (t.Alongside) Figure(p, gapBox, p.LabelText("Side"), null, p.P.DangerText, "Behind you");
         else Figure(p, gapBox, gapNum, Units.S, p.P.WarnText, "Behind you");
         if (showGain) Figure(p, new RectangleF(parts[3].X, inner.Y, figW, inner.Height), PooledText.Number("", gain!.Value, "0.0", Inv), Units.S, p.P.Heading, "Gaining a lap");
-        for (int i = 2; i < 4; i++)
-            if ((i == 2 || showGain) && parts[i].X > inner.X + 1) p.Divider(parts[i].X - gap / 2, inner.Y + 4 * d, inner.Bottom - 4 * d);
+        if (showSpeed) Figure(p, new RectangleF(parts[4].X, inner.Y, speedW, inner.Height), ClosingValue(closing!.Value, v.SpeedUnits), speedUnit, p.P.Heading, "Closing speed");
+        for (int i = 2; i < 5; i++)
+            if ((i == 2 || i == 3 && showGain || i == 4 && showSpeed) && parts[i].X > inner.X + 1) p.Divider(parts[i].X - gap / 2, inner.Y + 4 * d, inner.Bottom - 4 * d);
         if (!showName) return;
         var line = parts[1].Inflated(-6 * d, 0);
         string note = t.Alongside || !v.Options.Bool("likely") ? "" : CatchAt(v, t, lap);
@@ -354,7 +388,8 @@ internal sealed class OvertakeWidget : HudWidget
         string unit = mySide ? p.LabelText(t.Side == OvertakeSide.Both ? "Both" : right ? "Right" : "Left") : p.LabelText(Units.S + " behind");
         p.Text(unit, p.Label, p.LabelColor, new RectangleF(tile.X, y, tile.Width, lineH), HAlign.Center, VAlign.Center, false);
         y += lineH;
-        p.Text(p.LabelText(mySide ? "Hold line" : "Closing"), p.Label, mySide ? p.P.DangerText : p.P.WarnText, new RectangleF(tile.X, y, tile.Width, lineH), HAlign.Center, VAlign.Center, false);
+        string state = !mySide && Closing(v, t) is { } edgeSpeed ? SpeedText("+", edgeSpeed, v.SpeedUnits) : mySide ? "Hold line" : "Closing";
+        p.Text(p.LabelText(state), p.Label, mySide ? p.P.DangerText : p.P.WarnText, new RectangleF(tile.X, y, tile.Width, lineH), HAlign.Center, VAlign.Center, false);
     }
 
     private static readonly string[] Tiles = { "Behind you", "Gaining a lap", "Likely reaches you" };
@@ -383,6 +418,10 @@ internal sealed class OvertakeWidget : HudWidget
         p.Arrange(v, "overtake.card", new RectangleF(area.X, area.Y, area.Width, Math.Max(area.Height, body)), false, gap, CardParts, stackalloc float[] { nameH, tileH, sparkH, footH }, parts);
         var nameRow = new RectangleF(area.X, parts[0].Y, area.Width, nameH);
         p.Fill(nameRow, p.Solid(p.Raised(p.P.Dark ? 0.08 : 0.05)), p.CornerRadius(4));
+        var cardAlarm = t.Alongside ? p.P.Danger : p.P.Warn;
+        double cardPulse = Pulse(p, v);
+        p.Fill(new RectangleF(nameRow.X, nameRow.Y, 3 * d, nameRow.Height), HudPalette.Alpha(cardAlarm, (int)(120 + 135 * cardPulse)), p.CornerRadius(2));
+        p.Outline(nameRow.Inflated(-0.5f, -0.5f), HudPalette.Alpha(cardAlarm, (int)(40 + 120 * cardPulse)), 1.5f * d, p.CornerRadius(4));
         DriverLine(p, f, t.Car, nameRow.Inflated(-8 * d, 0), p.Font(15f, true), true);
 
         string behind = t.Alongside ? p.LabelText(SideWord(t.Side)) : PooledText.Number("", t.Behind, "0.0", Inv, " " + Units.S);
@@ -401,6 +440,16 @@ internal sealed class OvertakeWidget : HudWidget
         var foot = new RectangleF(area.X, parts[3].Y, area.Width, footH);
         if (foot.Y > area.Y) p.Line(foot.X, MathF.Round(foot.Y) + 0.5f, foot.Right, MathF.Round(foot.Y) + 0.5f, p.P.Line, 1);
         var text = new RectangleF(foot.X, foot.Y + 4 * d, foot.Width, footH - 4 * d);
+        if (Closing(v, t) is { } cardSpeed)
+        {
+            string speedText = SpeedText("closing ", cardSpeed, v.SpeedUnits);
+            float cw = MathF.Ceiling(p.Measure(speedText, p.SmallBold) + 2);
+            if (cw < text.Width * 0.4f)
+            {
+                p.Text(speedText, p.SmallBold, p.P.WarnText, new RectangleF(text.Right - cw, text.Y, cw, text.Height), HAlign.Right, VAlign.Center, false);
+                text.Width -= cw + 10 * d;
+            }
+        }
         if (t.Alongside)
         {
             string side = t.Side switch { OvertakeSide.Left => "Alongside on your left", OvertakeSide.Right => "Alongside on your right", OvertakeSide.Both => "Alongside on both sides", _ => "Alongside" };

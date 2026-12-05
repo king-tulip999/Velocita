@@ -20,8 +20,9 @@ internal static class BlockEditor
     {
         Groups = new HudGroup[]
         {
-            new("value", "Value", HudTab.Layout, true, O("source"), O("decimals") with { InlineHelp = true }, O("visual"), O("percent") with { ShowIf = o => o.Choice("visual") == "bar" }),
-            new("range", "Bar and graph", HudTab.Layout, true, O("min") with { ShowIf = o => o.Choice("visual") != "number" }, O("max") with { ShowIf = o => o.Choice("visual") != "number" }),
+            new("value", "Value", HudTab.Layout, true, O("source"), O("decimals") with { InlineHelp = true }, O("visual"), O("percent") with { ShowIf = o => o.Choice("visual") == "bar" },
+                O("spark") with { ShowIf = o => o.Choice("visual") == "number" }, O("marks") with { ShowIf = o => Widgets.BlockWidget.Scaled(o.Choice("visual")) }),
+            new("range", "Scale", HudTab.Layout, true, O("min") with { ShowIf = o => o.Choice("visual") != "number" }, O("max") with { ShowIf = o => o.Choice("visual") != "number" }),
             new("coloring", "Coloring", HudTab.Layout, false, Coloring, O("warn") with { ShowIf = Colored }, O("crit") with { ShowIf = Colored }, O("stripe") with { ShowIf = Colored }),
         },
     };

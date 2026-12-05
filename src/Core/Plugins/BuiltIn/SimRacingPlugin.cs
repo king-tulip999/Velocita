@@ -56,8 +56,17 @@ internal sealed class SimRacingPlugin : Plugin
         }, "iRacing Overlay", Config.RaceHudSettings.QuickEditDefault, OverlayPage);
         yield return new PluginHotkey("hud.layout", "Next iRacing Overlay layout", () => h.NextLayoutHotkey, k => h.NextLayoutHotkey = k, () => Hud?.NextLayout(), "iRacing Overlay", Page: OverlayPage);
         yield return new PluginHotkey("hud.layout.previous", "Previous iRacing Overlay layout", () => h.PreviousLayoutHotkey, k => h.PreviousLayoutHotkey = k, () => Hud?.PreviousLayout(), "iRacing Overlay", Page: OverlayPage);
+        yield return new PluginHotkey(FocusHotkeyId, "Focus: hide all but the picked widgets", () => h.FocusHotkey, k => h.FocusHotkey = k, () => Hud?.ToggleFocus(), "iRacing Overlay", Page: OverlayPage);
+        foreach (var layout in h.Layouts)
+        {
+            var l = layout;
+            yield return new PluginHotkey(LayoutHotkeyId(l), $"Use “{l.Name}”", () => l.Hotkey, k => l.Hotkey = k, () => Hud?.PickLayout(l.Name), LayoutGroup, Page: OverlayPage);
+        }
         yield return new PluginHotkey("hud.night", "Night mode on / off", () => h.NightHotkey, k => h.NightHotkey = k, () => Hud?.ToggleNight(), "iRacing Overlay", Page: OverlayPage);
         yield return new PluginHotkey("hud.dismiss", "Dismiss iRacing Overlay alerts", () => h.DismissHotkey, k => h.DismissHotkey = k, () => Hud?.DismissAlerts(), "iRacing Overlay", Page: OverlayPage);
+        yield return new PluginHotkey(SimRacing.Hud.Widgets.ClassSwitch.HotkeyId, "Standings: your class / all classes", () => h.ClassSwitchHotkey, k => h.ClassSwitchHotkey = k, SimRacing.Hud.Widgets.ClassSwitch.Flip, "iRacing Overlay", Page: OverlayPage);
+        yield return new PluginHotkey("hud.stopwatch","Stopwatch start / stop", () => h.StopwatchHotkey, k => h.StopwatchHotkey = k, SimRacing.Hud.Widgets.CreatorKeys.StartStop, "iRacing Overlay", Page: OverlayPage);
+        yield return new PluginHotkey("hud.stopwatch.reset", "Reset stopwatches and records", () => h.StopwatchResetHotkey, k => h.StopwatchResetHotkey = k, SimRacing.Hud.Widgets.CreatorKeys.Reset, "iRacing Overlay", Page: OverlayPage);
         {
             const string vr = "iRacing Overlay in VR";
             bool Adjusting() => h.VrOverlays && Hud?.VrAdjusting == true;
@@ -81,12 +90,26 @@ internal sealed class SimRacingPlugin : Plugin
                 if (HudCatalog.Find(w.Kind) is null) continue;
                 yield return new PluginHotkey(WidgetHotkeyId(layout, w), WidgetName(layout, w), () => w.Hotkey, k => w.Hotkey = k, () => Hud?.ToggleWidget(w), group, Page: OverlayPage);
             }
+            foreach (var widget in layout.Widgets)
+            {
+                var w = widget;
+                if (w.Kind != SimRacing.Hud.Widgets.CustomWidget.Kind || SimRacing.Hud.Widgets.CustomPages.Count(w) < 2) continue;
+                yield return new PluginHotkey(PageHotkeyId(layout, w), $"Next page: {w.Name ?? WidgetName(layout, w)}", () => w.PageHotkey, k => w.PageHotkey = k, () => SimRacing.Hud.Widgets.CustomPages.Flip(w.Id), PageGroup(layout), Page: OverlayPage);
+            }
         }
     }
+
+    public const string FocusHotkeyId = "hud.focus", LayoutGroup = "Switch iRacing Overlay layout";
+
+    public static string LayoutHotkeyId(Config.HudLayout layout) => $"hud.uselayout:{layout.Name}";
 
     public static string WidgetGroup(Config.HudLayout layout) => $"Show / hide widgets in “{layout.Name}”";
 
     public static string WidgetHotkeyId(Config.HudLayout layout, Config.HudWidgetConfig widget) => $"hud.widget:{layout.Name}:{widget.Id}";
+
+    public static string PageGroup(Config.HudLayout layout) => $"Widget pages in “{layout.Name}”";
+
+    public static string PageHotkeyId(Config.HudLayout layout, Config.HudWidgetConfig widget) => $"hud.page:{layout.Name}:{widget.Id}";
 
     public static string WidgetName(Config.HudLayout layout, Config.HudWidgetConfig widget)
     {

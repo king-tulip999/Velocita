@@ -38,6 +38,12 @@ internal sealed class RadarAround
     public double MetresPerUnit { get; private set; } = 1;
     public CarSides Sides { get; private set; }
 
+    public void AddSample(RadarBlip blip, CarSides sides)
+    {
+        _blips.Add(blip);
+        Sides = sides;
+    }
+
     public void Build(TelemetryFrame f, TrackMap? map, double reach, bool sideLanes, bool offTrack, double? carLength, double now, bool snap)
     {
         _blips.Clear();

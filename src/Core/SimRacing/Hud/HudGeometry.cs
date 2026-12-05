@@ -127,15 +127,15 @@ internal static class HudGeometry
         return RectangleF.FromLTRB(r.Left, r.Top, Math.Max(r.Left + 20, right), Math.Max(r.Top + 20, bottom));
     }
 
-    public static RectangleF Align(RectangleF r, IReadOnlyList<RectangleF> others, RectangleF monitor, float grid, float threshold, List<HudGuide>? guides, bool alongX = true, bool alongY = true)
+    public static RectangleF Align(RectangleF r, IReadOnlyList<RectangleF> others, RectangleF monitor, float grid, float threshold, List<HudGuide>? guides, bool alongX = true, bool alongY = true, float spacing = 0)
     {
         var marks = guides is null ? null : new List<Mark>();
         var xSpans = others.Select(o => new Span(o.Left, o.Right, o.Top, o.Bottom)).ToList();
-        float x = alongX ? AlignAxis(new Span(r.Left, r.Right, r.Top, r.Bottom), monitor.Left, monitor.Right, monitor.Top, monitor.Bottom, xSpans, grid, threshold, marks) : r.Left;
+        float x = alongX ? AlignAxis(new Span(r.Left, r.Right, r.Top, r.Bottom), monitor.Left, monitor.Right, monitor.Top, monitor.Bottom, xSpans, grid, threshold, marks, spacing) : r.Left;
         if (marks is not null) foreach (var m in marks) guides!.Add(m.Line ? new HudGuide(new PointF(m.At, m.From), new PointF(m.At, m.To), false) : new HudGuide(new PointF(m.From, m.At), new PointF(m.To, m.At), true));
         marks?.Clear();
         var ySpans = others.Select(o => new Span(o.Top, o.Bottom, o.Left, o.Right)).ToList();
-        float y = alongY ? AlignAxis(new Span(r.Top, r.Bottom, x, x + r.Width), monitor.Top, monitor.Bottom, monitor.Left, monitor.Right, ySpans, grid, threshold, marks) : r.Top;
+        float y = alongY ? AlignAxis(new Span(r.Top, r.Bottom, x, x + r.Width), monitor.Top, monitor.Bottom, monitor.Left, monitor.Right, ySpans, grid, threshold, marks, spacing) : r.Top;
         if (marks is not null) foreach (var m in marks) guides!.Add(m.Line ? new HudGuide(new PointF(m.From, m.At), new PointF(m.To, m.At), false) : new HudGuide(new PointF(m.At, m.From), new PointF(m.At, m.To), true));
         return new RectangleF(x, y, r.Width, r.Height);
     }
@@ -149,7 +149,7 @@ internal static class HudGeometry
 
     private readonly record struct Mark(bool Line, float At, float From, float To);
 
-    private static float AlignAxis(Span r, float monLo, float monHi, float monCLo, float monCHi, IReadOnlyList<Span> others, float grid, float threshold, List<Mark>? marks)
+    private static float AlignAxis(Span r, float monLo, float monHi, float monCLo, float monCHi, IReadOnlyList<Span> others, float grid, float threshold, List<Mark>? marks, float spacing = 0)
     {
         float size = r.Hi - r.Lo;
         var found = new List<(float Start, Mark[] Marks)>
@@ -166,6 +166,12 @@ internal static class HudGeometry
             found.Add((o.Lo - size, new[] { new Mark(true, o.Lo, from, to) }));
             found.Add((o.Hi - size, new[] { new Mark(true, o.Hi, from, to) }));
             found.Add((o.Mid - size / 2, new[] { new Mark(true, o.Mid, from, to) }));
+            if (spacing > 0.5f && r.Faces(o))
+            {
+                float level = r.SharedMid(o);
+                found.Add((o.Hi + spacing, new[] { new Mark(false, level, o.Hi, o.Hi + spacing) }));
+                found.Add((o.Lo - spacing - size, new[] { new Mark(false, level, o.Lo - spacing, o.Lo) }));
+            }
         }
         float maxGap = (monHi - monLo) / 3;
         foreach (var a in others)

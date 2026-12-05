@@ -14,7 +14,8 @@ internal static class OvertakeEditor
                 O("gain") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Banner },
                 O("likely") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Banner },
                 O("edge") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Edge },
-                O("length") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Edge }),
+                O("length") with { ShowIf = o => o.Choice("style") == Widgets.OvertakeWidget.Edge },
+                O("speed")),
         },
     };
 }

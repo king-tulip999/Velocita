@@ -54,7 +54,7 @@ internal sealed class TelemetryFrame
     public int SessionNum;
     public SessionPhase Phase;
     public RaceFlags Flags;
-    public double? SessionTime, SessionTimeRemain, SessionTimeTotal;
+    public double? SessionTime, SessionTimeRemain, SessionTimeTotal, SimTimeOfDay;
     public int? SessionLapsRemain, SessionLapsTotal;
     public int? RaceLaps;
     public bool IsOnTrack, IsInGarage, IsReplayPlaying;
@@ -135,7 +135,7 @@ internal sealed class TelemetryFrame
         Simulated = false;
         Phase = SessionPhase.Invalid;
         Flags = RaceFlags.None;
-        SessionTime = SessionTimeRemain = SessionTimeTotal = null;
+        SessionTime = SessionTimeRemain = SessionTimeTotal = SimTimeOfDay = null;
         SessionLapsRemain = SessionLapsTotal = RaceLaps = null;
         IsOnTrack = IsInGarage = IsReplayPlaying = OnPitRoad = false;
         CamGroup = CamCamera = ReplaySessionNum = ReplayFramesToLive = null;

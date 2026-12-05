@@ -82,6 +82,7 @@ internal sealed class GForceLog
     public GLap Lap { get; } = new();
     public GLap Last { get; } = new();
     public GLap Best { get; } = new();
+    public GLap Session { get; } = new();
     public bool HasLast { get; private set; }
     public bool HasBest { get; private set; }
     public double? LatG { get; private set; }
@@ -100,6 +101,7 @@ internal sealed class GForceLog
         Lap.Reset();
         Last.Reset();
         Best.Reset();
+        Session.Reset();
         HasLast = HasBest = false;
         LatG = LongG = null;
         SessionPeak = 0;
@@ -132,6 +134,7 @@ internal sealed class GForceLog
         if (f.OnPitRoad || f.IsReplayPlaying || (f.Speed ?? 0) < MovingSpeed) return;
         Lap.Add(lat, lon, f.LapDistPct);
         SessionPeak = Math.Max(SessionPeak, Math.Sqrt(lat * lat + lon * lon));
+        Session.Add(lat, lon, null);
     }
 
     private void TrackLap(TelemetryFrame f, double now)

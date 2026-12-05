@@ -7,7 +7,10 @@ namespace Core.SimRacing.Hud.Widgets;
 
 internal sealed class StreamCoverWidget : HudWidget
 {
-    public const string Wordmark = "wordmark", Hatched = "hatched", Card = "card";
+    public const string Wordmark = "wordmark", Hatched = "hatched", Card = "card", Scan = "scan", Picture = "picture";
+    public const long MaxPictureBytes = 40L * 1024 * 1024;
+    private const int MaxPictureSide = 2560;
+    private const double ScanPeriod = 5;
     public const double W = 420, H = 220;
     private const string Word = "VELOCITA";
 
@@ -16,8 +19,12 @@ internal sealed class StreamCoverWidget : HudWidget
         HudOption.Choice("style", "Style", Wordmark,
             new HudChoice(Wordmark, "Wordmark", "The Velocita wordmark with session info under it"),
             new HudChoice(Hatched, "Hatched", "A hatched cover with a lock, the session and a clock"),
-            new HudChoice(Card, "Driver card", "Your number, license, iRating and best lap")),
-        HudOption.Bool("info", "Session tiles", true, "Session, time left and track temperature under the wordmark"),
+            new HudChoice(Card, "Driver card", "Your number, license, iRating and best lap"),
+            new HudChoice(Scan, "Scan lines", "The wordmark behind faint scan lines, with a slow bright line rolling down"),
+            new HudChoice(Picture, "Your picture", "A picture you pick, filling the cover")),
+        HudOption.File("picture", "Picture", "Pictures (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif", "Stays on this PC; the cover reads it from where it is"),
+        HudOption.Bool("countdown", "Race start countdown", false, "Time until the race session starts, from the session lengths left before it. Hidden once the race session is on."),
+        HudOption.Bool("info", "Session tiles", true, "Session, time left and track temperature along the bottom"),
         HudOption.Bool("live", "Live tag", true),
         HudOption.Bool("clock", "Clock", true),
         HudOption.Bool("lock", "Lock", true),
@@ -36,6 +43,86 @@ internal sealed class StreamCoverWidget : HudWidget
 
     public override bool HasContent(HudView v) => v.Frame.Status == SimStatus.Connected && v.Frame.IsInGarage;
 
+    public static bool Moves(HudOptions o) => o.Choice("style") == Scan;
+
+    private Bitmap? _picture;
+    private string _pictureFor = "";
+    private bool _pictureFailed;
+
+    public override void Dispose()
+    {
+        _picture?.Dispose();
+        _picture = null;
+    }
+
+    private Bitmap? PictureOf(string path)
+    {
+        if (path == _pictureFor) return _picture;
+        _pictureFor = path;
+        _picture?.Dispose();
+        _picture = null;
+        _pictureFailed = false;
+        if (path.Length == 0) return null;
+        try
+        {
+            var file = new System.IO.FileInfo(path);
+            if (!file.Exists || file.Length > MaxPictureBytes) { _pictureFailed = true; return null; }
+            using var stream = file.OpenRead();
+            using var image = Image.FromStream(stream, false, true);
+            float scale = Math.Min(1f, MaxPictureSide / (float)Math.Max(image.Width, image.Height));
+            _picture = new Bitmap(image, Math.Max(1, (int)(image.Width * scale)), Math.Max(1, (int)(image.Height * scale)));
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or ArgumentException or UnauthorizedAccessException or OutOfMemoryException or NotSupportedException)
+        {
+            _pictureFailed = true;
+        }
+        return _picture;
+    }
+
+    internal static double? ToRaceStart(IReadOnlyList<SessionEntry> sessions, int current, double? remain)
+    {
+        int at = -1;
+        for (int i = 0; i < sessions.Count; i++) if (sessions[i].Number == current) { at = i; break; }
+        if (at < 0 || sessions[at].Kind == SessionKind.Race || remain is not { } left || !double.IsFinite(left) || left < 0) return null;
+        double total = left;
+        for (int i = at + 1; i < sessions.Count; i++)
+        {
+            if (sessions[i].Kind == SessionKind.Race) return total;
+            if (sessions[i].TimeSeconds is not (> 0 and < 86400)) return null;
+            total += sessions[i].TimeSeconds!.Value;
+        }
+        return null;
+    }
+
+    private const double SampleStart = 512;
+
+    private static string? StartText(HudPainter p, HudView v)
+    {
+        var f = v.Frame;
+        double? left = ToRaceStart(f.Session.Sessions, f.SessionNum, f.SessionTimeRemain);
+        if (left is null && p.IsPreview && f.Simulated) left = SampleStart;
+        return left is { } l ? RaceFormat.Clock(l) : null;
+    }
+
+    private const string StartLabel = "RACE STARTS IN ABOUT";
+
+    private static float CountdownStrip(HudPainter p, HudView v, RectangleF b)
+    {
+        if (!v.Options.Bool("countdown") || StartText(p, v) is not { } time) return 0;
+        float d = p.Density;
+        var font = p.Font(15f, true);
+        float h = p.LineHeight(font) + 10 * d;
+        var strip = new RectangleF(b.X, b.Y, b.Width, h);
+        p.Fill(strip, HudPalette.Alpha(p.P.Accent, p.P.Dark ? 46 : 60));
+        p.Fill(new RectangleF(b.X, strip.Bottom - d, b.Width, d), HudPalette.Alpha(p.P.Accent, 140));
+        float lw = p.Measure(StartLabel, p.Label) + 2, tw = p.Measure(time, font) + 2, gap = 10 * d;
+        float x = b.X + (b.Width - lw - gap - tw) / 2;
+        if (lw + gap + tw > b.Width - 12 * d) { x = b.X + (b.Width - tw) / 2; lw = -gap; }
+        else p.Text(StartLabel, p.Label, p.P.Muted, new RectangleF(x, strip.Y, lw, h), HAlign.Left, VAlign.Center, false);
+        p.Number(time, font, p.P.Heading, new RectangleF(x + lw + gap, strip.Y, tw, h), HAlign.Left, VAlign.Center);
+        return h;
+    }
+
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v)) return;
@@ -49,14 +136,32 @@ internal sealed class StreamCoverWidget : HudWidget
         float radius = p.Look.Corner > 0 ? Math.Min(p.Look.Corner, 8) : 0;
         p.Fill(b, p.P.Surface, radius);
         var clip = p.ClipEnds(b, radius, true, true);
-        switch (v.Options.Choice("style"))
+        string style = v.Options.Choice("style");
+        if (style == Picture) DrawPicture(p, v, b);
+        float strip = CountdownStrip(p, v, b);
+        p.Inset(0, strip, 0, 0);
+        b = p.Bounds;
+        switch (style)
         {
             case Hatched: DrawHatched(p, v, b); break;
             case Card: DrawCard(p, v, b); break;
+            case Picture: PictureInfo(p, v, b); break;
+            case Scan:
+                DrawWordmark(p, v, b);
+                ScanLines(p, v, b);
+                break;
             default: DrawWordmark(p, v, b); break;
         }
+        p.EndInset();
         p.Unclip(clip);
     }
+
+    private const double BreathPeriod = 2.6;
+
+    private static float Breath(HudPainter p, HudView v) =>
+        p.IsPreview && v.Frame.Simulated && !p.ReducedMotion ? 0.35f + 0.65f * (float)(0.5 + 0.5 * Math.Cos(2 * Math.PI * (v.Now % BreathPeriod) / BreathPeriod)) : 1f;
+
+    private static Color Breathe(Color c, float k) => LapsWidget.Fade(c, k);
 
     private static string TimeLeft(HudView v) => Strips.TimeLeft(v) ?? Strips.LapsLeft(v) ?? RaceFormat.Missing;
 
@@ -86,7 +191,7 @@ internal sealed class StreamCoverWidget : HudWidget
         var font = p.Font(19f, true);
         CarPanelKit.Stat(p, cells[0], v.Race.SessionLabel, "Session", null, font, true, HAlign.Center);
         CarPanelKit.Stat(p, cells[1], TimeLeft(v), TimeLeftLabel(v), null, font, true, HAlign.Center);
-        CarPanelKit.Stat(p, cells[2], RaceFormat.Temp(v.Frame.TrackTemp, v.Units), "Track", null, font, true, HAlign.Center);
+        CarPanelKit.Stat(p, cells[2], RaceFormat.Temp(v.Frame.TrackTemp, v.TempUnits), "Track", null, font, true, HAlign.Center);
     }
 
     private static void DrawWordmark(HudPainter p, HudView v, RectangleF b)
@@ -122,22 +227,82 @@ internal sealed class StreamCoverWidget : HudWidget
         width += tracking * (Letters.Length - 1);
         float block = extras ? inkH + gapY + ruleH + gapY + labelH : inkH;
         float y = top.Y + (top.Height - block) / 2, x = b.X + (b.Width - width) / 2;
+        float breath = Breath(p, v);
+        var letterInk = breath >= 0.999f ? p.P.Heading : HudPalette.Mix(p.P.Heading, p.P.Accent, 0.3 * (1 - breath));
         foreach (var letter in Letters)
         {
             var size = p.DisplaySize(letter, px);
-            p.Display(letter, px, p.P.Heading, new RectangleF(x, y, size.Width, inkH), HAlign.Left, VAlign.Bottom);
+            p.Display(letter, px, letterInk, new RectangleF(x, y, size.Width, inkH), HAlign.Left, VAlign.Bottom);
             x += size.Width + tracking;
         }
         if (!extras) return;
         float ruleW = 130 * d, rx = b.X + (b.Width - ruleW) / 2, ry = y + inkH + gapY;
+        float k = Breath(p, v);
+        var accent = Breathe(p.P.Accent, k);
         if (p.P.Dark && !p.ReducedGlow)
         {
-            p.Gradient(new RectangleF(rx, ry - 2 * d, ruleW / 2, ruleH + 4 * d), HudPalette.Alpha(p.P.Accent, 0), HudPalette.Alpha(p.P.Accent, 60));
-            p.Gradient(new RectangleF(rx + ruleW / 2, ry - 2 * d, ruleW / 2, ruleH + 4 * d), HudPalette.Alpha(p.P.Accent, 60), HudPalette.Alpha(p.P.Accent, 0));
+            var glow = HudPalette.Alpha(p.P.Accent, (int)(60 * k));
+            p.Gradient(new RectangleF(rx, ry - 2 * d, ruleW / 2, ruleH + 4 * d), HudPalette.Alpha(p.P.Accent, 0), glow);
+            p.Gradient(new RectangleF(rx + ruleW / 2, ry - 2 * d, ruleW / 2, ruleH + 4 * d), glow, HudPalette.Alpha(p.P.Accent, 0));
         }
-        p.Gradient(new RectangleF(rx, ry, ruleW / 2, ruleH), HudPalette.Alpha(p.P.Accent, 0), p.P.Accent);
-        p.Gradient(new RectangleF(rx + ruleW / 2, ry, ruleW / 2, ruleH), p.P.Accent, HudPalette.Alpha(p.P.Accent, 0));
+        p.Gradient(new RectangleF(rx, ry, ruleW / 2, ruleH), HudPalette.Alpha(p.P.Accent, 0), accent);
+        p.Gradient(new RectangleF(rx + ruleW / 2, ry, ruleW / 2, ruleH), accent, HudPalette.Alpha(p.P.Accent, 0));
         p.Text(p.LabelText("Setup hidden"), p.Label, p.P.Muted, new RectangleF(b.X, y + inkH + gapY * 2 + ruleH, b.Width, labelH), HAlign.Center, VAlign.Center);
+    }
+
+    private void DrawPicture(HudPainter p, HudView v, RectangleF b)
+    {
+        var image = PictureOf(v.Options.Value("picture"));
+        if (image is null) return;
+        float scale = Math.Max(b.Width / image.Width, b.Height / image.Height);
+        float sw = b.Width / scale, sh = b.Height / scale;
+        var source = new RectangleF((image.Width - sw) / 2, (image.Height - sh) / 2, sw, sh);
+        var quality = p.G.InterpolationMode;
+        p.G.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        p.G.DrawImage(image, b, source, GraphicsUnit.Pixel);
+        p.G.InterpolationMode = quality;
+    }
+
+    private static readonly string[] PictureParts = { "picture", "info" };
+
+    private void PictureInfo(HudPainter p, HudView v, RectangleF b)
+    {
+        float d = p.Density, pad = 10 * d;
+        float tileH = CarPanelKit.StatHeight(p, p.Font(19f, true)) + 4 * d;
+        bool info = v.Options.Bool("info") && b.Height - tileH - pad >= 50 * d;
+        Span<RectangleF> parts = stackalloc RectangleF[2];
+        p.Arrange(v, "cover.picture", b, false, 0, PictureParts, stackalloc float[] { 0, info ? tileH + pad : -1 }, parts);
+        if (_picture is null)
+        {
+            var box = parts[0].Inflated(-8 * d, -8 * d);
+            p.Outline(box, HudPalette.Alpha(p.P.Text, (int)(50 + 90 * (1 - Breath(p, v)))), d, p.CornerRadius(6));
+            string text = _pictureFailed ? "Couldn't open the picture" : "Pick a picture in this widget's settings";
+            p.Text(text, p.Small, p.P.Muted, box.Inflated(-8 * d, 0), HAlign.Center, VAlign.Center);
+        }
+        if (!info) return;
+        var strip = parts[1];
+        p.Fill(strip, HudPalette.Alpha(HudPalette.Mix(p.P.Bg, Color.Black, 0.5), 190));
+        SessionTiles(p, v, strip.Inflated(-pad, -pad / 2));
+    }
+
+    private static void ScanLines(HudPainter p, HudView v, RectangleF b)
+    {
+        float d = p.Density, step = Math.Max(2, MathF.Round(3 * d));
+        var line = HudPalette.Alpha(Color.Black, p.P.Dark ? 70 : 30);
+        var brush = p.Brush(line);
+        float thick = Math.Max(1, step / 3);
+        for (float y = b.Y; y < b.Bottom; y += step) p.G.FillRectangle(brush, b.X, y, b.Width, thick);
+        if (p.ReducedMotion) return;
+        double phase = v.Now / ScanPeriod % 1;
+        if (phase < 0) phase += 1;
+        float band = 26 * d, top = b.Y - band + (float)phase * (b.Height + band * 2);
+        for (int i = 0; i < 6; i++)
+        {
+            float t = i / 5f, h = band / 6;
+            int alpha = (int)((p.P.Dark ? 26 : 18) * (1 - MathF.Abs(t - 0.5f) * 2) + 4);
+            p.G.FillRectangle(p.Brush(HudPalette.Alpha(p.P.Heading, alpha)), b.X, top + i * h, b.Width, h);
+        }
+        p.G.FillRectangle(p.Brush(HudPalette.Alpha(p.P.Heading, p.P.Dark ? 40 : 28)), b.X, top + band / 2, b.Width, Math.Max(1, d));
     }
 
     private static void DrawHatched(HudPainter p, HudView v, RectangleF b)
@@ -160,8 +325,9 @@ internal sealed class StreamCoverWidget : HudWidget
         if (showLive)
         {
             var chip = new RectangleF(b.X + pad, b.Y + pad, cw, ch);
-            p.Fill(chip, p.P.Accent, p.CornerRadius(5));
-            p.Dot(chip.X + 10 * d, chip.Y + ch / 2, dotR, p.P.OnAccent);
+            float k = Breath(p, v);
+            p.Fill(chip, k >= 0.999f ? p.P.Accent : HudPalette.Mix(p.Solid(p.P.Surface, 255), p.P.Accent, 0.55 + 0.45 * k), p.CornerRadius(5));
+            p.Dot(chip.X + 10 * d, chip.Y + ch / 2, dotR, Breathe(p.P.OnAccent, k));
             p.Text(live, chipFont, p.P.OnAccent, new RectangleF(chip.X + 10 * d + dotR + 5 * d, chip.Y, cw - 15 * d - dotR, ch), HAlign.Left, VAlign.Center, false);
         }
         if (showClock)
@@ -306,7 +472,7 @@ internal sealed class StreamCoverWidget : HudWidget
         }
 
         if (!showFoot) return;
-        p.Fill(foot, HudPalette.Alpha(p.P.Warn, p.P.Dark ? 45 : 60));
+        p.Fill(foot, HudPalette.Alpha(p.P.Warn, (int)((p.P.Dark ? 45 : 60) * (0.4f + 0.6f * Breath(p, v)))));
         var footText = foot.Inflated(-12 * d, 0);
         p.Text("In the garage", p.SmallBold, p.P.WarnText, footText, HAlign.Left, VAlign.Center);
         p.Text(FootSession(v), p.SmallBold, p.P.WarnText, footText, HAlign.Right, VAlign.Center);

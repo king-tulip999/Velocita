@@ -4,11 +4,11 @@ using Units = Core.Services.CapsUnits;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class ControlsWidget : HudWidget
+internal sealed partial class ControlsWidget : HudWidget
 {
-    public const string Big = "big", Strip = "strip", Knob = "knob";
+    public const string Big = "big", Strip = "strip", Knob = "knob", Knobs = "knobs", Toast = "toast";
     public const double W = 380, H = 105;
-    private const double SampleAge = 1, LitSeconds = 4;
+    private const double SampleAge = 1, LitSeconds = 4, SampleStep = 4;
     private const int KnobTicks = 21;
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
@@ -16,16 +16,19 @@ internal sealed class ControlsWidget : HudWidget
         HudOption.Choice("style", "Style", Strip,
             new HudChoice(Big, "Big number", "The changed control alone, in big digits"),
             new HudChoice(Strip, "Control strip", "Every in-car control in one row, the changed one lit"),
-            new HudChoice(Knob, "Knob", "Drawn like a rotary knob with the old value")),
+            new HudChoice(Knob, "Knob", "Drawn like a rotary knob with the old value"),
+            new HudChoice(Knobs, "Knob drawings", "Every control drawn as a rotary knob like on the wheel, the changed one lit"),
+            new HudChoice(Toast, "Toast", "A small popup with the old and new value that fades out")),
         TitleRow,
         HudOption.Number("hold", "Show for", 3, 1, 10, 0.5, Units.S, "How long it stays after a change"),
-        HudOption.Bool("stay", "Stay on screen", false, "Keep the strip shown whenever the car has controls"),
+        HudOption.Bool("stay", "Stay on screen", false, "Keep the controls shown whenever the car has them"),
         HudOption.Bool("sinceStart", "Change since the start", true, "The small line under each control"),
         HudOption.Bool("stepTag", "Change tag", true, "The step in the title row"),
         HudOption.Bool("before", "Value before the change", true),
         HudOption.Bool("scale", "Scale", true),
         HudOption.Bool("history", "Recent changes", true),
         HudOption.Bool("footer", "Changes this lap", true),
+        HudOption.Bool("arrows", "Change arrows", false, "An up or down arrow on the value you just changed"),
     };
 
     private ControlLog? _sample;
@@ -36,7 +39,7 @@ internal sealed class ControlsWidget : HudWidget
     {
         var log = v.Race.Controls;
         if (log.ShownAfterChange(v.Now, v.Options.Number("hold"))) return true;
-        return v.Options.Choice("style") == Strip && v.Options.Bool("stay") && log.PresentCount > 0;
+        return v.Options.Choice("style") is Strip or Knobs && v.Options.Bool("stay") && log.PresentCount > 0;
     }
 
     private (ControlLog Log, ControlItem? Changed, double Age, bool Live) Pick(HudPainter p, HudView v)
@@ -45,15 +48,19 @@ internal sealed class ControlsWidget : HudWidget
         if (log.ShownAfterChange(v.Now, v.Options.Number("hold"))) return (log, log.LastChanged, v.Now - log.LastChangeAt, true);
         bool sample = p.IsPreview || v.Frame.Simulated;
         if (!sample) return (log, null, double.PositiveInfinity, true);
-        var s = Sample(v);
-        return (s, s.LastChanged, SampleAge, false);
+        var s = Sample(v, p.ReducedMotion);
+        double age = p.ReducedMotion ? SampleAge : SampleAge + v.Now % SampleStep;
+        return (s, s.LastChanged, age, false);
     }
 
-    private ControlLog Sample(HudView v)
+    private long _sampleStep = -1;
+
+    private ControlLog Sample(HudView v, bool still)
     {
         var f = v.Frame;
         int lap = f.Lap is > 6 and var l ? l : 14;
-        if (_sample is not null && _sampleLap == lap) return _sample;
+        long step = still ? 0 : (long)Math.Floor(v.Now / SampleStep);
+        if (_sample is not null && _sampleLap == lap && _sampleStep == step) return _sample;
         var s = new ControlLog();
         double bias = f.BrakeBias ?? 54.5, tc = f.TractionControl ?? 4, abs = f.Abs ?? 6, map = f.EngineMap ?? 1;
         s.Set(ControlLog.BrakeBiasKey, bias - 0.5, false, 0, lap - 5);
@@ -62,8 +69,18 @@ internal sealed class ControlsWidget : HudWidget
         s.Set(ControlLog.MapKey, map, false, 0, lap - 5);
         s.Set(ControlLog.AbsKey, abs, true, 1, lap - 5);
         s.Set(ControlLog.TractionKey, tc, true, 2, lap - 2);
-        s.Set(ControlLog.BrakeBiasKey, bias, true, 4, lap);
+        int pick = (int)(step % 6);
+        int sign = pick < 3 ? 1 : -1;
+        if (pick % 3 == 0) s.Set(ControlLog.BrakeBiasKey, bias, true, 4, lap);
+        else s.Set(ControlLog.BrakeBiasKey, bias, true, 3, lap);
+        if (!still)
+        {
+            if (pick % 3 == 0) s.Set(ControlLog.BrakeBiasKey, bias + 0.25 * sign, true, 5, lap);
+            else if (pick % 3 == 1) s.Set(ControlLog.TractionKey, tc + sign, true, 5, lap);
+            else s.Set(ControlLog.AbsKey, abs + sign, true, 5, lap);
+        }
         _sample = s;
+        _sampleStep = step;
         _sampleLap = lap;
         return s;
     }
@@ -77,6 +94,11 @@ internal sealed class ControlsWidget : HudWidget
             DrawStrip(p, v);
             return;
         }
+        if (style == Knobs)
+        {
+            DrawKnobs(p, v);
+            return;
+        }
         var (log, changed, age, _) = Pick(p, v);
         if (changed is null)
         {
@@ -84,7 +106,8 @@ internal sealed class ControlsWidget : HudWidget
             p.Text("Shows when you change a control", p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center);
             return;
         }
-        if (p.Bounds.Height < 96 * p.Density) Compact(p, changed);
+        if (style == Toast) DrawToast(p, v, changed, age);
+        else if (p.Bounds.Height < 96 * p.Density) Compact(p, changed);
         else if (style == Knob) DrawKnob(p, v, log, changed, age);
         else DrawBig(p, v, log, changed, age);
     }
@@ -172,7 +195,7 @@ internal sealed class ControlsWidget : HudWidget
         bool footShown = (footer || n < _shown.Count) && (footFirst ? area.Y + footH <= area.Bottom + 1 : area.Y + tileH + 6 * d + footH <= area.Bottom + 1);
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "controls.strip", area, false, 6 * d, StripParts, stackalloc float[] { tileH, footShown ? footH : -1 }, parts);
-        bool lit = changed is not null && Lit(p, age);
+        bool lit = changed is not null && Lit(p, age), arrows = v.Options.Bool("arrows");
         float x = area.X;
         for (int i = 0; i < n; i++)
         {
@@ -200,6 +223,12 @@ internal sealed class ControlsWidget : HudWidget
             float vw = p.DisplaySize(value, vpx).Width;
             if (vw > r.Width - 8 * d && vw > 0) vpx *= (r.Width - 8 * d) / vw;
             p.Display(value, vpx, fg, new RectangleF(r.X, y, r.Width, valueH), HAlign.Center, VAlign.Bottom);
+            if (arrows && ReferenceEquals(item, changed))
+            {
+                float half = Math.Min(vw, r.Width - 8 * d) / 2, size = 7 * d;
+                if (r.X + r.Width / 2 + half + 3 * d + size <= r.Right - 2 * d)
+                    ChangeArrow(p, r.X + r.Width / 2 + half + 3 * d + size / 2, y + valueH / 2, size, item.Step, fg);
+            }
             y += valueH + 4 * d;
             if (subLine && since)
                 p.Text(SinceStart(item), subFont, on ? fg : p.P.Faint, new RectangleF(r.X + 2 * d, y, r.Width - 4 * d, p.LineHeight(subFont)), HAlign.Center, VAlign.Top);
@@ -260,7 +289,7 @@ internal sealed class ControlsWidget : HudWidget
         return (lo - margin, hi + margin);
     }
 
-    private static void DrawBig(HudPainter p, HudView v, ControlLog log, ControlItem item, double age)
+    private void DrawBig(HudPainter p, HudView v, ControlLog log, ControlItem item, double age)
     {
         float d = p.Density;
         var area = p.Header(item.Name);
@@ -276,7 +305,13 @@ internal sealed class ControlsWidget : HudWidget
         p.Arrange(v, "controls.big", area, false, 0, BigParts, stackalloc float[] { valueH, showScale ? 0 : -1, footShown ? footH : -1 }, parts);
         var top = new RectangleF(area.X + 4 * d, parts[0].Y + 4 * d, area.Width - 8 * d, heroH);
         bool unit = item.Key == ControlLog.BrakeBiasKey;
-        CarPanelKit.Hero(p, top, ControlLog.Format(item.Value), unit ? "%" : "", "", Lit(p, age) ? p.P.AccentText : p.P.Heading, px, HAlign.Left);
+        string hero = ControlLog.Format(item.Value);
+        CarPanelKit.Hero(p, top, hero, unit ? "%" : "", "", Lit(p, age) ? p.P.AccentText : p.P.Heading, px, HAlign.Left);
+        if (v.Options.Bool("arrows"))
+        {
+            float hw = p.DisplaySize(hero, px).Width + (unit ? p.Measure("%", p.Font(Math.Clamp(px * 0.4f, 11f, 22f), false)) + 3 * d : 0), size = 14 * d;
+            ChangeArrow(p, top.X + hw + 8 * d + size / 2, top.Y + heroH / 2, size, item.Step, Lit(p, age) ? p.P.AccentText : p.P.Heading);
+        }
         float sideH = CarPanelKit.HeroHeight(p, side);
         if (area.Width >= 230 * d && v.Options.Bool("before"))
             CarPanelKit.Hero(p, new RectangleF(top.X + top.Width * 0.45f, top.Bottom - sideH, top.Width * 0.55f, sideH),
@@ -306,7 +341,7 @@ internal sealed class ControlsWidget : HudWidget
         p.Text(b, tiny, p.P.Faint, new RectangleF(r.X + r.Width / 2, ty, r.Width / 2, lh), HAlign.Right, VAlign.Top, false);
     }
 
-    private static void DrawKnob(HudPainter p, HudView v, ControlLog log, ControlItem item, double age)
+    private void DrawKnob(HudPainter p, HudView v, ControlLog log, ControlItem item, double age)
     {
         float d = p.Density;
         var area = p.Header(item.Name);
@@ -320,7 +355,7 @@ internal sealed class ControlsWidget : HudWidget
         Span<RectangleF> parts = stackalloc RectangleF[2];
         if (rows) p.Arrange(v, "controls.knob", area, true, 10 * d, KnobParts, stackalloc float[] { Math.Max(knob, float.Epsilon), 0 }, parts);
         var box = rows ? new RectangleF(parts[0].X, area.Y + (area.Height - knob) / 2, knob, knob) : new RectangleF(area.X + (area.Width - knob) / 2, area.Y, knob, knob);
-        KnobFace(p, log, item, box, age);
+        KnobFace(p, log, item, box, age, v.Options.Bool("arrows"));
         if (!rows) return;
         var list = parts[1];
         float lh = p.LineHeight(p.Label);
@@ -349,7 +384,7 @@ internal sealed class ControlsWidget : HudWidget
         }
     }
 
-    private static void KnobFace(HudPainter p, ControlLog log, ControlItem item, RectangleF box, double age)
+    private void KnobFace(HudPainter p, ControlLog log, ControlItem item, RectangleF box, double age, bool arrows)
     {
         float d = p.Density;
         float cx = box.X + box.Width / 2, cy = box.Y + box.Height / 2;
@@ -384,6 +419,11 @@ internal sealed class ControlsWidget : HudWidget
         bool was = face >= 30 * d;
         float top = cy - (vh + (was ? 3 * d + lh : 0)) / 2;
         p.Display(value, px, Lit(p, age) ? p.P.Heading : p.P.Text, new RectangleF(cx - face, top, face * 2, vh), HAlign.Center, VAlign.Top);
+        if (arrows)
+        {
+            float size = Math.Max(5 * d, Math.Min(10 * d, vh * 0.4f)), ax = cx + Math.Min(wide, room) / 2 + 5 * d + size / 2;
+            if (ax + size / 2 <= cx + face) ChangeArrow(p, ax, top + vh / 2, size, item.Step, p.P.AccentText);
+        }
         if (was)
             p.Text(p.LabelText(item.Previous is { } prev ? PooledText.Concat("was ", ControlLog.Format(prev)) : "Unchanged"), tiny, p.P.Muted, new RectangleF(cx - face, top + vh + 3 * d, face * 2, lh), HAlign.Center, VAlign.Top, false);
     }

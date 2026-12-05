@@ -7,7 +7,7 @@ using Core.SimRacing.Telemetry;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class LapSpreadWidget : HudWidget
+internal sealed partial class LapSpreadWidget : HudWidget
 {
     public const string Dots = "dots", Ranking = "ranking", Histogram = "histogram";
     public const string Pace = "pace", Best = "best";
@@ -22,18 +22,22 @@ internal sealed class LapSpreadWidget : HudWidget
         HudOption.Choice("style", "Style", Dots,
             new HudChoice(Dots, "Dot strip", "One dot per car on a time axis, a row per class"),
             new HudChoice(Ranking, "Pace ranking", "Cars ranked by recent pace with their road position"),
-            new HudChoice(Histogram, "Histogram", "How your class's lap times are spread")),
+            new HudChoice(Histogram, "Histogram", "How your class's lap times are spread"),
+            new HudChoice(Boxes, "Box plots", "A box and whiskers per class: the middle half of the class in the box, fastest to slowest in the whiskers")),
         TitleRow,
         HudOption.Choice("basis", "Lap time used", Pace,
             new HudChoice(Pace, "Recent average", "The average of each car's last clean laps; laps on pit road or under caution are left out"),
             new HudChoice(Best, "Best lap", "Each car's best lap this session")),
         HudOption.Int("laps", "Laps averaged", 5, 2, RaceState.CarLapHistory),
         HudOption.Bool("youLabel", "You above your bar", true),
+        HudOption.Bool("paceLine", "Your pace line", false, "A line across the chart at your own pace"),
+        HudOption.Bool("top10", "Top 10 only", false, "Only the 10 quickest cars of each class (and you), so the front of the class has room"),
         HudClassFilter.Scope,
         HudClassFilter.List,
     };
 
     private readonly int[] _car = new int[TelemetryFrame.MaxCars], _cls = new int[TelemetryFrame.MaxCars];
+    private const double PreviewDrift = 0.25;
     private readonly double[] _pace = new double[TelemetryFrame.MaxCars];
     private int _count;
 
@@ -50,11 +54,12 @@ internal sealed class LapSpreadWidget : HudWidget
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v, "Lap time spread")) return;
-        Gather(v);
+        Gather(v, p.IsPreview && v.Frame.Simulated && !p.ReducedMotion);
         switch (v.Options.Choice("style"))
         {
             case Ranking: DrawRanking(p, v); break;
             case Histogram: DrawHistogram(p, v); break;
+            case Boxes: DrawBoxes(p, v); break;
             default: DrawDots(p, v); break;
         }
     }
@@ -63,7 +68,7 @@ internal sealed class LapSpreadWidget : HudWidget
 
     private static string BasisText(HudView v) => UsesBest(v) ? "Best laps" : PooledText.Number("Average of last ", v.Options.Int("laps"), " laps");
 
-    private void Gather(HudView v)
+    private void Gather(HudView v, bool drift)
     {
         var f = v.Frame;
         bool best = UsesBest(v);
@@ -74,6 +79,7 @@ internal sealed class LapSpreadWidget : HudWidget
             if (!f.Session.ByCar.TryGetValue(car, out var d) || !d.Races) continue;
             double? pace = best ? f.CarBestLap[car] > 0 ? f.CarBestLap[car] : null : v.Race.PaceOf(car, laps);
             if (pace is not { } t || t <= 0 || !double.IsFinite(t)) continue;
+            if (drift) t += PreviewDrift * Math.Sin(v.Now * (0.5 + 0.13 * (car % 5)) + car * 1.7);
             _car[_count] = car;
             _cls[_count] = d.ClassId;
             _pace[_count] = t;
@@ -219,12 +225,7 @@ internal sealed class LapSpreadWidget : HudWidget
         float x0 = area.X + pillW + (pills ? 8 * d : 0) + 6 * d, x1 = area.Right - moreW - 6 * d;
         if (x1 - x0 < 40 * d) { Empty(p, v, area); return; }
 
-        int deltas = 0;
-        for (int k = 0; k < _classCount; k++)
-            for (int i = 0; i < _count; i++)
-                if (_cls[i] == _classIds[k] && v.ClassShown(_car[i])) _sorted[deltas++] = _pace[i] - _classFastest[k];
-        Array.Sort(_sorted, 0, deltas);
-        double span = LapSpread.AxisSpan(_sorted.AsSpan(1, Math.Max(0, deltas - 1)));
+        double span = SpanOf(v);
         float X(double delta) => x0 + (float)(Math.Min(delta, span) / span) * (x1 - x0);
 
         float r = 4 * d, meR = 6 * d;
@@ -248,9 +249,11 @@ internal sealed class LapSpreadWidget : HudWidget
             int lanes = Math.Clamp((int)((rowH - 2 * d) / (r * 2 + d)), 1, MaxLanes);
             LapSpread.Lanes(_xs.AsSpan(0, n), r * 2, lanes, _lanes, _laneEnds);
             int hidden = 0, mine = -1;
+            int keep = Kept(v, n);
             for (int i = 0; i < n; i++)
             {
                 if (_sortedCar[i] == me) { mine = i; continue; }
+                if (i >= keep) continue;
                 if (_lanes[i] < 0 || _sorted[i] - fastest > span + 1e-6) { hidden++; continue; }
                 float y = cy + LapSpread.LaneOffset(_lanes[i]) * (r * 2 + d);
                 if (i == 0)
@@ -275,6 +278,7 @@ internal sealed class LapSpreadWidget : HudWidget
             if (hidden > 0) p.Text(PooledText.Number("+", hidden), p.Tiny, p.P.Muted, new RectangleF(x1 + 6 * d, cy - rowH / 2, moreW, rowH), HAlign.Left, VAlign.Center, false);
         }
 
+        if (myPace is { } pace && myFastest is { } top) PaceLine(p, v, X(pace - top), rowsArea.Y, rowsArea.Bottom);
         if (showAxis) DrawAxis(p, area, axis, x0, x1, span);
         if (!showTiles) return;
         string rank = myRank > 0 ? PooledText.Number("P", myRank, " of ", myCount) : RaceFormat.Missing;
@@ -334,6 +338,7 @@ internal sealed class LapSpreadWidget : HudWidget
         Span<RectangleF> boxes = stackalloc RectangleF[3];
         p.Arrange(v, "spread.ranking", area, false, 0, RankingParts, stackalloc float[] { headH, 0, foot ? footH : -1 }, boxes);
         int shown = Math.Min(n, fit);
+        if (v.Options.Bool("top10")) shown = Math.Min(shown, mine >= TopCount ? TopCount + 1 : TopCount);
         bool swapMe = mine >= shown;
 
         float rankW = p.Measure("00", font) + 6 * d, numW = p.Measure("#000", font) + 6 * d;
@@ -427,6 +432,10 @@ internal sealed class LapSpreadWidget : HudWidget
         var axis = boxes[1];
         var tiles = TilesIn(boxes[2], area, tileH);
 
+        int me = f.PlayerCarIdx, mine = -1;
+        for (int i = 0; i < n; i++) if (_sortedCar[i] == me) mine = i;
+        int myRankAll = mine >= 0 ? LapSpread.RankOf(_sorted.AsSpan(0, n), _sorted[mine]) : 0, all = n;
+        n = KeepMe(v, n, ref mine);
         double fastest = _sorted[0], median = LapSpread.Median(_sorted.AsSpan(0, n));
         Span<double> deltas = stackalloc double[n];
         for (int i = 0; i < n; i++) deltas[i] = _sorted[i] - fastest;
@@ -438,8 +447,6 @@ internal sealed class LapSpreadWidget : HudWidget
         int most = 1;
         foreach (int c in counts) most = Math.Max(most, c);
 
-        int me = f.PlayerCarIdx, mine = -1;
-        for (int i = 0; i < n; i++) if (_sortedCar[i] == me) mine = i;
         int myBucket = mine >= 0 ? LapSpread.BucketOf(_sorted[mine], start, width, count) : -1;
 
         float total = count * width <= 0 ? 1 : (float)(count * width);
@@ -467,6 +474,7 @@ internal sealed class LapSpreadWidget : HudWidget
                 p.Text(p.LabelText("You"), p.Label, p.P.AccentText, new RectangleF(x - 10 * d, bar.Y - lh * 2, bw + 20 * d, lh), HAlign.Center, VAlign.Bottom, false);
         }
 
+        if (mine >= 0) PaceLine(p, v, chart.X + (float)((_sorted[mine] - start) / total) * chart.Width, chart.Y, chart.Bottom);
         for (float yy = chart.Y + p.LineHeight(p.Tiny) + 2 * d; yy < chart.Bottom + 3 * d; yy += 6 * d) p.Fill(new RectangleF(mx - 0.75f * d, yy, 1.5f * d, Math.Min(3 * d, chart.Bottom + 3 * d - yy)), p.P.Heading);
 
         string lo = RaceFormat.LapTime(start, 1), hi = RaceFormat.LapTime(start + count * width, 1);
@@ -477,7 +485,7 @@ internal sealed class LapSpreadWidget : HudWidget
         if (medX >= chart.X + low + 4 * d - 0.5f) p.Text("median", p.Tiny, p.P.Text, new RectangleF(medX, axis.Y, medW, axisH), HAlign.Center, VAlign.Center, false);
 
         if (!showTiles) return;
-        string top = mine >= 0 ? PooledText.Number("Top ", LapSpread.TopPercent(LapSpread.RankOf(_sorted.AsSpan(0, n), _sorted[mine]), n), "%") : RaceFormat.Missing;
-        Tiles(p, v, "spread.histogram.tiles", HistogramTiles, tiles, top, "Your pace", mine >= 0 ? p.P.AccentText : p.P.Muted, RaceFormat.LapTime(median, 2), "Median lap", null, PooledText.Number("", n), "Cars in class", null);
+        string top = mine >= 0 ? PooledText.Number("Top ", LapSpread.TopPercent(myRankAll, all), "%") : RaceFormat.Missing;
+        Tiles(p, v, "spread.histogram.tiles", HistogramTiles, tiles, top, "Your pace", mine >= 0 ? p.P.AccentText : p.P.Muted, RaceFormat.LapTime(median, 2), "Median lap", null, PooledText.Number("", all), "Cars in class", null);
     }
 }

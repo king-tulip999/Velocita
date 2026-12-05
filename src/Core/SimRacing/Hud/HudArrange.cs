@@ -42,12 +42,13 @@ internal static class HudArrange
         return order;
     }
 
-    public static void Lay(RectangleF area, bool row, float gap, IReadOnlyList<int> order, ReadOnlySpan<float> sizes, Span<RectangleF> boxes)
+    public static void Lay(RectangleF area, bool row, float gap, IReadOnlyList<int> order, ReadOnlySpan<float> sizes, Span<RectangleF> boxes, bool reverse = false, int last = -1)
     {
         int shown = 0, fills = 0;
         float fixedTotal = 0;
-        foreach (int i in order)
+        for (int k = 0; k < order.Count; k++)
         {
+            int i = order[k];
             if (sizes[i] < 0) continue;
             shown++;
             if (sizes[i] > 0) fixedTotal += sizes[i]; else fills++;
@@ -55,8 +56,22 @@ internal static class HudArrange
         float room = (row ? area.Width : area.Height) - gap * Math.Max(0, shown - 1);
         float fill = fills > 0 ? Math.Max(0, room - fixedTotal) / fills : 0;
         float at = row ? area.X : area.Y;
-        foreach (int i in order)
+        bool moved = false;
+        for (int k = 0; k < order.Count; k++)
+            if (order[k] == last) moved = true;
+        for (int k = 0; k <= order.Count; k++)
         {
+            int i;
+            if (k == order.Count)
+            {
+                if (!moved) break;
+                i = last;
+            }
+            else
+            {
+                i = order[reverse ? order.Count - 1 - k : k];
+                if (moved && i == last) continue;
+            }
             if (sizes[i] < 0)
             {
                 boxes[i] = RectangleF.Empty;

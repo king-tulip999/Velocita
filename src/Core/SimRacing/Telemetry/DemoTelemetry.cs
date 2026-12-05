@@ -241,6 +241,7 @@ internal sealed class DemoTelemetry
         f.SessionTime = raceT;
         f.SessionTimeTotal = RaceSeconds;
         f.SessionTimeRemain = RaceSeconds - raceT;
+        f.SimTimeOfDay = 13.5 * 3600 + raceT;
         f.IsOnTrack = true;
         f.PlayerCarIdx = Player;
         f.CamCarIdx = Player;

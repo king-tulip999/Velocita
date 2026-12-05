@@ -7,7 +7,7 @@ using Core.SimRacing.Telemetry;
 
 namespace Core.SimRacing.Hud.Widgets;
 
-internal sealed class TimingWidget : HudWidget
+internal sealed partial class TimingWidget : HudWidget
 {
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
@@ -20,9 +20,12 @@ internal sealed class TimingWidget : HudWidget
             new HudChoice("board", "Sector board", "Sectors side by side"),
             new HudChoice("ribbon", "Lap ribbon", "The lap as a bar split into sectors, lap times under it"),
             new HudChoice("thin", "Thin ribbon", "The delta in words over a thin bar of the lap so far"),
-            new HudChoice("pill", "Delta pill", "The delta on its own, tinted green or red")),
+            new HudChoice("pill", "Delta pill", "The delta on its own, tinted green or red"),
+            new HudChoice("thermo", "Delta thermometer", "The delta as an upright bar that grows up green or down red from the middle"),
+            new HudChoice("ring", "Delta ring", "A ring around the lap time that fills green or red with the delta"),
+            new HudChoice("line", "Delta line", "The delta over the whole lap as a line, with where you lost and gained the most")),
         TitleRow,
-        HudOption.Choice("pill", "Beside the delta", "trend", new HudChoice("trend", "Recent trend"), new HudChoice("predicted", "Predicted lap"), new HudChoice("none", "Nothing")),
+        HudOption.Choice("pill", "Beside the delta", "trend", new HudChoice("trend", "Recent trend"), new HudChoice("predicted", "Predicted lap"), new HudChoice("target", "Gap to my target"), new HudChoice("none", "Nothing")),
         HudOption.Choice("reference", "Delta to", "optimal", new HudChoice("best", "My best lap"), new HudChoice("session", "Session best"), new HudChoice("optimal", "My optimal lap", "Best sectors combined"),
             new HudChoice("lastlap", "My last lap"), new HudChoice("sessionOptimal", "Session optimal lap", "The best sectors of the session combined")),
         HudOption.Bool("bar", "Delta bar", true),
@@ -34,11 +37,23 @@ internal sealed class TimingWidget : HudWidget
         HudOption.Columns("fields", "Times", "last,current,best,predicted",
             new HudChoice("current", "Current lap"), new HudChoice("last", "Last lap"), new HudChoice("best", "My best"), new HudChoice("predicted", "Predicted lap"),
             new HudChoice("sessionBest", "Session best (all)"), new HudChoice("classBest", "Best in my class"), new HudChoice("theoretical", "Optimal lap (best sectors)"),
-            new HudChoice("consistency", "Consistency", "Half the spread of your last 5 clean laps")),
+            new HudChoice("consistency", "Consistency", "Half the spread of your last 5 clean laps"), new HudChoice("target", "Gap to my target", "Your predicted lap against the target lap you set")),
         HudOption.Bool("sectors", "Sectors", true),
         HudOption.Choice("split", "Sector split", "track", new HudChoice("track", "The track's sectors"), new HudChoice("6", "6 equal sectors"),
             new HudChoice("8", "8 equal sectors"), new HudChoice("10", "10 equal sectors"), new HudChoice("12", "12 equal sectors"))
             with { Help = "Equal sectors time every widget's sectors and the optimal lap from then on (the most any Lap timing widget asks for)" },
+        HudOption.Bool("metres", "Distance gap", false, "The delta as a distance to the car you're timed against, worked out from your speed, so it's an estimate"),
+        HudOption.Bool("mini", "Mini-sector strip", false, "24 blocks across the lap. Purple: your best there. Green: quicker than your best lap. Yellow: slower"),
+        HudOption.Bool("lapFlash", "Lap flash", false, "Your lap time big across the widget for a few seconds after the line. Purple: session best. Green: your best"),
+        HudOption.Bool("lapPop", "Pop in", false, "The lap time card pops up with a small bounce as you cross the line"),
+        BestPulse.Options[0], BestPulse.Options[1], BestPulse.Options[2],
+        HudOption.Bool(LastGraphKey, "Last lap's delta", false, "A small graph under the widget of how your delta went through your last lap"),
+        HudOption.Choice(SlowSectorsKey, "Slower sectors in", "red", new HudChoice("red", "Red"), new HudChoice("yellow", "Yellow")),
+        HudOption.Color(SectorBestKey, "Best sector", "Empty: purple. Night mode keeps its own colors"),
+        HudOption.Color(SectorFasterKey, "Faster sector", "Quicker than the lap you're timed against. Empty: green"),
+        HudOption.Color(SectorSlowerKey, "Slower sector", "Empty: red or yellow, as picked above"),
+        HudOption.Bool(SectorFlashKey, "Flash at each sector line", false, "The widget's edge lights up purple, green or in the slower color for a moment as you cross each sector line"),
+        HudOption.Number(TargetKey, "Target lap", 0, 0, 900, 0.01, Units.S, "Your own lap time to beat, in seconds: 92.5 is 1:32.500. 0 = off"),
     };
 
     private enum SectorState : byte { Ahead, Running, Done }
@@ -68,7 +83,18 @@ internal sealed class TimingWidget : HudWidget
         base.Dispose();
     }
 
+    private readonly BestPulse _pbPulse = new();
+
     public override void Draw(HudPainter p, HudView v)
+    {
+        _pbPulse.Track(v);
+        TrackSectorFlash(v);
+        DrawTiming(p, v);
+        SectorFlash(p, v, p.PanelBox());
+        _pbPulse.Draw(p, v, p.PanelBox());
+    }
+
+    private void DrawTiming(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v, "Lap timing")) return;
         var f = v.Frame;
@@ -82,8 +108,40 @@ internal sealed class TimingWidget : HudWidget
             _ => (f.DeltaBest, f.DeltaBestOk, f.LapBest),
         };
         double? d = ok ? delta : null;
+        if (v.Options.Bool("lapFlash") && FlashAge(v) is { } age && _lookSize is { } size)
+        {
+            p.Need(size.Width, size.Height);
+            LapFlash(p, v, age);
+            return;
+        }
+        if (!v.Options.Bool("lapFlash")) _flashSeen = -1;
+        UseSectorColors(p, v);
+        bool mini = v.Options.Bool("mini"), lastGraph = v.Options.Bool(LastGraphKey);
+        if (mini || lastGraph)
+        {
+            var whole = p.Bounds;
+            Span<RectangleF> bands = stackalloc RectangleF[3];
+            p.Arrange(v, "timing.bands", whole, false, 0, BandParts, stackalloc float[] { 0, mini ? MiniBandHeight(p) : -1, lastGraph ? LastGraphHeight(p) : -1 }, bands);
+            var main = bands[0];
+            p.Inset(main.X - whole.X, main.Y - whole.Y, whole.Right - main.Right, whole.Bottom - main.Bottom);
+            Look(p, v, d, refLap, reference);
+            p.EndInset();
+            if (mini) MiniBand(p, v, bands[1]);
+            if (lastGraph) LastGraphBand(p, v, reference, bands[2]);
+        }
+        else Look(p, v, d, refLap, reference);
+        _lookSize = p.Needed;
+    }
+
+    private static readonly string[] BandParts = { "main", "mini", "lastlap" };
+
+    private void Look(HudPainter p, HudView v, double? d, double? refLap, string reference)
+    {
         switch (v.Options.Choice("look"))
         {
+            case "thermo": Thermo(p, v, d, refLap, reference); return;
+            case "ring": DeltaRing(p, v, d, refLap, reference); return;
+            case "line": DeltaLine(p, v, d, reference); return;
             case "compact": Compact(p, v, d, reference); return;
             case "strip": Strip(p, v, d, reference); return;
             case "column": Column(p, v, d, reference); return;
@@ -252,14 +310,14 @@ internal sealed class TimingWidget : HudWidget
                 s.Delta = s.Reference is { } r ? time - r : null;
                 s.Best = _best[i] is null || time <= _best[i]!.Value + 0.0005;
                 bool faster = _previous is not null && i < _previous.Count && _previous[i] is { } before && time < before;
-                s.Fill = s.Best ? p.P.Fastest : s.Delta is { } sd ? sd < 0.1 ? p.P.Good : p.P.Danger : faster ? p.P.Good : p.P.Danger;
+                s.Fill = s.Best ? _secBest : s.Delta is { } sd ? sd < 0.1 ? _secFaster : _secSlower : faster ? _secFaster : _secSlower;
             }
             else if (i == tracker.CurrentSector)
             {
                 s.State = SectorState.Running;
                 s.Time = f.LapCurrent is { } lapTime && lapTime >= tracker.SectorStartTime ? lapTime - tracker.SectorStartTime : null;
                 s.Delta = d is { } now ? i == 0 ? now : trace.At(s.Start) is { } atStart ? now - atStart : null : null;
-                s.Fill = s.Delta is { } rd ? rd < 0 ? p.P.Good : p.P.Danger : p.P.Accent;
+                s.Fill = s.Delta is { } rd ? rd < 0 ? _secFaster : _secSlower : p.P.Accent;
             }
             else
             {
@@ -316,7 +374,7 @@ internal sealed class TimingWidget : HudWidget
         float graphH = 46 * k, tileH = StatTileHeight(p, valueFont);
         float predW = predicted ? Math.Max(p.Measure(p.LabelText("Predicted lap"), p.Label), p.Measure("0:00.000", p.Big)) + 4 * k : 0;
         float heroW = p.Measure("+0.000", hero) + (words ? 8 * k + WordsWidth(p, Than(reference)) : 0);
-        var body = Framed(p, "Lap delta", To(reference), null, headH + gap + graphH + (lapTiles ? gap + tileH : 0), Math.Max(380 * k, heroW + predW + 40 * k));
+        var body = Framed(p, "Lap delta", HeaderRight(v, d, reference, To(reference)), null, headH + gap + graphH + (lapTiles ? gap + tileH : 0), Math.Max(380 * k, heroW + predW + 40 * k));
         Span<RectangleF> rows = stackalloc RectangleF[3];
         p.Arrange(v, "traceFull", body, false, gap, TraceFullParts, stackalloc float[] { headH, graphH, lapTiles ? tileH : -1 }, rows);
         Span<RectangleF> head = stackalloc RectangleF[2];
@@ -477,7 +535,7 @@ internal sealed class TimingWidget : HudWidget
         float nameW = Math.Max(p.Measure("S12", p.Label), p.Measure(p.LabelText("Lap"), p.Label)) + 12 * k;
         float wordsW = p.Measure("new best · 0.00 s faster", p.SmallBold) + 4 * k;
         float timeW = p.Measure("0:00.000", totalFont) + 8 * k;
-        var body = Framed(p, "Sectors", SectorsVs(reference), null, rowH * n + totalH, Math.Max(300 * k, 4 * k + 8 * k + nameW + timeW + wordsW + 16 * k));
+        var body = Framed(p, "Sectors", HeaderRight(v, d, reference, SectorsVs(reference)), null, rowH * n + totalH, Math.Max(300 * k, 4 * k + 8 * k + nameW + timeW + wordsW + 16 * k));
         body = RectangleF.FromLTRB(0, body.Y, p.Bounds.Width, body.Bottom);
         Span<RectangleF> parts = stackalloc RectangleF[2];
         p.Arrange(v, "column", body, false, 0, ColumnParts, stackalloc float[] { rowH * n, totalH }, parts);
@@ -529,7 +587,7 @@ internal sealed class TimingWidget : HudWidget
         var timeFont = p.Font(18f, true);
         float cellH = p.LineHeight(p.Label) + p.LineHeight(timeFont) + p.LineHeight(p.SmallBold) + 16 * k;
         string right = v.Frame.Lap is { } lap ? PooledText.Concat(PooledText.Number("Lap ", lap), " · ", SectorsVs(reference)) : SectorsVs(reference);
-        var body = Framed(p, "Sectors", right, null, cellH, Math.Max(380 * k, cells * (Math.Max(p.Measure("+0.00 slower", p.SmallBold), p.Measure("00.000", timeFont)) + 16 * k + gap) + 16 * k));
+        var body = Framed(p, "Sectors", HeaderRight(v, d, reference, right), null, cellH, Math.Max(380 * k, cells * (Math.Max(p.Measure("+0.00 slower", p.SmallBold), p.Measure("00.000", timeFont)) + 16 * k + gap) + 16 * k));
         float cw = (body.Width - gap * (cells - 1)) / cells;
         if (cw < p.Measure("00.000", timeFont) + 14 * k) timeFont = p.Bold;
         int decimals = cw >= p.Measure("00.000", timeFont) + 14 * k ? 3 : cw >= p.Measure("00.00", timeFont) + 12 * k ? 2 : 1;
@@ -614,7 +672,7 @@ internal sealed class TimingWidget : HudWidget
         float topH = wide ? Math.Max(heroInner, timesH) : heroInner + (rows > 0 ? gap + timesH : 0);
         float bodyH = topH + (graph ? gap + graphH : 0) + (sectors ? gap + sectorH : 0);
         float fullW = Math.Max(p.Measure(p.LabelText(DeltaTo(reference)), p.Label), p.Measure("+0.000", heroFont)) + 22 * k + 2 * (p.Measure("0:00.000", valueFont) + 20 * k) + gap * 2 + 16 * k;
-        var body = Framed(p, "Lap timing", To(reference), null, bodyH, Math.Max(380 * k, fullW));
+        var body = Framed(p, "Lap timing", HeaderRight(v, d, reference, To(reference)), null, bodyH, Math.Max(380 * k, fullW));
         Span<RectangleF> stack = stackalloc RectangleF[3];
         p.Arrange(v, "fullStack", body, false, gap, FullStackParts, stackalloc float[] { topH, graph ? graphH : -1, sectors ? sectorH : -1 }, stack);
         var top = stack[0];
@@ -729,6 +787,7 @@ internal sealed class TimingWidget : HudWidget
             "classBest" => (f.Session.Player?.ClassLabel is { Length: > 0 } pl ? PooledText.Concat("Best in ", pl) : "Best in class", RaceFormat.LapTime(FieldColumns.Fastest(f, f.Session.Player?.ClassId)?.Time), BestText(p)),
             "theoretical" => ("Optimal", RaceFormat.LapTime(LapMath.Theoretical(LapMath.BestSectors(v.Race.Laps.Laps, v.Race.Laps.SectorCount))), p.P.Heading),
             "consistency" => ("Consistency", RaceFormat.Spread(LapMath.Stats(v.Race.Laps.Laps, 5) is { Count: >= 3 } cs ? cs.Spread : null), p.P.Heading),
+            "target" => ("To target", TargetText(v, d, refLap), Tone(p, TargetGap(v, d, refLap))),
             _ => ("", "", p.P.Heading),
         };
     }
@@ -744,7 +803,7 @@ internal sealed class TimingWidget : HudWidget
         bool titled = p.TitleRowShown;
         float deltaH = titled ? -1 : p.LineHeight(p.Bold);
         string words = d is null ? RaceFormat.Missing : PooledText.Concat(Seconds(d), " ", Than(reference));
-        var body = Framed(p, "Lap ribbon", d is null ? To(reference) : Seconds(d), d is null ? null : Tone(p, d),
+        var body = Framed(p, "Lap ribbon", HeaderRight(v, d, reference, d is null ? To(reference) : Seconds(d)), d is null ? null : Tone(p, d),
             (titled ? 0 : deltaH + gap) + trackH + gap + tileH, 460 * k);
         Span<RectangleF> stack = stackalloc RectangleF[3];
         p.Arrange(v, "ribbon", body, false, gap, RibbonParts, stackalloc float[] { deltaH, trackH, tileH }, stack);
@@ -880,6 +939,11 @@ internal sealed class TimingWidget : HudWidget
         if (!side) return;
         p.Region("pill", sideBox);
         var align = EdgeAlign(sideBox, area);
+        if (extra == "target")
+        {
+            LabelValue(p, sideBox, "To target", TargetText(v, d, refLap), p.Big, Tone(p, TargetGap(v, d, refLap)), align);
+            return;
+        }
         if (extra == "predicted")
         {
             LabelValue(p, sideBox, "Predicted lap", RaceFormat.LapTime(Predicted(d, refLap)), p.Big, Tone(p, d), align);
@@ -930,7 +994,7 @@ internal sealed class TimingWidget : HudWidget
         p.Region("delta", area);
         bool showBar = v.Options.Bool("bar"), words = v.Options.Bool("words");
         var wf = HeroWord(p);
-        string than = Than(reference);
+        string than = v.Options.Bool("metres") && MetresText(v, d) is { Length: > 0 } away ? PooledText.Concat(away, " ", Ghost(reference)) : Than(reference);
         float wordH = words ? WordsHeight(p) : 0, barH = 6 * k, gap = 6 * k;
         float contentW = Math.Max(Math.Max(p.Measure("+00.000", p.Huge), 120 * k), p.Measure(than, p.Small)) + 8 * k;
         p.Need(Math.Max(200 * k, contentW + 24 * k), p.LineHeight(p.Huge) + (words ? gap + wordH : 0) + (showBar ? gap + barH : 0) + 20 * k);
@@ -979,7 +1043,7 @@ internal sealed class TimingWidget : HudWidget
     }
 }
 
-internal sealed class FuelWidget : HudWidget
+internal sealed partial class FuelWidget : HudWidget
 {
     private static readonly HudChoice[] Figures =
     {
@@ -987,6 +1051,7 @@ internal sealed class FuelWidget : HudWidget
         new("max", "Most on one lap"), new("laps", "Laps it lasts"), new("time", "Time it lasts"),
         new("tofinish", "Needed to the flag"), new("surplus", "Spare / short at the flag"), new("atflag", "Left at the flag (expected)"),
         new("add", "Add at the next stop"), new("stops", "Stops left"), new("window", "Pit window"), new("togo", "Laps to go"),
+        new("trend", "Use trend", TrendHelp),
     };
 
     private static readonly HudChoice[] Parts =
@@ -999,6 +1064,12 @@ internal sealed class FuelWidget : HudWidget
         new("figures", "Big figures", "Large numbers (Big figures shows)"),
         new("table", "Last / average / most table", "Columns of rates, rows of per lap, laps and refuel (Table columns / rows)"),
         new("save", "Fuel saving", "What each lap may use to make the flag with one stop fewer, what you use now and how much to save a lap. Green target = you've already done a lap that frugal. With no stop needed: the spare per lap"),
+        new("shape", "Tank shape", "The fuel level inside a shape (Shape picks it), with a line for what you need to finish"),
+        new("needle", "E to F gauge", "A fuel needle from empty to full with the low fuel zone in red and a mark for what you need to finish"),
+        new("stint", "Stint blocks", "The laps to go as blocks: lit for the laps the fuel lasts, the pit window shaded"),
+        new("light", "Make it light", "A red, amber or green light for whether you'll reach the flag"),
+        new("window", "Pit window bar", "The laps to the flag as a bar with the earliest and latest lap you can stop and still make it on fuel"),
+        new("pittime", "Pit stop time", "What a stop now costs, split into the pit lane, fuel and tires, from what's been measured at this track in this car"),
     };
 
     public static IReadOnlyList<HudOption> Options { get; } = new[]
@@ -1010,7 +1081,10 @@ internal sealed class FuelWidget : HudWidget
             new HudChoice("pitby", "Pit by lap", "The last lap before the tank runs dry"), new HudChoice("stops", "Stops left"),
             new HudChoice("add", "Add at the next stop"), new HudChoice("level", "Fuel in the tank"), new HudChoice("thislap", "Used this lap"),
             new HudChoice("pitexit", "Pit exit position", PitExitHelp), new HudChoice("pitplaces", "Places lost at a stop", "How many places a stop now would cost or gain in your class"),
-            new HudChoice("pitloss", "Time in the pits", "What a stop now would cost: the pit lane plus the service")),
+            new HudChoice("pitloss", "Time in the pits", "What a stop now would cost: the pit lane plus the service"),
+            new HudChoice("target", "Target a lap", "What a lap may use to finish with one stop fewer (none if you'd stop once). Green: you've done a lap that frugal"),
+            new HudChoice("vstarget", "This lap against the target", "What this lap is using against the target a lap. Green: on target"),
+            new HudChoice("trend", "Use trend", TrendHelp)),
         HudOption.Columns("gridRows", "Rows", "curr,avg,max,min",
             new HudChoice("curr", "This lap", "Projected from what this lap has used so far"), new HudChoice("avg", "Average", "The rate the plan uses (clean, green laps)"),
             new HudChoice("avgN", "Average of the last laps", "Plain average of your last clean laps (Laps in the average)"),
@@ -1019,6 +1093,7 @@ internal sealed class FuelWidget : HudWidget
             new HudChoice("use", "Per lap"), new HudChoice("laps", "Laps it lasts"), new HudChoice("refuel", "Refuel to the flag", "What to add, in total, to reach the flag at that rate (with the plan's reserve)"),
             new HudChoice("finish", "Left at the flag", "Fuel in the tank at the flag at that rate, without stopping (negative = short)")),
         HudOption.Int("avgLaps", "Laps in the average", 5, 3, 10),
+        HudOption.Choice("tankShape", "Shape", "tank", new HudChoice("tank", "Tank"), new HudChoice("can", "Jerry can"), new HudChoice("drop", "Drop"), new HudChoice("battery", "Battery")),
         HudOption.Bool("statusEdge", "Status border", false, "Green: enough to the flag. Amber: a stop to come. Red: under the low-fuel alert's laps"),
         HudOption.Bool("title", "Title row", true, "“Fuel” with the lap and what a lap uses"),
         HudOption.Bool("verdict", "Verdict", true, "Makes the flag, right on the limit or short, as a colored band"),
@@ -1028,7 +1103,18 @@ internal sealed class FuelWidget : HudWidget
             new HudChoice("last", "Last lap"), new HudChoice("avg", "Average", "The rate the plan uses (clean, green laps)"), new HudChoice("max", "Most on one lap")),
         HudOption.Columns("rows", "Table rows", "perlap,laps,refuel",
             new HudChoice("perlap", "Per lap"), new HudChoice("laps", "Laps it lasts"), new HudChoice("refuel", "Refuel to the flag", "What to add, in total, to reach the flag at that rate (with the plan's reserve)")),
+        HudOption.Choice("lead", "Big number", "laps", new HudChoice("laps", "Laps of fuel", "Laps of fuel against laps to go"),
+            new HudChoice("fuel", "Fuel in the tank", "Fuel in the tank against what you need to the flag; the laps move under the bar")),
+        HudOption.Choice("barColors", "Bar color", "plan", new HudChoice("plan", "By the plan", "Green when you make the flag, amber when a stop is needed"),
+            new HudChoice("laps", "By laps of fuel left", "Green, then amber and red below the laps you set")),
+        HudOption.Number("barAmber", "Amber below", 5, 1, 30, 0.5, "laps"),
+        HudOption.Number("barRed", "Red below", 2, 0.5, 30, 0.5, "laps"),
+        HudOption.Bool("saveLine", "Save target line", false, "A line across the bars at what a lap may use to make the flag, with one stop fewer when a stop is needed. Bars under it turn green"),
+        HudOption.Bool("trendArrow", "Trend arrow in the title", false, "Down: your last laps used less than the average. Up: more"),
+        HudOption.Int("trendLaps", "Laps in the trend", 3, 2, 6),
     };
+
+    private const string TrendHelp = "Your last laps against the average: green arrow down when you're saving, amber up when you're using more";
 
     private const string PitExitHelp = "Where a stop now would put you in your class (or your league tier, set on the Fuel tab), with the fuel and tires set in your pit menu, and the places that gains or loses. ≈ until the pit lane, fill rate and tire change time are learned for this track and car; gray under caution";
 
@@ -1087,14 +1173,16 @@ internal sealed class FuelWidget : HudWidget
         float pad = 10 * p.Density, partPad = 7 * p.Density, gap = partPad * 2 + p.PieceGap;
         var bounds = p.Bounds;
         float top = 0;
-        bool title = v.Options.Bool("title");
+        bool title = v.Options.Bool("title") && p.TitleRowShown, below = title && p.TitleBelow;
         string titleRight = TitleRight(v, plan, measured);
-        if (title) top = p.PillHeight + p.PieceGap;
+        float foot = below ? p.PillHeight + p.PieceGap : 0;
+        if (title && !below) top = p.PillHeight + p.PieceGap;
         if (f.Fuel is not { } level || r.FuelData.EnergyUnits)
         {
-            var body = new RectangleF(0, top, bounds.Width, bounds.Height - top);
-            p.Panel(new RectangleF(0, 0, bounds.Width, bounds.Height));
-            if (title) TitleStrip(p, r, bounds, titleRight);
+            var body = new RectangleF(0, top, bounds.Width, bounds.Height - top - foot);
+            var all = new RectangleF(0, 0, bounds.Width, bounds.Height);
+            p.TitledPanel(all, title ? Strip(p, all, below) : RectangleF.Empty);
+            if (title) TitleStrip(p, v, all, titleRight, below);
             p.Text(r.FuelData.EnergyUnits ? "This car reports energy (kWh), not fuel" : "This car doesn't report fuel", p.Small, p.P.Faint, body.Inflated(-pad, -pad), HAlign.Center, VAlign.Center);
             return;
         }
@@ -1111,11 +1199,11 @@ internal sealed class FuelWidget : HudWidget
             _shown.Add(part);
             _heights.Add(Natural(part, p, v));
         }
-        float naturalH = top + partPad * 2;
+        float naturalH = top + foot + partPad * 2;
         for (int i = 0; i < _heights.Count; i++) naturalH += _heights[i] + (i > 0 ? gap : 0);
         p.Need(WidgetMin * p.Density, naturalH);
         float edgeTop = float.NaN, edgeBottom = 0;
-        var area = new RectangleF(pad, top + partPad, bounds.Width - pad * 2, bounds.Height - top - partPad * 2);
+        var area = new RectangleF(pad, top + partPad, bounds.Width - pad * 2, bounds.Height - top - foot - partPad * 2);
         int last = _shown.Count - 1;
         _boxes.Clear();
         for (int i = 0; i < _shown.Count; i++)
@@ -1130,17 +1218,17 @@ internal sealed class FuelWidget : HudWidget
             _boxes.Add(area.Top(h, out area));
             area = new RectangleF(area.X, area.Y + gap, area.Width, Math.Max(0, area.Height - gap));
         }
-        float panelBottom = _boxes.Count == 0 ? top : _boxes.Count - 1 == last ? bounds.Height : _boxes[^1].Bottom + partPad;
+        float panelBottom = _boxes.Count == 0 ? top + foot : _boxes.Count - 1 == last ? bounds.Height : _boxes[^1].Bottom + partPad + foot;
         var whole = new RectangleF(0, 0, bounds.Width, Math.Max(panelBottom, title ? p.PillHeight : 0));
-        p.Panel(whole);
-        if (title) TitleStrip(p, r, bounds, titleRight);
+        p.TitledPanel(whole, title ? Strip(p, whole, below) : RectangleF.Empty);
+        if (title) TitleStrip(p, v, whole, titleRight, below);
         for (int i = 0; i < _boxes.Count; i++)
         {
             string part = _shown[i];
             var box = _boxes[i];
             p.Item("parts", part, box);
-            float pieceTop = box.Y - partPad, pieceBottom = i == last ? bounds.Height : box.Bottom + partPad;
-            if (i > 0 || title) p.Seam(whole, pieceTop);
+            float pieceTop = box.Y - partPad, pieceBottom = i == last ? bounds.Height - foot : box.Bottom + partPad;
+            if (i > 0 || (title && !below)) p.Seam(whole, pieceTop);
             edgeTop = float.IsNaN(edgeTop) ? pieceTop : Math.Min(edgeTop, pieceTop);
             edgeBottom = Math.Max(edgeBottom, pieceBottom);
             switch (part)
@@ -1153,6 +1241,12 @@ internal sealed class FuelWidget : HudWidget
                 case "figures": Figures_(p, v, box, plan, lowLaps); break;
                 case "table": TablePart(p, v, box, level, plan); break;
                 case "save": SavePart(p, v, box, level, plan); break;
+                case "shape": ShapePart(p, v, box, level, plan, lowLaps); break;
+                case "needle": NeedlePart(p, v, box, level, plan, lowLaps); break;
+                case "stint": StintPart(p, v, box, plan); break;
+                case "light": LightPart(p, v, box, level, plan, measured); break;
+                case "window": PitWindowPart(p, v, box, plan); break;
+                case "pittime": PitTimePart(p, v, box); break;
             }
         }
         if (edge is { } edgeColor && !float.IsNaN(edgeTop)) p.Outline(new RectangleF(0, edgeTop, bounds.Width, edgeBottom - edgeTop).Inflated(-1, -1), edgeColor, 2, p.CornerRadius(4));
@@ -1164,17 +1258,23 @@ internal sealed class FuelWidget : HudWidget
     {
         double? perLap = plan?.PerLap ?? v.Race.FuelPerLap;
         if (measured == 0 || perLap is not { } pl) return "measuring…";
-        string rate = PooledText.Concat(Fuel1(pl, v.Units, "0.00"), " a lap");
+        string rate = PooledText.Concat(Fuel1(pl, v.FuelUnits, "0.00"), " a lap");
         return v.Frame.Lap is { } lap ? PooledText.Concat(PooledText.Number("Lap ", lap), " · ", rate) : rate;
     }
 
     private static string Fuel1(double litres, Config.HudUnits u, string format = "0.0") =>
         PooledText.Number("", RaceFormat.FuelValue(litres, u), format, Inv, u == Config.HudUnits.Imperial ? " " + Units.Gal : " " + Units.L);
 
-    private static void TitleStrip(HudPainter p, RaceState r, RectangleF bounds, string right)
+    private static RectangleF Strip(HudPainter p, RectangleF whole, bool below) =>
+        new(0, below ? whole.Bottom - p.PillHeight : 0, whole.Width, p.PillHeight);
+
+    private static void TitleStrip(HudPainter p, HudView v, RectangleF whole, string right, bool below)
     {
-        var strip = new RectangleF(0, 0, bounds.Width, p.PillHeight);
+        var r = v.Race;
+        var strip = Strip(p, whole, below);
         p.TitleText(strip, "Fuel", r.FuelData.EnergyUnits ? "" : right);
+        if (!r.FuelData.EnergyUnits && v.Options.Bool("trendArrow")) TitleArrow(p, v, strip, right);
+        if (below) p.Seam(whole, strip.Y);
         p.Region("title", strip);
     }
 
@@ -1220,12 +1320,18 @@ internal sealed class FuelWidget : HudWidget
         "figures" => FigureRows(p, v) is var (_, rows) && rows > 0 ? HeadHeight(p) + rows * FigureRowHeight(p) : 0,
         "table" => v.Options.Columns("cols").Count == 0 || v.Options.Columns("rows").Count == 0 ? 0
             : HeadHeight(p) + p.LineHeight(p.Label) + 4 + (p.LineHeight(p.Bold) + 5 * p.Density + 2),
+        "shape" => HeadHeight(p) + 132 * p.Density,
+        "needle" => HeadHeight(p) + 112 * p.Density + p.LineHeight(p.Bold),
+        "stint" => HeadHeight(p) + 24 * p.Density + 4 * p.Density + p.LineHeight(p.Tiny) + 5 * p.Density + p.LineHeight(p.Small),
+        "light" => Math.Max(40 * p.Density, p.LineHeight(p.Bold) + p.LineHeight(p.Small) + 10 * p.Density),
+        "window" => PitWindowHeight(p),
+        "pittime" => PitTimeHeight(p),
         _ => 0,
     };
 
     private static void Gauge(HudPainter p, HudView v, RectangleF box, double level, FuelPlan? plan, int measured)
     {
-        var u = v.Units;
+        var u = v.FuelUnits;
         var r = v.Race;
         var f = v.Frame;
         float k = p.Density;
@@ -1237,13 +1343,15 @@ internal sealed class FuelWidget : HudWidget
         float labelH = p.LineHeight(p.Label);
         float numberH = p.LineHeight(hero);
         var top = box.Top(numberH + labelH + 2 * k, out var rest);
+        bool fuelFirst = v.Options.Choice("lead") == "fuel";
         string fuelLaps = lapsOfFuel is { } lf ? PooledText.Number("", lf, "0.0", Inv) : RaceFormat.Missing;
-        p.Text(fuelLaps, hero, p.P.Heading, new RectangleF(top.X, top.Y, top.Width * 0.6f, numberH), HAlign.Left, VAlign.Bottom, false);
-        p.Text(p.LabelText("Laps of fuel"), p.Label, p.LabelColor, new RectangleF(top.X, top.Bottom - labelH, top.Width * 0.6f, labelH), HAlign.Left, VAlign.Top);
+        p.Text(fuelFirst ? Fuel1(level, u) : fuelLaps, hero, p.P.Heading, new RectangleF(top.X, top.Y, top.Width * 0.6f, numberH), HAlign.Left, VAlign.Bottom, false);
+        p.Text(p.LabelText(fuelFirst ? "In the tank" : "Laps of fuel"), p.Label, p.LabelColor, new RectangleF(top.X, top.Bottom - labelH, top.Width * 0.6f, labelH), HAlign.Left, VAlign.Top);
         string toGo = togo is { } t ? PooledText.Number("", t, "0.0", Inv) : RaceFormat.Missing;
         if (togo is not null && plan is not null && (plan.Reliability == EstimateReliability.Moderate || plan.LapsToGoForecast)) toGo = RaceFormat.About(toGo);
+        if (fuelFirst) toGo = plan?.ToFinish is { } toFlag ? Fuel1(toFlag, u) : RaceFormat.Missing;
         p.Text(toGo, vs, p.P.Text, new RectangleF(top.X + top.Width * 0.4f, top.Y, top.Width * 0.6f, numberH), HAlign.Right, VAlign.Bottom, false);
-        p.Text(p.LabelText("Laps to go"), p.Label, p.LabelColor, new RectangleF(top.X + top.Width * 0.4f, top.Bottom - labelH, top.Width * 0.6f, labelH), HAlign.Right, VAlign.Top);
+        p.Text(p.LabelText(fuelFirst ? "Needed to the flag" : "Laps to go"), p.Label, p.LabelColor, new RectangleF(top.X + top.Width * 0.4f, top.Bottom - labelH, top.Width * 0.6f, labelH), HAlign.Right, VAlign.Top);
 
         var (tone, text, value) = Verdict(p, v, plan, level, lapsOfFuel, togo, measured);
         if (v.Options.Bool("verdict"))
@@ -1268,7 +1376,7 @@ internal sealed class FuelWidget : HudWidget
         bool ok = tone == p.P.Good || tone != p.P.Warn && tone != p.P.Danger;
         if (r.Tank is { } tank && tank > 0)
         {
-            var fillColor = ok ? p.P.Good : p.P.Warn;
+            var fillColor = BarFill(p, v, lapsOfFuel, ok ? p.P.Good : p.P.Warn);
             var trackColor = HudPalette.Alpha(p.P.LineStrong, 90);
             float radius = p.CornerRadius(6);
             float lw = (float)Math.Clamp(level / tank, 0, 1) * track.Width;
@@ -1289,9 +1397,18 @@ internal sealed class FuelWidget : HudWidget
         }
         else p.Fill(track, HudPalette.Alpha(p.P.LineStrong, 90), p.CornerRadius(6));
         if (!v.Options.Bool("tankCaption")) return;
-        Caption(p, caption, "Tank ", Fuel1(level, u, "0.00"), HAlign.Left);
-        if (need is { } n) Caption(p, caption, "White line = enough to finish ", Fuel1(n, u), HAlign.Right);
+        string tankLabel = fuelFirst ? "Lasts " : "Tank ";
+        string tankValue = fuelFirst ? lapsOfFuel is { } lasts ? PooledText.Number("", lasts, "0.0", Inv, " laps") : RaceFormat.Missing : Fuel1(level, u, "0.00");
+        Caption(p, caption, tankLabel, tankValue, HAlign.Left);
+        if (need is not { } n) return;
+        string needValue = Fuel1(n, u);
+        float room = caption.Width - CaptionWidth(p, tankLabel, tankValue) - 12 * k;
+        string longLabel = fuelFirst ? "White line = to finish " : "White line = enough to finish ";
+        if (CaptionWidth(p, longLabel, needValue) <= room) Caption(p, caption, longLabel, needValue, HAlign.Right);
+        else if (CaptionWidth(p, "To finish ", needValue) <= room) Caption(p, caption, "To finish ", needValue, HAlign.Right);
     }
+
+    private static float CaptionWidth(HudPainter p, string lead, string value) => p.Measure(lead, p.Small) + p.Measure(value, p.SmallBold);
 
     private static void Caption(HudPainter p, RectangleF row, string lead, string value, HAlign align)
     {
@@ -1304,7 +1421,7 @@ internal sealed class FuelWidget : HudWidget
 
     private static (Color Tone, string Text, string Value) Verdict(HudPainter p, HudView v, FuelPlan? plan, double level, double? lapsOfFuel, double? togo, int measured)
     {
-        var u = v.Units;
+        var u = v.FuelUnits;
         if (plan is null || lapsOfFuel is null) return (p.P.Muted, "Measuring fuel use", measured == 0 ? "after 1 clean lap" : "…");
         if (togo is not { } tg) return (p.P.Muted, "No finish to plan for", PooledText.Concat(Fuel1(plan.PerLap, u, "0.00"), " a lap"));
         double spare = lapsOfFuel.Value - tg;
@@ -1318,7 +1435,7 @@ internal sealed class FuelWidget : HudWidget
 
     private static void SavePart(HudPainter p, HudView v, RectangleF box, double level, FuelPlan? plan)
     {
-        var u = v.Units;
+        var u = v.FuelUnits;
         float k = p.Density;
         var target = FuelSave.Target(plan, level, v.Race.Tank, RowRate("min", v, plan).Rate);
         if (target is not { } t)
@@ -1365,7 +1482,7 @@ internal sealed class FuelWidget : HudWidget
     private void HeaderLine(HudPainter p, HudView v, RectangleF box, double level, FuelPlan? plan)
     {
         var f = v.Frame;
-        var u = v.Units;
+        var u = v.FuelUnits;
         var ids = v.Options.Columns("head");
         if (ids.Count == 0) return;
         _head.Clear();
@@ -1425,6 +1542,13 @@ internal sealed class FuelWidget : HudWidget
                     value = x is not { Valid: true } ? RaceFormat.Missing : change == 0 ? "0" : PooledText.Concat(change > 0 ? "+" : "−", PooledText.Number("", Math.Abs(change)));
                     color = x is not { Valid: true } || x.Unreliable ? p.P.Faint : change > 0 ? p.P.GoodText : change < 0 ? p.P.DangerText : p.P.Heading;
                     break;
+                case "target":
+                case "vstarget":
+                    (label, value, color) = TargetFigure(p, v, ids[i], level, plan);
+                    break;
+                case "trend":
+                    (label, value, color) = TrendFigure(p, v, plan);
+                    break;
                 case "pitloss":
                     label = "Time in the pits";
                     var loss = v.Race.PitExit;
@@ -1436,7 +1560,7 @@ internal sealed class FuelWidget : HudWidget
                     value = RaceFormat.Fuel(level, u);
                     break;
             }
-            float natural = Math.Max(p.Measure(p.LabelText(label), p.Label), p.Measure(value, font)) + 18 * p.Density;
+            float natural = Math.Max(p.Measure(p.LabelText(label), p.Label), p.Measure(value, font) + (ids[i] == "trend" ? 18 * p.Density : 0)) + 18 * p.Density;
             _head.Add((label, value, color, false, natural));
         }
         float tileGap = 6 * p.Density;
@@ -1450,6 +1574,7 @@ internal sealed class FuelWidget : HudWidget
             var (label, value, color, _, _) = _head[i];
             var cell = new RectangleF(box.X + i * (cw + tileGap), box.Y, cw, box.Height);
             FigureTile(p, cell, label, value, color, ids[i], v);
+            if (ids[i] == "trend") TileArrow(p, v, cell, value, plan);
             p.Item("head", ids[i], cell);
         }
 
@@ -1491,7 +1616,7 @@ internal sealed class FuelWidget : HudWidget
 
     private static void Grid(HudPainter p, HudView v, RectangleF box, double level, FuelPlan? plan)
     {
-        var u = v.Units;
+        var u = v.FuelUnits;
         var rows = v.Options.Columns("gridRows");
         var cols = v.Options.Columns("gridCols");
         bool finish = false;
@@ -1563,7 +1688,7 @@ internal sealed class FuelWidget : HudWidget
 
     private static void LapsPart(HudPainter p, HudView v, RectangleF box, FuelPlan? plan)
     {
-        var u = v.Units;
+        var u = v.FuelUnits;
         float k = p.Density;
         var laps = v.Race.FuelData.Laps;
         double? average = plan?.PerLap ?? v.Race.FuelPerLap;
@@ -1579,6 +1704,8 @@ internal sealed class FuelWidget : HudWidget
             if (laps[i].FuelUsedLiters > 0) { lo = Math.Min(lo, laps[i].FuelUsedLiters); hi = Math.Max(hi, laps[i].FuelUsedLiters); }
         if (now is > 0 and var nv) { lo = Math.Min(lo, nv); hi = Math.Max(hi, nv); }
         if (hi <= 0) { p.Text("Shows after your first lap", p.Small, p.P.Faint, chart, HAlign.Center, VAlign.Center); return; }
+        double? saveAt = v.Options.Bool("saveLine") && SaveTarget(v, plan, v.Frame.Fuel ?? 0) is { Target: > 0 } st ? st.Target : null;
+        if (saveAt is { } sa) { lo = Math.Min(lo, sa); hi = Math.Max(hi, sa); }
         lo -= Math.Max(hi * 0.02, (hi - lo) * 0.6);
         float gap = 4 * k, bw = (chart.Width - gap * (bars - 1)) / bars;
         var gray = HudPalette.Mix(p.P.Muted, p.PanelColor, 0.25);
@@ -1592,11 +1719,12 @@ internal sealed class FuelWidget : HudWidget
                 float share = (float)Math.Clamp((value - lo) / Math.Max(0.0001, hi - lo), 0.1, 1);
                 var bar = new RectangleF(x, chart.Bottom - chart.Height * share, bw, chart.Height * share);
                 if (current) { p.Glow(bar, p.P.Accent, p.CornerRadius(3)); p.Fill(bar, p.P.Accent, p.CornerRadius(3)); }
-                else p.Fill(bar, p.Solid(gray, 200), p.CornerRadius(3));
+                else p.Fill(bar, p.Solid(saveAt is { } under && value <= under ? HudPalette.Mix(gray, p.P.Good, 0.6) : gray, 200), p.CornerRadius(3));
             }
             string label = current ? "now" : PooledText.Number("L", laps[laps.Count - shown + b].LapNumber);
             p.Text(label, p.Tiny, current ? p.P.AccentText : p.LabelColor, new RectangleF(x - 2 * k, chart.Bottom + 3 * k, bw + 4 * k, th), HAlign.Center, VAlign.Top, false);
         }
+        if (saveAt is { } line) SaveLine(p, chart, (float)Math.Clamp((line - lo) / Math.Max(0.0001, hi - lo), 0.1, 1));
     }
 
     private static void PlanBand(HudPainter p, HudView v, RectangleF band, FuelPlan? plan, int measured)
@@ -1692,7 +1820,7 @@ internal sealed class FuelWidget : HudWidget
     private static void Table(HudPainter p, HudView v, RectangleF r, IReadOnlyList<string> cols, IReadOnlyList<string> rows, int rowsFit,
         float rowH, float headH, double level, FuelPlan? plan)
     {
-        var u = v.Units;
+        var u = v.FuelUnits;
         var data = v.Race.FuelData;
         double? Rate(string col) => col switch
         {
@@ -1772,7 +1900,7 @@ internal sealed class FuelWidget : HudWidget
 
     private static (Color Fill, string Label, string Value) State(HudPainter p, HudView v, FuelPlan? plan, int measured)
     {
-        var u = v.Units;
+        var u = v.FuelUnits;
         var neutral = p.Raised(0.12);
         if (plan is null) return (neutral, "Measuring", measured == 0 ? "After 1 clean lap" : "…");
         if (plan.Reliability is EstimateReliability.Learning or EstimateReliability.Low && plan.LapsToGo is not null)
@@ -1799,7 +1927,7 @@ internal sealed class FuelWidget : HudWidget
     {
         var r = v.Race;
         var f = v.Frame;
-        var u = v.Units;
+        var u = v.FuelUnits;
         switch (id)
         {
             case "level": return (id, "Tank", RaceFormat.Fuel(level, u), null);
@@ -1821,6 +1949,9 @@ internal sealed class FuelWidget : HudWidget
             case "add":
                 return (id, "Add at stop", plan?.Stops is 0 ? "No stop" : plan?.AddAtNextStop is { } add ? RaceFormat.Fuel(add, u) : RaceFormat.Missing, plan?.Stops is 0 ? p.P.GoodText : null);
             case "stops": return (id, "Stops left", plan?.Stops is { } st ? PooledText.Number("", st) : RaceFormat.Missing, null);
+            case "trend":
+                var (trendLabel, trendValue, trendColor) = TrendFigure(p, v, plan);
+                return (id, trendLabel, trendValue, trendColor);
             case "pitexit":
                 var (exit, exitColor) = PitExitValue(p, v);
                 return (id, "Pit exit", exit, exitColor);

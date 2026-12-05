@@ -228,8 +228,8 @@ internal sealed class SessionInfo
             IsSpectator = SessionYaml.Int(d, "IsSpectator") == 1,
             IsPaceCar = SessionYaml.Int(d, "CarIsPaceCar") == 1,
             IsAi = SessionYaml.Int(d, "CarIsAI") == 1,
-            Incidents = SessionYaml.Int(d, "CurDriverIncidentCount"),
-            TeamIncidents = SessionYaml.Int(d, "TeamIncidentCount"),
+            Incidents = SessionYaml.Int(d, "CurDriverIncidentCount") is >= 0 and var own ? own : null,
+            TeamIncidents = SessionYaml.Int(d, "TeamIncidentCount") is >= 0 and var team ? team : null,
         }).Where(d => d.CarIdx >= 0).Select(NameOrCarNumber).ToList();
         ClassNames.Learn(drivers);
         drivers = LabelUnnamedClasses(drivers, ClassNames.Of);

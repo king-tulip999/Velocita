@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using Core.SimRacing.Hud.Editors;
 using Core.SimRacing.Race;
@@ -8,7 +9,7 @@ namespace Core.SimRacing.Hud.Widgets;
 
 internal sealed class TickerStandingsWidget : HudWidget
 {
-    public const string Ticker = "ticker", Around = "around", Classes = "classes";
+    public const string Ticker = "ticker", Around = "around", Classes = "classes", Scroll = "scroll";
     public const double W = 900, H = 40;
     private const int MaxClasses = 8;
     private const double Even = 0.05;
@@ -22,10 +23,17 @@ internal sealed class TickerStandingsWidget : HudWidget
         HudOption.Choice("style", "Style", Ticker,
             new HudChoice(Ticker, "Ticker", "The field left to right with gaps to the leader"),
             new HudChoice(Around, "Around you", "Two places each side of you with the gap and whether it's closing"),
-            new HudChoice(Classes, "Class lines", "One line per class, yours always including you")),
+            new HudChoice(Classes, "Class lines", "One line per class, yours always including you"),
+            new HudChoice(Scroll, "Scrolling ticker", "The strip scrolls through the whole field")),
         HudOption.Bool(TitleRow.Key, TitleRow.Label, false),
-        HudOption.Bool("names", "Driver names", true, "The last name beside each car number"),
+        HudOption.Bool("names", "Driver names", true, "The name beside each car number"),
+        FieldColumns.NameFormat with { Default = "last" },
+        RowLooks.Friends,
+        RowLooks.FriendColor,
         HudOption.Bool("fastest", "Fastest lap mark", true, "A line under the car with the fastest lap"),
+        HudOption.Int("speed", "Scroll speed", 4, 1, 10, help: "1 is slow, 10 is fast"),
+        HudOption.Bool("classDividers", "Class dividers", false, "Multiclass: cars grouped by class, with a gap and the class name between classes"),
+        HudOption.Bool("gapSpacing", "Gap spacing", false, "Cars spaced along the strip by their gap to the car ahead"),
         HudOption.Bool("myLastLap", "Your last lap", true, "Under your place on your card"),
         HudOption.Int("perClass", "Cars per class", 5, 2, 12),
         HudClassFilter.Scope,
@@ -36,6 +44,12 @@ internal sealed class TickerStandingsWidget : HudWidget
     private readonly float[] _widths = new float[TelemetryFrame.MaxCars];
     private readonly bool[] _shown = new bool[TelemetryFrame.MaxCars];
     private readonly int[] _classIds = new int[MaxClasses];
+    private readonly int[] _grouped = new int[TelemetryFrame.MaxCars];
+    private readonly float[] _lead = new float[TelemetryFrame.MaxCars], _span = new float[TelemetryFrame.MaxCars];
+    private readonly bool[] _labelled = new bool[TelemetryFrame.MaxCars];
+    private bool _scrolling, _pulsing;
+
+    public override bool Animating => _scrolling || _pulsing;
 
     public override void Draw(HudPainter p, HudView v)
     {
@@ -55,11 +69,14 @@ internal sealed class TickerStandingsWidget : HudWidget
             p.Text("Standings show once cars are on track", p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center);
             return;
         }
+        _scrolling = false;
+        _pulsing = false;
         switch (v.Options.Choice("style"))
         {
             case Around: DrawAround(p, v, area, standings); break;
             case Classes: DrawClasses(p, v, area, standings); break;
-            default: DrawTicker(p, v, area, standings); break;
+            case Scroll: DrawTicker(p, v, area, standings, true); break;
+            default: DrawTicker(p, v, area, standings, false); break;
         }
     }
 
@@ -98,7 +115,7 @@ internal sealed class TickerStandingsWidget : HudWidget
         return n;
     }
 
-    private void DrawTicker(HudPainter p, HudView v, RectangleF area, IReadOnlyList<StandingRow> standings)
+    private void DrawTicker(HudPainter p, HudView v, RectangleF area, IReadOnlyList<StandingRow> standings, bool scroll)
     {
         float d = p.Density, gap = 0, pad = 9 * d, bar = 3 * d;
         var f = v.Frame;
@@ -110,6 +127,7 @@ internal sealed class TickerStandingsWidget : HudWidget
         p.Need(p.Bounds.Width, p.LineHeight(posFont) + 4 * d + p.Bounds.Height - area.Height);
 
         _names = v.Options.Bool("names");
+        _nameFormat = v.Options.Choice(FieldColumns.NameFormat.Key);
         int fastestCar = v.Options.Bool("fastest") ? FieldOrder.FastestLap(f, byClass ? f.Session.Player?.ClassId : null)?.Car ?? -1 : -1;
         int leaderRow = n > 0 ? standings[_rows[0]].CarIdx : -1;
         int leaderLap = leaderRow >= 0 ? Math.Max(f.CarLap[leaderRow], f.CarLapCompleted[leaderRow]) : 0;
@@ -137,13 +155,38 @@ internal sealed class TickerStandingsWidget : HudWidget
         float all = 0;
         _posW = p.Measure(n >= 10 ? PosSamples[1] : PosSamples[0], posFont);
         _gapW = Math.Max(p.Widest(GapSamples, font), p.Measure("PIT", p.Label) + 10 * d);
+        bool dividers = v.Options.Bool("classDividers") && GroupByClass(v, standings, n);
+        bool spacing = v.Options.Bool("gapSpacing");
+        bool classGaps = dividers || ClassGap(v, byClass);
+        float labelGap = 6 * d;
+        double seconds = 0;
+        float labels = 0;
         for (int k = 0; k < n; k++)
         {
             var r = standings[_rows[k]];
             if (r.CarIdx == f.PlayerCarIdx) me = k;
             _widths[k] = ItemWidth(p, v, r, font, bold, posFont, byClass, pad, bar);
             _shown[k] = false;
+            int cls = FieldOrder.ClassOf(f, r.CarIdx);
+            _labelled[k] = dividers && (k == 0 || FieldOrder.ClassOf(f, standings[_rows[k - 1]].CarIdx) != cls);
+            _lead[k] = _labelled[k] ? LabelWidth(p, f, cls) + labelGap : 0;
+            labels += _lead[k];
+            if (spacing && k > 0 && !_labelled[k]) seconds += Apart(standings[_rows[k - 1]], r, classGaps, out int laps) is { } s && laps == 0 ? Math.Min(StripSpacing.Cap, s) : laps > 0 ? StripSpacing.Cap : 0;
             all += _widths[k] + (k > 0 ? gap : 0);
+        }
+        float perSecond = !spacing ? 0 : all + labels <= room ? StripSpacing.PerSecond(room, all + labels, seconds, 14 * d) : 2.5f * d;
+        all = 0;
+        for (int k = 0; k < n; k++)
+        {
+            if (spacing && k > 0 && !_labelled[k])
+                _lead[k] += StripSpacing.Lead(Apart(standings[_rows[k - 1]], standings[_rows[k]], classGaps, out int laps), laps, perSecond);
+            _span[k] = _widths[k] + _lead[k];
+            all += _span[k] + (k > 0 ? gap : 0);
+        }
+        if (scroll && all > room && n > 0)
+        {
+            DrawScrolling(p, v, standings, n, boxes[1], area, font, bold, posFont, byClass, pad, bar, fastestCar);
+            return;
         }
         if (all <= room)
         {
@@ -161,23 +204,108 @@ internal sealed class TickerStandingsWidget : HudWidget
                 for (int dot = 0; dot < 3; dot++) p.Dot(cx + dot * 3 * d, area.Y + area.Height / 2, 1 * d, p.P.Faint);
                 x += 12 * d;
             }
-            else if (!first) p.Divider(x, area.Y + 4 * d, area.Bottom - 4 * d);
+            else if (!first && _lead[k] <= 0) p.Divider(x, area.Y + 4 * d, area.Bottom - 4 * d);
             first = false;
+            x = Lead(p, v, standings, k, x, area);
             var r = standings[_rows[k]];
             DrawItem(p, v, r, new RectangleF(x, area.Y, _widths[k], area.Height), font, bold, posFont, byClass, pad, bar, r.CarIdx == fastestCar);
             x += _widths[k] + gap;
         }
     }
 
+    private void DrawScrolling(HudPainter p, HudView v, IReadOnlyList<StandingRow> standings, int n, RectangleF strip, RectangleF area, Font font, Font bold, Font posFont, bool byClass, float pad, float bar, int fastestCar)
+    {
+        float d = p.Density, loop = MathF.Round(28 * d);
+        float total = loop;
+        for (int k = 0; k < n; k++) total += _span[k];
+        _scrolling = true;
+        float speed = 15 * d * Math.Clamp(v.Options.Int("speed"), 1, 10);
+        float offset = (float)(Environment.TickCount64 * (double)speed / 1000 % total);
+        var state = p.G.Save();
+        p.G.SetClip(strip, CombineMode.Intersect);
+        (_clipLeft, _clipRight) = (strip.X, strip.Right);
+        float x = strip.X - offset;
+        int at = 0;
+        for (int guard = 0; x < strip.Right && guard < n * 3 + 3; guard++)
+        {
+            if (at == n)
+            {
+                float cx = x + loop / 2;
+                p.Dot(cx, area.Y + area.Height / 2, 2 * d, p.P.Accent);
+                x += loop;
+                at = 0;
+                continue;
+            }
+            if (x + _span[at] > strip.X)
+            {
+                if (at > 0 && _lead[at] <= 0) p.Divider(x, area.Y + 4 * d, area.Bottom - 4 * d);
+                float ix = Lead(p, v, standings, at, x, area);
+                var r = standings[_rows[at]];
+                DrawItem(p, v, r, new RectangleF(ix, area.Y, _widths[at], area.Height), font, bold, posFont, byClass, pad, bar, r.CarIdx == fastestCar);
+            }
+            x += _span[at];
+            at++;
+        }
+        p.G.Restore(state);
+        (_clipLeft, _clipRight) = (float.NegativeInfinity, float.PositiveInfinity);
+    }
+
+    private float Lead(HudPainter p, HudView v, IReadOnlyList<StandingRow> standings, int k, float x, RectangleF area)
+    {
+        float lead = _lead[k];
+        if (lead <= 0) return x;
+        float d = p.Density;
+        var f = v.Frame;
+        float mid = area.Y + area.Height / 2;
+        if (_labelled[k])
+        {
+            int cls = FieldOrder.ClassOf(f, standings[_rows[k]].CarIdx);
+            float lw = LabelWidth(p, f, cls), lh = p.LineHeight(p.Label) + 4 * d;
+            if (Inside(x + 3 * d, x + lw)) p.Pill(new RectangleF(x + 3 * d, mid - lh / 2, lw - 3 * d, lh), ClassLabel(f, cls), p.ClassColor(f.Session, cls), p.Label);
+        }
+        else if (lead > 10 * d)
+            p.Line(x + 4 * d, mid, x + lead - 4 * d, mid, HudPalette.Alpha(p.P.LineStrong, 110), 1);
+        return x + lead;
+    }
+
+    private float LabelWidth(HudPainter p, TelemetryFrame f, int cls) => p.Measure(ClassLabel(f, cls), p.Label) + 15 * p.Density;
+
+    private static double? Apart(StandingRow ahead, StandingRow r, bool byClass, out int laps)
+    {
+        laps = Math.Max(0, byClass ? r.ClassLapsDown - ahead.ClassLapsDown : r.LapsDown - ahead.LapsDown);
+        double? a = byClass ? (ahead.ClassPosition == 1 ? 0 : ahead.GapToClassLeader) : ahead.Position == 1 ? 0 : ahead.GapToLeader;
+        double? b = byClass ? r.GapToClassLeader : r.GapToLeader;
+        return a is { } x && b is { } y ? Math.Max(0, y - x) : null;
+    }
+
+    private bool GroupByClass(HudView v, IReadOnlyList<StandingRow> standings, int n)
+    {
+        var f = v.Frame;
+        int count = 0;
+        for (int k = 0; k < n; k++)
+        {
+            int cls = FieldOrder.ClassOf(f, standings[_rows[k]].CarIdx);
+            if (Array.IndexOf(_classIds, cls, 0, count) < 0 && count < MaxClasses) _classIds[count++] = cls;
+        }
+        if (count < 2) return false;
+        int m = 0;
+        for (int c = 0; c < count; c++)
+            for (int k = 0; k < n; k++)
+                if (FieldOrder.ClassOf(f, standings[_rows[k]].CarIdx) == _classIds[c]) _grouped[m++] = _rows[k];
+        if (m < n) return false;
+        Array.Copy(_grouped, _rows, m);
+        return true;
+    }
+
     private void Window(int n, int me, float room, float gap, float split)
     {
-        float used = _widths[0];
+        float used = _span[0];
         int centre = Math.Max(1, me);
         if (centre >= n || used > room) { if (used <= room) _shown[0] = true; return; }
-        float first = _widths[centre] + gap + (centre > 1 ? split : 0);
+        float first = _span[centre] + gap + (centre > 1 ? split : 0);
         if (used + first > room)
         {
-            if (me > 0 && _widths[me] <= room) _shown[me] = true;
+            if (me > 0 && _span[me] <= room) _shown[me] = true;
             else _shown[0] = true;
             return;
         }
@@ -189,15 +317,15 @@ internal sealed class TickerStandingsWidget : HudWidget
         while (grew)
         {
             grew = false;
-            if (hi + 1 < n && used + _widths[hi + 1] + gap <= room)
+            if (hi + 1 < n && used + _span[hi + 1] + gap <= room)
             {
-                used += _widths[++hi] + gap;
+                used += _span[++hi] + gap;
                 _shown[hi] = true;
                 grew = true;
             }
             if (lo > 1)
             {
-                float extra = _widths[lo - 1] + gap - (lo - 1 == 1 ? split : 0);
+                float extra = _span[lo - 1] + gap - (lo - 1 == 1 ? split : 0);
                 if (used + extra <= room)
                 {
                     used += extra;
@@ -209,9 +337,17 @@ internal sealed class TickerStandingsWidget : HudWidget
     }
 
     private bool _names = true;
+    private string _nameFormat = "last";
 
     private string ItemName(HudPainter p, TelemetryFrame f, int car) =>
-        car == f.PlayerCarIdx ? "You" : _names && Strips.Short(f, car) is { Length: > 0 } last ? PooledText.Concat(Number(f, car), " ", last) : Number(f, car);
+        car == f.PlayerCarIdx ? "You" : _names && ShownName(f, car) is { Length: > 0 } last ? PooledText.Concat(Number(f, car), " ", last) : Number(f, car);
+
+    private string ShownName(TelemetryFrame f, int car) =>
+        _nameFormat == "last" ? Strips.Short(f, car) : f.Session.ByCar.TryGetValue(car, out var d) && d.Name.Length > 0 ? RaceFormat.Name(d.Name, _nameFormat) : "";
+
+    private static Color? FriendInk(HudPainter p, HudView v, int car) =>
+        car != v.Frame.PlayerCarIdx && RowLooks.On(v, RowLooks.Friends) && v.Frame.Session.ByCar.TryGetValue(car, out var d) && RowLooks.IsFriend(v.Settings.Friends, d.CarNumber, d.Name)
+            ? RowLooks.Picked(p, v, RowLooks.FriendColor) ?? (p.P.Night ? p.P.Accent : p.P.GoodText) : null;
 
     private float ItemWidth(HudPainter p, HudView v, StandingRow r, Font font, Font bold, Font posFont, bool byClass, float pad, float bar)
     {
@@ -240,7 +376,7 @@ internal sealed class TickerStandingsWidget : HudWidget
         float x = box.X + pad;
         string pos = PooledText.Number("", Math.Max(0, Pos(r, byClass)));
         float pw = Math.Max(_posW, p.Measure(pos, posFont));
-        p.Text(pos, posFont, ink, new RectangleF(x, box.Y, pw + 1, box.Height), HAlign.Right, VAlign.Center, false);
+        if (Inside(x + pw - p.Measure(pos, posFont), x + pw)) p.Text(pos, posFont, ink, new RectangleF(x, box.Y, pw + 1, box.Height), HAlign.Right, VAlign.Center, false);
         x += pw + 7 * d;
         float lh = p.LineHeight(font);
         p.Fill(new RectangleF(x, box.Y + (box.Height - lh) / 2 + 1, bar, lh - 2), ClassColor(p, f, r.CarIdx), bar / 2);
@@ -248,20 +384,25 @@ internal sealed class TickerStandingsWidget : HudWidget
         string name = ItemName(p, f, r.CarIdx);
         float nw = p.Measure(name, me ? bold : font);
         float tailW = f.CarOnPitRoad[r.CarIdx] ? _gapW : Math.Max(_gapW, p.Measure(GapText(p, v, r, ClassGap(v, byClass)), font));
-        p.Text(name, me ? bold : font, me ? p.P.PlayerText : p.P.Text, new RectangleF(x, box.Y, Math.Max(0, Math.Min(nw + 2, box.Right - pad - tailW - x)), box.Height), HAlign.Left, VAlign.Center);
+        float nameW = Math.Max(0, Math.Min(nw + 2, box.Right - pad - tailW - x));
+        if (Inside(x, x + nameW)) p.Text(name, me ? bold : font, me ? p.P.PlayerText : FriendInk(p, v, r.CarIdx) ?? p.P.Text, new RectangleF(x, box.Y, nameW, box.Height), HAlign.Left, VAlign.Center);
         var tail = new RectangleF(box.Right - pad - tailW, box.Y, tailW, box.Height);
         if (fastest) p.Fill(new RectangleF(box.X + 2 * d, box.Bottom - 2 * d, box.Width - 4 * d, 2 * d), p.P.Fastest);
         if (f.CarOnPitRoad[r.CarIdx])
         {
             float cw = p.Measure("PIT", p.Label) + 10 * d, ch = p.LineHeight(p.Label) + 3 * d;
-            HudTable.Tag(p, new RectangleF(tail.Right - cw, box.Y + (box.Height - ch) / 2, cw, ch), "PIT", p.P.Heading, HudPalette.On(p.P.Heading));
+            if (Inside(tail.Right - cw, tail.Right)) HudTable.Tag(p, new RectangleF(tail.Right - cw, box.Y + (box.Height - ch) / 2, cw, ch), "PIT", p.P.Heading, HudPalette.On(p.P.Heading));
             return;
         }
         string gap = GapText(p, v, r, ClassGap(v, byClass));
         bool leader = (ClassGap(v, byClass) ? r.ClassPosition : r.Position) == 1;
         var c = me ? p.P.PlayerText : leader ? p.P.Faint : p.P.Muted;
-        p.Text(gap, font, c, tail, HAlign.Right, VAlign.Center, false);
+        if (Inside(tail.Right - p.Measure(gap, font), tail.Right)) p.Text(gap, font, c, tail, HAlign.Right, VAlign.Center, false);
     }
+
+    private float _clipLeft = float.NegativeInfinity, _clipRight = float.PositiveInfinity;
+
+    private bool Inside(float left, float right) => left >= _clipLeft - 0.5f && right <= _clipRight + 0.5f;
 
     private void DrawAround(HudPainter p, HudView v, RectangleF area, IReadOnlyList<StandingRow> standings)
     {
@@ -449,7 +590,11 @@ internal sealed class TickerStandingsWidget : HudWidget
             var r = standings[_rows[k]];
             bool isMe = k == me;
             var box = new RectangleF(x, line.Y, _widths[k], line.Height);
-            if (isMe) p.YouRow(box);
+            if (isMe)
+            {
+                p.YouRow(box);
+                if (p.IsPreview && !p.ReducedMotion) YouPulse(p, v, box);
+            }
             else p.Tile(box);
             string pos = PooledText.Number("", Math.Max(0, r.ClassPosition));
             float pw = p.Measure(pos, bold);
@@ -460,6 +605,16 @@ internal sealed class TickerStandingsWidget : HudWidget
         int hidden = n - shown;
         if (hidden > 0) p.Text(PooledText.Number("+", hidden, " more"), font, p.P.Faint, new RectangleF(x + 3 * d, line.Y, Math.Max(0, boxes[1].Right - x - 3 * d), line.Height), HAlign.Left, VAlign.Center);
     }
+
+    private void YouPulse(HudPainter p, HudView v, RectangleF box)
+    {
+        _pulsing = true;
+        float wave = (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * (v.Now % PulsePeriod) / PulsePeriod));
+        int alpha = (int)MathF.Round(wave * 90 / 6) * 6;
+        if (alpha > 0) p.Fill(box, HudPalette.Alpha(p.P.Player, alpha));
+    }
+
+    private const double PulsePeriod = 1.8;
 
     private float Sum(int count, float gap)
     {

@@ -82,7 +82,7 @@ internal static class HudChannels
         new("spread5", "Consistency (± last 5 clean laps)", ChannelKind.History, ChannelUnit.Seconds, v => LapMath.Stats(v.Race.Laps.Laps, 5) is { Count: >= 3 } s ? s.Spread / 2 : null, 2),
         new("offTracks", "Off-tracks", ChannelKind.History, ChannelUnit.Count, v => v.Frame.Status == SimStatus.Connected ? v.Race.TrackLimits.Count : null, 0),
         new("irChange", "iRating gain / loss (est.)", ChannelKind.Calculated, ChannelUnit.None, v => v.Race.IRatingChangeOf(v.Frame.PlayerCarIdx) is { } c ? Math.Round(c) : null, 0),
-        new("trackTrend", "Track temperature change (10 min)", ChannelKind.Calculated, ChannelUnit.None, v => v.Race.Weather.TrackPerWindow is { } t ? (v.Units == HudUnits.Imperial ? t * 9 / 5 : t) : null, 1),
+        new("trackTrend", "Track temperature change (10 min)", ChannelKind.Calculated, ChannelUnit.None, v => v.Race.Weather.TrackPerWindow is { } t ? (v.TempUnits == HudUnits.Imperial ? t * 9 / 5 : t) : null, 1),
         new("pitsOpen", "Pits open", ChannelKind.Live, ChannelUnit.None, v => v.Frame.RawValue("PitsOpen"), 0) { Text = x => x > 0 ? "Open" : "Closed" },
         new("pitLimiter", "Pit limiter", ChannelKind.Live, ChannelUnit.None, v => v.Frame.RawValue("dcPitSpeedLimiterToggle"), 0) { Text = x => x > 0 ? "On" : "Off" },
         new("tireSetsLeft", "Tire sets left", ChannelKind.Live, ChannelUnit.Count, v => v.Frame.RawValue("TireSetsAvailable"), 0) { Text = Sets },
@@ -141,10 +141,10 @@ internal static class HudChannels
     {
         double? raw = v.Frame.Status == SimStatus.Connected ? channel.Read(v) : null;
         if (raw is not { } r) return RaceFormat.Missing;
-        double x = Convert(r, channel.Unit, v.Units);
+        double x = Convert(r, channel.Unit, UnitsFor(channel.Unit, v));
         if (channel.Text is { } named) return named(x);
         if (channel.Unit == ChannelUnit.LapTime) return channel.Id is "timeLeft" or "stint" ? RaceFormat.Clock(x) : RaceFormat.LapTime(x);
-        string unit = withUnit ? UnitText(channel.Unit, v.Units) : "";
+        string unit = withUnit ? UnitText(channel.Unit, UnitsFor(channel.Unit, v)) : "";
         string suffix = unit.Length == 0 ? "" : unit is "%" or "°" or "°C" or "°F" ? unit : " " + unit;
         return PooledText.Number("", x, DecimalFormats[Math.Clamp(decimals ?? channel.Decimals, 0, 4)], System.Globalization.CultureInfo.InvariantCulture, suffix);
     }
@@ -160,6 +160,15 @@ internal static class HudChannels
         foreach (var r in rows) if (!r.IsPlayer) return r.Gap is { } g ? Math.Abs(g) : null;
         return null;
     }
+
+    public static HudUnits UnitsFor(ChannelUnit unit, HudView v) => unit switch
+    {
+        ChannelUnit.Speed => v.PlainSpeedUnits,
+        ChannelUnit.Temp => v.TempUnits,
+        ChannelUnit.Pressure => v.PressureUnits,
+        ChannelUnit.Fuel => v.FuelUnits,
+        _ => v.Units,
+    };
 
     public static double Convert(double value, ChannelUnit unit, HudUnits u) => unit switch
     {

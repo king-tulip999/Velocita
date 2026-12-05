@@ -87,7 +87,7 @@ internal sealed class MapMarks : IDisposable
 
     public static void Pulse(HudPainter p, float x, float y, float r, Color c, double now)
     {
-        if (p.ReducedMotion || p.IsPreview) return;
+        if (p.NoFlash) return;
         float ph = (float)(now % 1.4 / 1.4);
         int alpha = (int)(180 * (1 - ph)) / 12 * 12;
         if (alpha <= 0) return;

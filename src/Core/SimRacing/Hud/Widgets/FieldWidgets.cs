@@ -31,13 +31,17 @@ internal sealed record Column(string Id, string Header, string Template, HAlign 
 
     public Func<int, string?>? PitTag { get; init; }
 
+    public Func<int, float>? PitTagShown { get; init; }
+
+    public Func<int, int>? Moved { get; init; }
+
     public Func<int, DriverEntry?>? InlineBadge { get; init; }
 
     public string BadgeFormat { get; init; } = "both";
 
     public float Extra { get; init; }
 
-    public bool HasTags => PitTag is not null || InlineBadge is not null || (Flex && TierTag is not null);
+    public bool HasTags => PitTag is not null || Moved is not null || InlineBadge is not null || (Flex && TierTag is not null);
 }
 
 internal readonly record struct RowStyle(bool PositionBlock = true)
@@ -92,8 +96,12 @@ internal static class HudTable
 
     public const string FastestMark = "FL";
 
-    public static float FastestRoom(HudPainter p, HudView v, float rowScale) =>
-        v.Def.Option("marks") is not null && v.Options.Bool("marks") ? p.LineHeight(p.Body) * rowScale * p.Density + 2 : 0;
+    public static float FastestRoom(HudPainter p, HudView v, float rowScale)
+    {
+        bool On(string key) => v.Def.Option(key) is not null && v.Options.Bool(key);
+        int n = (On("marks") ? 1 : 0) + (On("flagMarks") ? 1 : 0);
+        return n * (p.LineHeight(p.Body) * rowScale * p.Density + 2);
+    }
 
     private const float BlockPad = 10;
 
@@ -208,7 +216,10 @@ internal static class HudTable
 
     public static Font BigOf(HudPainter p, Font font) => ReferenceEquals(font, p.Body) ? p.Font(16f, true) : p.BoldOf(font);
 
-    private static Font TemplateFont(HudPainter p, Column c, Font font) => c.Big ? BigOf(p, font) : IsPosition(c) ? Bold(p, font) : font;
+    private static Font BigCell(HudPainter p, Font font) =>
+        ReferenceEquals(font, p.Body) || ReferenceEquals(font, p.Bold) || ReferenceEquals(font, p.Font(RowLooks.BigSize, true)) ? p.Font(16f, true) : p.BoldOf(font);
+
+    private static Font TemplateFont(HudPainter p, Column c, Font font) => c.Big ? BigCell(p, font) : IsPosition(c) ? Bold(p, font) : font;
 
     public static void ClassFill(HudPainter p, RectangleF row, Color classColor, bool dim) =>
         p.Fill(row, p.Solid(HudPalette.Deep(classColor, (dim ? 0.16f : 0.24f) * p.P.ClassRowDepth), 235));
@@ -257,7 +268,7 @@ internal static class HudTable
         {
             p.YouRow(row);
         }
-        else if (alternate) p.Fill(row, HudPalette.Alpha(pal.Heading, 7));
+        else if (alternate) p.Fill(row, TableLooks.AlternateFill ?? HudPalette.Alpha(pal.Heading, 7));
         var stripe = new RectangleF(row.X, row.Y, ClassEdge + 1, row.Height);
         if (classStripe) p.Fill(stripe, dim ? HudPalette.Alpha(classColor, 150) : classColor);
         if (emphasis == 1 && p.Terminal)
@@ -327,14 +338,17 @@ internal static class HudTable
             {
                 _marks.Clear();
                 marks(car, _marks);
-                bool fastest = false;
-                Color fastFill = default, fastFore = default;
-                foreach (var (text, tagFill, fore, _) in _marks)
-                    if (text == FastestMark) { fastest = true; fastFill = tagFill; fastFore = fore; }
-                float side = row.Height - 2;
-                if (fastest)
+                float side = row.Height - 2, mx = p.Bounds.Right + 3;
+                foreach (var (text, fastFill, fastFore, kind) in _marks)
                 {
-                    var outside = new RectangleF(p.Bounds.Right + 3, row.Y + 1, side, side);
+                    var outside = new RectangleF(mx, row.Y + 1, side, side);
+                    mx += side + 2;
+                    if (kind != FlagKind.None)
+                    {
+                        HudFlags.Draw(p, RectangleF.Inflate(outside, 0, -1), kind);
+                        continue;
+                    }
+                    if (text != FastestMark) continue;
                     if (p.Terminal)
                     {
                         var ink = dim ? HudPalette.Alpha(fastFill, 150) : fastFill;
@@ -361,7 +375,7 @@ internal static class HudTable
                         : new RectangleF(box.X + side + 5, box.Y, box.Width - side - 5, box.Height);
                 }
             }
-            var cellFont = cell.Bold ? col.Big ? BigOf(p, font) : bold : font;
+            var cellFont = cell.Bold ? col.Big ? BigCell(p, font) : bold : font;
             string shown = cell.Text;
             if (col.Flex && col.HasTags)
             {
@@ -383,7 +397,8 @@ internal static class HudTable
         public string Text;
         public Color Fill, Fore;
         public DriverEntry? Badge;
-        public float Width;
+        public float Width, Shown;
+        public int Moved;
     }
 
     [ThreadStatic] private static NameTag[]? _nameTags;
@@ -409,16 +424,23 @@ internal static class HudTable
     private static void Name(HudPainter p, Column col, int car, RectangleF box, string shown, Font font, Color ink, bool dim)
     {
         var pal = p.P;
-        var tags = _nameTags ??= new NameTag[5];
+        var tags = _nameTags ??= new NameTag[6];
         int n = 0;
-        void Add(string text, Color fill, Color fore, DriverEntry? badge = null) =>
-            tags[n++] = new NameTag { Text = text, Fill = fill, Fore = fore, Badge = badge, Width = badge is { } b ? BadgeWidth(p, b.License, b.IRating, col.BadgeFormat) : TagWidth(p, text) };
+        void Add(string text, Color fill, Color fore, DriverEntry? badge = null, float shown = 1, int moved = 0) =>
+            tags[n++] = new NameTag { Text = text, Fill = fill, Fore = fore, Badge = badge, Shown = shown, Moved = moved,
+                Width = badge is { } b ? BadgeWidth(p, b.License, b.IRating, col.BadgeFormat) : moved != 0 ? MovedWidth(p, text) : TagWidth(p, text) };
         if (col.TierTag?.Invoke(car) is { } tier and not (LeagueTier.None or LeagueTier.Unrated))
         {
             var (tf, tt) = TierColors(p, tier, dim);
             Add(ProAm.Short(tier), tf, tt);
         }
-        if (col.PitTag?.Invoke(car) is { Length: > 0 } pit) Add(pit, HudPalette.Alpha(pal.Heading, dim ? 170 : 225), HudPalette.On(pal.Heading));
+        if (col.Moved?.Invoke(car) is { } moved && moved != 0)
+        {
+            var (mf, mt) = pal.Night ? (HudPalette.Alpha(pal.Accent, dim ? 30 : 55), pal.AccentText)
+                : moved > 0 ? (HudPalette.Alpha(pal.Good, dim ? 40 : 70), pal.GoodText) : (HudPalette.Alpha(pal.Danger, dim ? 40 : 70), pal.DangerText);
+            Add(PooledText.Number("", Math.Abs(moved)), mf, dim ? HudPalette.Alpha(mt, 150) : mt, moved: moved);
+        }
+        if (col.PitTag?.Invoke(car) is { Length: > 0 } pit) Add(pit, HudPalette.Alpha(pal.Heading, dim ? 170 : 225), HudPalette.On(pal.Heading), shown: col.PitTagShown?.Invoke(car) ?? 1);
         if (col.InlineBadge?.Invoke(car) is { } driver && (driver.License.Length > 0 || driver.IRating is > 0)) Add("", default, default, driver);
         float nameW = p.Measure(shown, font);
         float tagsW = 0;
@@ -449,9 +471,27 @@ internal static class HudTable
             var t = tags[i];
             var r = new RectangleF(MathF.Round(x), MathF.Round(ty), t.Width, th);
             if (t.Badge is { } d) Badge(p, new RectangleF(r.X, box.Y, t.Width, box.Height), d.License, d.IRating, col.BadgeFormat, dim, false, false, true);
+            else if (t.Moved != 0) MovedTag(p, r, t.Text, t.Moved > 0, t.Fill, t.Fore);
+            else if (t.Shown < 1)
+            {
+                float slid = (1 - t.Shown) * 10 * p.Density;
+                Tag(p, new RectangleF(r.X + slid, r.Y, r.Width, r.Height), t.Text, HudPalette.Alpha(t.Fill, (int)(t.Fill.A * t.Shown)), HudPalette.Alpha(t.Fore, (int)(t.Fore.A * t.Shown)));
+            }
             else Tag(p, r, t.Text, t.Fill, t.Fore);
             x += t.Width + TagGap;
         }
+    }
+
+    private static float MovedWidth(HudPainter p, string text) => p.Measure(text, p.Label) + TagPad + p.LineHeight(p.Label) * 0.7f + 2;
+
+    private static void MovedTag(HudPainter p, RectangleF tag, string text, bool up, Color fill, Color fore)
+    {
+        if (p.Terminal) p.Outline(tag, fore);
+        else p.Fill(tag, fill, p.CornerRadius(Math.Min(4, tag.Height / 2)));
+        float side = MathF.Round(tag.Height * 0.46f);
+        var arrow = new RectangleF(tag.X + TagPad / 2, tag.Y + (tag.Height - side) / 2, side, side);
+        RowLooks.Arrow(p, arrow, up, fore);
+        p.Text(text, p.Label, fore, RectangleF.FromLTRB(arrow.Right + 1, tag.Y, tag.Right - TagPad / 2 + 2, tag.Bottom), HAlign.Center, VAlign.Center, false);
     }
 
     public static Color? MedalColor(LeagueTier tier) => tier switch
@@ -576,17 +616,24 @@ internal static class HudTable
         }
     }
 
-    public static void FlagEdge(HudPainter p, TelemetryFrame f, float width)
+    public static RectangleF ColumnBox(List<(Column Col, float Width)> cols, RectangleF row, string id)
     {
-        var flags = f.Flags;
-        Color? c = (flags & RaceFlags.Red) != 0 ? HudPalette.FlagRed
-            : (flags & (RaceFlags.Yellow | RaceFlags.YellowWaving | RaceFlags.Caution | RaceFlags.CautionWaving)) != 0 ? HudPalette.FlagYellow
-            : (flags & RaceFlags.Blue) != 0 ? HudPalette.FlagBlue
-            : (flags & (RaceFlags.Checkered | RaceFlags.White)) != 0 ? HudPalette.FlagWhite
-            : null;
-        if (c is not { } color) return;
-        var b = p.Bounds;
-        p.Outline(new RectangleF(b.X + width / 2, b.Y + width / 2, b.Width - width, b.Height - width), color, width, p.CornerRadius(4));
+        float x = row.X;
+        int start = 0;
+        if (cols.Count > 0 && IsPosition(cols[0].Col))
+        {
+            if (cols[0].Col.Id == id) return new RectangleF(x, row.Y, cols[0].Width + BlockPad, row.Height);
+            x += cols[0].Width + BlockPad;
+            start = 1;
+        }
+        x += StripeLead;
+        for (int i = start; i < cols.Count; i++)
+        {
+            var (col, w) = cols[i];
+            if (col.Id == id) return new RectangleF(x - Gap / 2, row.Y, w + Gap, row.Height);
+            x += w + Gap;
+        }
+        return RectangleF.Empty;
     }
 
     public static void Track(HudPainter p, List<(Column Col, float Width)> cols, RectangleF table, string key = "columns")
@@ -601,9 +648,18 @@ internal static class HudTable
             start = 1;
         }
         x += StripeLead;
+        float lead = 0;
         for (int i = start; i < cols.Count; i++)
         {
             var (col, w) = cols[i];
+            if (col.Id == RelativeWidget.GapBar) { lead = w + Gap; x += lead; continue; }
+            if (lead > 0)
+            {
+                p.Item(key, col.Id, new RectangleF(x - lead - Gap / 2, table.Y, w + lead + Gap, table.Height));
+                lead = 0;
+                x += w + Gap;
+                continue;
+            }
             if (col.InlineBadge is not null && w > col.Extra * 2)
             {
                 p.Item(key, col.Id, new RectangleF(x - Gap / 2, table.Y, w - col.Extra, table.Height));
@@ -624,7 +680,6 @@ internal static class FieldColumns
     public static readonly HudChoice Name = new("name", "Driver");
     public static readonly HudChoice Team = new("team", "Team");
     public static readonly HudChoice Logo = new("logo", "Car logo", "The maker of each car");
-    public static readonly HudChoice Flag = new("flag", "Flags", "A driver's black, repair (meatball), disqualified or blue flag");
     public static readonly HudChoice IRatingChange = new("irchange", "iRating gain / loss (est.)", "Races: what each driver would gain or lose if it finished in this order (an estimate of iRacing's rating)");
     public static readonly HudChoice Last = new("last", "Last lap");
     public static readonly HudChoice Best = new("best", "Best lap");
@@ -638,10 +693,12 @@ internal static class FieldColumns
     public static readonly HudChoice Badge = new("badge", "License and iRating badge", "The license class and safety rating, the iRating beside it");
     public static readonly HudChoice AvgLap = new("avglap", "Average lap", "Of a driver's last few laps (Laps in the average)");
     public static readonly HudChoice LapsDone = new("lapsdone", "Laps completed");
+    public static readonly HudChoice IRatingYou = new("iryou", "Your iRating there (guess)", "Races: roughly what you'd gain or lose finishing in that car's place, worked out from the iRatings in your class");
+    public static readonly HudChoice Pitted = new("pitted", "Pitted this cycle", "Stopped: the car has made as many stops as anyone in its class. To go: it still has a stop to make");
     public static readonly HudChoice Tire = new("tire", "Tires", "The compound a car is on: S soft, M medium, H hard, D dry, W wet. Named for cars of your model; other cars show D or W");
 
     public static readonly HudOption NameFormat = HudOption.Choice("nameFormat", "Names", "full",
-        new HudChoice("full", "Full name"), new HudChoice("initial", "First initial and last name"), new HudChoice("last", "Last name only"), new HudChoice("first", "First name and last initial"));
+        new HudChoice("full", "Full name"), new HudChoice("initial", "First initial and last name"), new HudChoice("last", "Last name only"), new HudChoice("first", "First name and last initial"), new HudChoice("code", "3-letter code", "The first three letters of the last name, like a TV graphic"));
     public static readonly HudOption NoDigits = HudOption.Bool("noDigits", "No numbers in names", false, "Some drivers have a number after their name (“Chris Walker2”)");
     public static readonly HudOption TimeFormat = HudOption.Choice("timeFormat", "Lap times", "full",
         new HudChoice("full", "1:42.123"), new HudChoice("mixed", "1:42.1"), new HudChoice("minutes", "1:42"),
@@ -654,16 +711,15 @@ internal static class FieldColumns
     public static readonly HudOption PitTime = HudOption.Bool("pitTime", "Time in the pit lane", true, "Seconds in the pit lane beside PIT, counting while a car is in it");
     public static readonly HudOption LastLaps = HudOption.Int("lastLaps", "Last laps shown", 1, 1, RaceState.RecentLapCount,
         help: "With the Last lap column: 2 or 3 also show the laps before it, to its left");
+    public static readonly HudOption LastVsMine = HudOption.Bool("lastVsMine", "Last lap vs yours", false, "Last lap column: green when slower than your last lap, red when faster");
     public static readonly HudOption AvgLaps = HudOption.Int("avgLaps", "Laps in the average", 5, 3, 10);
     public static readonly HudOption PositionBlock = HudOption.Bool("posBlock", "Your position on a colored block", true);
-    public static readonly HudOption FlagEdgeOption = HudOption.Bool("flagEdge", "Flag color around the widget", false, "A border in the color of a yellow, red, blue, white or checkered flag while it's out");
-    public static readonly HudOption FlagWidth = HudOption.Int("flagWidth", "Flag border width", 4, 1, 10, "px");
 
     public static readonly HudOption ProAmOption = HudOption.Bool("proAm", "PRO / AM", true,
         "Names starting with PRO: a tag instead, and PRO and AM split like classes. Only in classes with PRO drivers");
 
     public static readonly HudOption MedalOption = HudOption.Bool("medals", "Gold / Silver / Bronze", true,
-        "Names starting with [G], [S] or [B]: a tag instead, and each split like a class. Only in classes with tagged drivers");
+        "Names starting with [G], [S] or [B]: a tag instead, and each split like a class. Only in classes with tagged drivers. In a class with both, this one is used instead of PRO / AM");
 
     public static TierModes Modes(HudView v)
     {
@@ -691,16 +747,19 @@ internal static class FieldColumns
 
     public static readonly HudOption ClassBorderOption = HudOption.Bool("classBorder", "Class outlines", false, "Multiclass: an outline in the class color around each class");
 
+    public static readonly HudOption ClassNamesOption = HudOption.Bool("classNames", "Class-colored names", false, "Multiclass: driver names and car numbers in their class color");
+
     public static readonly HudOption[] Shared =
     {
         NameFormat, NoDigits, ProAmOption, MedalOption, TimeFormat, Decimals, BadgeFormat, PitShow, PitTime, AvgLaps,
-        PositionBlock, FlagEdgeOption, FlagWidth, ClassRowsOption, ClassBorderOption,
+        PositionBlock, ClassRowsOption, ClassBorderOption, ClassNamesOption,
     };
 
-    private static void Marks(HudPalette pal, TelemetryFrame f, int car, List<(string, Color, Color, FlagKind)> list)
+    private static void Marks(HudPalette pal, TelemetryFrame f, int car, List<(string, Color, Color, FlagKind)> list, bool fastestOn, bool flagsOn)
     {
         int? cls = f.Session.NumCarClasses > 1 && f.Session.ByCar.TryGetValue(car, out var d) ? d.ClassId : null;
-        if (f.CarBestLap[car] > 0 && Fastest(f, cls) is { } fl && fl.Car == car) list.Add((HudTable.FastestMark, pal.Fastest, Color.White, FlagKind.None));
+        if (flagsOn && DriverFlag(f, car) is var kind && kind != FlagKind.None) list.Add(("", default, default, kind));
+        if (fastestOn && f.CarBestLap[car] > 0 && Fastest(f, cls) is { } fl && fl.Car == car) list.Add((HudTable.FastestMark, pal.Fastest, Color.White, FlagKind.None));
     }
 
     private sealed class FastestMemo
@@ -738,6 +797,9 @@ internal static class FieldColumns
     public static readonly HudOption MarksOption = HudOption.Bool("marks", "Fastest lap mark", true,
         "Beside the row: a stopwatch on the session's fastest lap (per class in multiclass)");
 
+    public static readonly HudOption FlagMarksOption = HudOption.Bool("flagMarks", "Driver flags", false,
+        "Beside the row: a driver's black, repair (meatball), disqualified or blue flag");
+
     public static FlagKind DriverFlag(TelemetryFrame f, int car)
     {
         var flags = f.CarFlags[car];
@@ -757,6 +819,8 @@ internal static class FieldColumns
         DriverEntry? D(int car) => f.Session.ByCar.TryGetValue(car, out var d) ? d : null;
         Color Text(int car) => car == f.PlayerCarIdx ? pal.Heading : pal.Text;
         bool multi = f.Session.NumCarClasses > 1;
+        bool classInk = multi && v.Def.Option(ClassNamesOption.Key) is not null && v.Options.Bool(ClassNamesOption.Key);
+        Color Ink(int car) => classInk ? p.ClassColor(f.Session, FieldOrder.ClassOf(f, car)) : Text(car);
         string Choice(HudOption o) => v.Def.Option(o.Key) is not null ? v.Options.Choice(o.Key) : o.Default;
         bool Flag(HudOption o) => v.Def.Option(o.Key) is not null ? v.Options.Bool(o.Key) : o.Default == "true";
         int Int(HudOption o) => v.Def.Option(o.Key) is not null ? v.Options.Int(o.Key) : int.Parse(o.Default, CultureInfo.InvariantCulture);
@@ -786,31 +850,22 @@ internal static class FieldColumns
                     0 => new Cell("–", pal.Faint),
                     _ => None,
                 });
-            case "num": return new Column(id, "#", "#000", HAlign.Center, car => D(car) is { CarNumber.Length: > 0 } d ? new Cell(PooledText.Concat("#", d.CarNumber), pal.Muted) : None);
+            case "num": return new Column(id, "#", "#000", HAlign.Center, car => D(car) is { CarNumber.Length: > 0 } d ? new Cell(PooledText.Concat("#", d.CarNumber), classInk || (multi && v.Def.Option(TableLooks.NumberLook.Key) is not null && v.Options.Choice(TableLooks.NumberLook.Key) == TableLooks.NumClassText) ? p.ClassColor(f.Session, FieldOrder.ClassOf(f, car)) : pal.Muted) : None);
             case "name":
                 string nameFormat = Choice(NameFormat);
                 bool noDigits = Flag(NoDigits);
-                return new Column(id, "DRIVER", nameFormat == "last" ? "Lastname" : "Driver Lastname", HAlign.Left, car =>
+                return new Column(id, "DRIVER", nameFormat == "last" ? "Lastname" : nameFormat == "code" ? "WWW" : "Driver Lastname", HAlign.Left, car =>
                 {
                     var d = D(car);
                     string name = d is null ? PooledText.Number("Car ", car) : d.Name.Length > 0 ? RaceFormat.Name(d.Name, nameFormat, noDigits) : d.TeamName;
-                    return new Cell(name, Text(car), true);
+                    return new Cell(name, Ink(car), true);
                 }, Flex: true)
                 {
-                    Marks = v.Def.Option("marks") is not null && v.Options.Bool("marks") ? (car, list) => Marks(pal, f, car, list) : null,
+                    Marks = Flag(MarksOption) || Flag(FlagMarksOption) ? (car, list) => Marks(pal, f, car, list, Flag(MarksOption), Flag(FlagMarksOption)) : null,
                     TierTag = tiers && !tagBesideClassPos ? tierTag : null,
                     Robot = f.Simulated ? null : car => D(car) is { IsAi: true },
                     Shorter = nameFormat != "full" ? null
                         : car => D(car) is { Name.Length: > 0 } d ? RaceFormat.Name(d.Name, "first", noDigits) : null,
-                };
-            case "flag":
-                return new Column(id, "", "MM", HAlign.Center, _ => new Cell("", pal.Faint))
-                {
-                    Draw = (painter, car, box, dim) =>
-                    {
-                        if (DriverFlag(f, car) is var kind && kind != FlagKind.None)
-                            HudFlags.Draw(painter, RectangleF.Inflate(box, 0, -3), kind);
-                    },
                 };
             case "logo":
                 return new Column(id, "", "MMM", HAlign.Center, _ => new Cell("", pal.Faint))
@@ -832,13 +887,31 @@ internal static class FieldColumns
             case "avglap":
                 int avgLaps = Int(AvgLaps);
                 return new Column(id, "AVG", "0:00.000", HAlign.Right, car => new Cell(Time(r.PaceOf(car, avgLaps)), pal.Muted));
+            case "iryou":
+                return new Column(id, "YOU iR", "+000", HAlign.Right, car => IRatingYouAt(v, car) is not { } c ? None
+                    : Math.Round(c) == 0 ? new Cell("0", pal.Muted) : new Cell(Signed(c), c > 0 ? pal.GoodText : pal.DangerText));
+            case "pitted":
+                return new Column(id, "STOP", "Stopped", HAlign.Center, car => PitCycleOf(v, car) switch
+                {
+                    PitCycle.Stopped => new Cell("Stopped", pal.GoodText),
+                    PitCycle.ToGo => new Cell("To go", pal.WarnText, true),
+                    _ => Cell.Blank(pal),
+                });
             case "lapsdone": return new Column(id, "LAPS", "000", HAlign.Right, car => new Cell(f.CarLapCompleted[car] > 0 ? f.CarLapCompleted[car].ToString(CultureInfo.InvariantCulture) : RaceFormat.Missing, pal.Muted));
             case "irchange":
                 return new Column(id, "iR ±", "+000", HAlign.Right, car => r.IRatingChangeOf(car) is not { } c ? None
                     : Math.Round(c) == 0 ? new Cell("0", pal.Muted) : new Cell(Signed(c), c > 0 ? pal.GoodText : pal.DangerText));
             case "last":
+                bool vsMine = Flag(LastVsMine);
                 return new Column(id, "LAST LAP", Time(538.888), HAlign.Right, car =>
-                    new Cell(Time(f.CarLastLap[car] > 0 ? f.CarLastLap[car] : null), Text(car)));
+                {
+                    double t = f.CarLastLap[car];
+                    int me = f.PlayerCarIdx;
+                    var ink = Text(car);
+                    if (vsMine && t > 0 && car != me && (uint)me < TelemetryFrame.MaxCars && f.CarLastLap[me] is > 0 and var mine && Math.Abs(t - mine) >= 0.0005)
+                        ink = t > mine ? pal.GoodText : pal.DangerText;
+                    return new Cell(Time(t > 0 ? t : null), ink);
+                });
             case "last2" or "last3":
                 int lapsBack = id == "last2" ? 1 : 2;
                 return new Column(id, PooledText.Number("LAP −", lapsBack + 1), Time(538.888), HAlign.Right, car => new Cell(Time(r.RecentLap(car, lapsBack)), pal.Muted));
@@ -886,7 +959,7 @@ internal static class FieldColumns
                     _ => pal.Text,
                 }, true));
             case "out": return new Column(id, "", "OUT", HAlign.Center, car => r.OnOutLap(car) ? new Cell("OUT", pal.Text, Pill: pal.Heading) : Cell.Blank(pal));
-            case "inc": return new Column(id, "INC", "00x", HAlign.Right, car => D(car)?.Incidents is { } i ? new Cell(PooledText.Number("", i, "x"), pal.Muted) : None);
+            case "inc": return FieldDataColumns.Incidents(id, v, pal, None);
             case "trend":
                 double? trendLap = (uint)f.PlayerCarIdx < TelemetryFrame.MaxCars ? FieldOrder.LapTimeOf(f, f.PlayerCarIdx) : null;
                 return new Column(id, "", "▼0.0", HAlign.Right, car =>
@@ -915,11 +988,14 @@ internal static class FieldColumns
                     return diff == 0 ? None : new Cell(PooledText.Number(diff > 0 ? "+" : "−", Math.Abs(diff), "L"), diff > 0 ? pal.DangerText : pal.Slate);
                 });
         }
-        return null;
+        return FieldDataColumns.Make(id, p, v);
     }
 
     public static void InlineBadge(List<Column> cols, HudPainter p, HudView v)
     {
+        for (int i = 0; i < cols.Count; i++)
+            if (cols[i].Id == "name")
+                cols[i] = cols[i] with { PitTag = null, PitTagShown = null, Moved = null, InlineBadge = null, TierTag = null, Robot = null };
     }
 
     public static float AddOlderLaps(List<Column> cols, HudPainter p, HudView v, Font font, float width)
@@ -938,6 +1014,85 @@ internal static class FieldColumns
         return natural;
     }
 
+    private sealed class IRatingMemo
+    {
+        public TelemetryFrame? Frame;
+        public long Sequence = -1;
+        public readonly int[] Ratings = new int[TelemetryFrame.MaxCars];
+        public readonly int[] Place = new int[TelemetryFrame.MaxCars];
+        public int Count, Mine;
+    }
+
+    [ThreadStatic] private static IRatingMemo? _irYou;
+
+    internal static double? IRatingYouAt(HudView v, int car)
+    {
+        var f = v.Frame;
+        int me = f.PlayerCarIdx;
+        if (f.SessionKind != SessionKind.Race || (uint)car >= TelemetryFrame.MaxCars || (uint)me >= TelemetryFrame.MaxCars) return null;
+        var m = _irYou ??= new IRatingMemo();
+        if (!ReferenceEquals(m.Frame, f) || m.Sequence != f.Sequence)
+        {
+            m.Frame = f;
+            m.Sequence = f.Sequence;
+            m.Count = 0;
+            m.Mine = 0;
+            Array.Fill(m.Place, 0);
+            int myClass = FieldOrder.ClassOf(f, me);
+            var list = v.Race.Standings;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var s = list[i];
+                if (FieldOrder.ClassOf(f, s.CarIdx) != myClass || s.ClassPosition <= 0 || !f.Session.ByCar.TryGetValue(s.CarIdx, out var d) || d.IRating is not > 0 || d.IsPaceCar || d.IsSpectator) continue;
+                m.Ratings[m.Count] = d.IRating.Value;
+                m.Place[s.CarIdx] = ++m.Count;
+                if (s.CarIdx == me) m.Mine = d.IRating.Value;
+            }
+        }
+        return m.Place[car] > 0 ? IRatingAtPlace.Change(m.Ratings.AsSpan(0, m.Count), m.Mine, m.Place[car]) : null;
+    }
+
+    private sealed class PitMemo
+    {
+        public TelemetryFrame? Frame;
+        public long Sequence = -1;
+        public readonly int[] Classes = new int[16], Most = new int[16];
+        public int Count;
+    }
+
+    [ThreadStatic] private static PitMemo? _pits;
+
+    internal static PitCycle PitCycleOf(HudView v, int car)
+    {
+        var f = v.Frame;
+        var r = v.Race;
+        if ((uint)car >= TelemetryFrame.MaxCars) return PitCycle.Unknown;
+        var m = _pits ??= new PitMemo();
+        if (!ReferenceEquals(m.Frame, f) || m.Sequence != f.Sequence)
+        {
+            m.Frame = f;
+            m.Sequence = f.Sequence;
+            m.Count = 0;
+            var list = r.Standings;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var s = list[i];
+                int cls = FieldOrder.ClassOf(f, s.CarIdx);
+                int at = Array.IndexOf(m.Classes, cls, 0, m.Count);
+                if (at < 0)
+                {
+                    if (m.Count == m.Classes.Length) continue;
+                    at = m.Count++;
+                    m.Classes[at] = cls;
+                    m.Most[at] = 0;
+                }
+                m.Most[at] = Math.Max(m.Most[at], r.StopsOf(s.CarIdx));
+            }
+        }
+        int k = Array.IndexOf(m.Classes, FieldOrder.ClassOf(f, car), 0, m.Count);
+        return k < 0 ? PitCycle.Unknown : PitCycles.Of(r.StopsOf(car), m.Most[k]);
+    }
+
     private static string Signed(double c)
     {
         double whole = Math.Abs(Math.Round(c));
@@ -947,29 +1102,43 @@ internal static class FieldColumns
 
 internal sealed class RelativeWidget : HudWidget
 {
+    private static readonly string[] StackParts = { "lapwarn", "headings", "rows", "pinned" };
+    private readonly RowEffects _fx = new();
+
+    public override bool Animating => _fx.Busy || _glideY.Busy || _scaleGlide.Busy;
+
+    private readonly Glide _glideY = new(TelemetryFrame.MaxCars, 10), _scaleGlide = new(1, 4);
+
     private readonly List<(int Car, RectangleF Row)> _hits = new();
     private readonly ClassRuns _runs = new();
     private readonly List<Column> _cols = new();
 
+    public const string Table = "table", Scaled = "scaled", Three = "three";
+
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
+        HudOption.Choice("style", "Style", Table,
+            new HudChoice(Table, "Table"),
+            new HudChoice(Scaled, "Time-scaled", "Cars placed on a line by their gap in seconds, so bunched cars look bunched"),
+            new HudChoice(Three, "Three cars", "Only the car ahead, you and the car behind, in big type")),
         HudOption.Int("ahead", "Cars ahead", 4, 0, 10),
         HudOption.Int("behind", "Cars behind", 4, 0, 10),
         HudOption.Columns("columns", "Columns", "cpos,num,name,badge,last,gap",
             FieldColumns.Pos, FieldColumns.ClassPos, FieldColumns.Change, FieldColumns.Number, FieldColumns.Logo, FieldColumns.Name, FieldColumns.Team,
-            FieldColumns.Badge, FieldColumns.IRatingChange, FieldColumns.Last, FieldColumns.Best, FieldColumns.AvgLap,
-            FieldColumns.PaceDelta, FieldColumns.Laps, FieldColumns.LapsDone, FieldColumns.Pit, FieldColumns.OutLap, FieldColumns.Stint, FieldColumns.Tire, FieldColumns.Incidents, FieldColumns.Flag, FieldColumns.Trend,
-            new HudChoice("gap", "Gap (seconds)")),
-        Editors.HudClassFilter.Scope,
-        Editors.HudClassFilter.List,
+            FieldColumns.Badge, FieldColumns.IRatingChange, FieldColumns.IRatingYou, FieldColumns.Last, FieldColumns.Best, FieldColumns.AvgLap,
+            FieldColumns.PaceDelta, FieldColumns.Laps, FieldColumns.LapsDone, FieldColumns.Pit, FieldColumns.OutLap, FieldColumns.Stint, FieldColumns.Tire, FieldColumns.Incidents, FieldColumns.Trend,
+            new HudChoice("gap", "Gap (seconds)"), FieldDataColumns.Stops, FieldDataColumns.Pace),
         HudOption.Choice("hidePits", "Cars in the pits", "false", new HudChoice("false", "Show them"),
             new HudChoice("stall", "Hide cars parked in their pit stall", "Cars driving down the pit lane still show"), new HudChoice("true", "Hide every car in the pit lane")),
         FieldColumns.LastLaps,
         HudOption.Bool("battleMark", "Battle mark", true, "A lit bar at the end of the row of a same-class car within the close gap"),
         HudOption.Number("close", "Close gap", 1.2, 0, 5, 0.1, Units.S, "Same-class cars within this gap are highlighted (battles)."),
-        HudOption.Bool("lapColors", "Lap colors", true, "Red: lapping you. Blue: a lap or more behind you"),
+        RowLooks.LapColors,
+        RowLooks.LapPattern,
+        HudOption.Bool("gapBars", "Gap bars", false, "A thin bar beside each gap, longer for a bigger gap"),
+        FieldColumns.LastVsMine,
         HudOption.Bool("pitTag", "Pit tag beside names", true, "PIT or OUT beside the name while no pit or out lap column is shown"),
-        FieldColumns.MarksOption,
+        FieldColumns.MarksOption, FieldColumns.FlagMarksOption,
         HudOption.Bool("title", "Title row", true, "Your place in class, the lap and the time left"),
         HudOption.Columns("header", "Header", "best,last,sof,inc", Strips.Header),
         HudOption.Columns("footer", "Footer", "track,air,wind,cars", Strips.Footer),
@@ -977,7 +1146,7 @@ internal sealed class RelativeWidget : HudWidget
         HudOption.Bool("highlightMe", "Highlight my row", true, "Your row tinted in the accent color, your position in a block"),
         HudOption.Bool("stripes", "Row shading", true),
         HudFlags.BannerOption,
-    }.Concat(FieldColumns.Shared).Select(o => o.Key switch
+    }.Concat(FieldColumns.Shared).Concat(RowLooks.Shared).Concat(TableLooks.Shared).Concat(FieldDataColumns.Options).Concat(ClosingFast.Options).Concat(PinnedRows.Options).Concat(LappingWarning.Options).Select(o => o.Key switch
     {
         "posBlock" => o with { Default = "false" },
         "decimals" => o with { Default = "1" },
@@ -991,7 +1160,7 @@ internal sealed class RelativeWidget : HudWidget
     {
         string banner = v.Options.Choice("flagBanner");
         var (l, t, r, b) = HudFlags.Room(banner);
-        float spare = HudTable.FastestRoom(p, v, 1.42f);
+        float spare = HudTable.FastestRoom(p, v, 1.42f * TableLooks.RowScale(v));
         r += spare;
         _inset = new PointF(l, t);
         p.Inset(l, t, r, b);
@@ -1016,16 +1185,16 @@ internal sealed class RelativeWidget : HudWidget
         var header = o.Columns("header");
         var footer = o.Columns("footer");
         float pill = p.PillHeight;
-        float minRows = p.LineHeight(p.Body) * 1.42f * p.Density * 3;
+        float minRows = p.LineHeight(p.Body) * 1.42f * TableLooks.RowScale(v) * p.Density * 3;
         var fbox = p.Bounds;
-        bool title = o.Bool("title");
+        bool title = o.Bool("title") && p.TitleRowShown;
         int strips = (title ? 1 : 0) + (header.Count > 0 ? 1 : 0) + (footer.Count > 0 ? 1 : 0);
         if (footer.Count > 0 && fbox.Height - pad * 2 - (pill + sep) * strips < minRows) { footer = Array.Empty<string>(); strips--; }
         if (header.Count > 0 && fbox.Height - pad * 2 - (pill + sep) * strips < minRows) { header = Array.Empty<string>(); strips--; }
         if (title && fbox.Height - pad * 2 - (pill + sep) * strips < minRows) { title = false; strips--; }
         var whole = fbox;
-        p.Panel(whole);
         fbox = HudTable.Blocks(p, v, "relative.blocks", fbox, title, header.Count > 0, footer.Count > 0, pill, sep, out var tr, out var hr, out var fr);
+        p.TitledPanel(whole, title ? tr : RectangleF.Empty);
         if (title)
         {
             p.TitleText(tr, "Relative", TitleRight(v));
@@ -1044,10 +1213,23 @@ internal sealed class RelativeWidget : HudWidget
         }
         var area = fbox.Inflated(-pad, -pad);
         var font = p.Body;
-        float rowH = p.LineHeight(font) * 1.42f * p.Density;
+        float rowH = p.LineHeight(font) * 1.42f * TableLooks.RowScale(v) * p.Density;
+        string look = o.Choice("style");
+        _fx.Begin(p, v, true, look == Table);
+        TableLooks.Begin(p, v);
+        if (look is Scaled or Three)
+        {
+            p.Region("rows", area);
+            float around = (pill + sep) * strips + pad * 2;
+            if (look == Three) DrawThree(p, v, area, around);
+            else DrawScaled(p, v, area, around);
+            return;
+        }
         bool headings = o.Bool("showHeader");
         float headH = headings ? p.LineHeight(p.Tiny) + 4 : 0;
-        int fit = Math.Max(1, (int)((area.Height - headH) / rowH));
+        var lapping = LappingWarning.Find(p, v);
+        float warnH = lapping.Found ? rowH : 0;
+        int fit = Math.Max(1, (int)((area.Height - headH - warnH) / rowH));
         int ahead = o.Int("ahead"), behind = o.Int("behind");
         while (ahead + behind + 1 > fit && (ahead > 0 || behind > 0))
         {
@@ -1072,34 +1254,48 @@ internal sealed class RelativeWidget : HudWidget
             ahead = found;
             rows = FieldOrder.Relative(f, ahead, behind, pits == "true", shownCar, v.Race.Profile);
         }
+        rows = PinnedRows.Relative(v, rows, Math.Max(1, (int)((area.Height - headH - warnH - PinnedRows.Room(p)) / rowH)), ref ahead, ref behind, pits == "true", shownCar, _pins);
         double close = o.Number("close");
         int me = f.PlayerCarIdx;
-        bool lapColors = o.Bool("lapColors") && f.SessionKind == SessionKind.Race;
         var columns = o.Columns("columns");
         bool pitTag = o.Bool("pitTag") && !columns.Contains("pit") && !columns.Contains("out");
         var race = v.Race;
         var cols = _cols;
         cols.Clear();
+        bool gapBars = o.Bool("gapBars");
         foreach (var id in columns)
             if (FieldColumns.Make(id, p, v, car => GapCell(p, v, rows, car), "GAP S") is { } c)
+            {
+                if (id == "gap" && gapBars) cols.Add(GapBarColumn(p, v, rows, close));
                 cols.Add(id != "name" ? c : c with
                 {
-                    PitTag = !pitTag ? null : car => f.CarOnPitRoad[car] ? "PIT" : race.OnOutLap(car) ? "OUT" : null,
+                    PitTag = !pitTag && !_fx.PitTags ? null : car => f.CarOnPitRoad[car] ? "PIT" : pitTag && race.OnOutLap(car) ? "OUT" : null,
+                    PitTagShown = _fx.PitShown,
+                    Moved = _fx.Moved,
                 });
+            }
         FieldColumns.InlineBadge(cols, p, v);
-        float natural = FieldColumns.AddOlderLaps(cols, p, v, font, area.Width);
-        var fitted = HudTable.Fit(p, cols, area.Width, font);
+        TableLooks.Apply(cols, p, v);
+        var fitFont = RowLooks.OwnFont(v) ? RowLooks.MyFont(p, v, font) : font;
+        float natural = FieldColumns.AddOlderLaps(cols, p, v, fitFont, area.Width);
+        var fitted = HudTable.Fit(p, cols, area.Width, fitFont);
         float chrome = (pill + sep) * strips;
         p.Need(natural + pad * 2, chrome + pad * 2 + headH + (o.Int("ahead") + o.Int("behind") + 1) * rowH);
         var style = RowStyle.Of(v);
         float y = area.Y;
         p.Region("rows", area);
+        Span<RectangleF> stack = stackalloc RectangleF[4];
+        float pinsH = _pins.Count > 0 ? PinnedRows.Room(p) + _pins.Count * rowH : -1;
+        p.Arrange(v, "relative.stack", area, false, 0, StackParts, stackalloc float[] { warnH > 0 ? warnH : -1, headings ? headH : -1, 0, pinsH }, stack);
+        var pinsArea = stack[3];
+        if (lapping.Found) LappingWarning.Draw(p, v, new RectangleF(stack[0].X, stack[0].Y, stack[0].Width, rowH - p.RowGap), lapping);
         if (headings)
         {
-            HudTable.Header(p, fitted, new RectangleF(area.X, y, area.Width, headH));
-            p.Region("headings", new RectangleF(area.X, y, area.Width, headH));
-            y += headH;
+            HudTable.Header(p, fitted, stack[1]);
+            p.Region("headings", stack[1]);
         }
+        y = stack[2].Y;
+        area = stack[2];
         int missingAbove = ahead;
         foreach (var r in rows) if (r.TrackDistance > 0) missingAbove--;
         y += Math.Max(0, missingAbove) * rowH;
@@ -1108,23 +1304,37 @@ internal sealed class RelativeWidget : HudWidget
         bool classRows = multiclass && o.Bool("classRows"), classBorder = multiclass && o.Bool("classBorder");
         int myClass = FieldOrder.ClassOf(f, me);
         bool battleMark = o.Bool("battleMark");
+        var myPalette = _fx.MyPalette(p);
+        var myFont = RowLooks.MyFont(p, v, font);
+        Span<int> listed = stackalloc int[rows.Count + _pins.Count];
+        for (int i = 0; i < rows.Count; i++) listed[i] = rows[i].CarIdx;
+        for (int i = 0; i < _pins.Count; i++) listed[rows.Count + i] = _pins[i];
+        int closing = ClosingFast.Car(p, v, listed);
         for (int i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
-            var box = new RectangleF(area.X, y, area.Width, rowH - p.RowGap);
+            var box = new RectangleF(area.X, _fx.RowY(row.CarIdx, y, rowH, area, rowH - p.RowGap), area.Width, rowH - p.RowGap);
             int emphasis = row.IsPlayer && highlight ? 1 : row.CarIdx == v.Race.SelectedCar ? 2 : 0;
-            bool dim = f.CarOnPitRoad[row.CarIdx] && !row.IsPlayer;
+            bool dim = _fx.Dim(row.CarIdx, f.CarOnPitRoad[row.CarIdx] && !row.IsPlayer) || _fx.LapDim(row.LapDiff, row.IsPlayer);
             int classId = FieldOrder.ClassOf(f, row.CarIdx);
             bool runTop = classBorder && (i == 0 || FieldOrder.ClassOf(f, rows[i - 1].CarIdx) != classId);
             bool runBottom = classBorder && (i == rows.Count - 1 || FieldOrder.ClassOf(f, rows[i + 1].CarIdx) != classId);
             if (classBorder) box = HudTable.ClassGap(p, box, runTop && i > 0, runBottom && i < rows.Count - 1);
             var clip = p.ClipEnds(box, HudTable.ClassRadius(p), runTop, runBottom);
             var cls = p.ClassColor(f.Session, classId);
-            Color? tint = lapColors && row.LapDiff != 0 && !row.IsPlayer
-                ? (row.LapDiff > 0 ? p.P.Lapping : p.P.Lapped) : null;
+            Color? tint = _fx.LapTint(p, v, row.LapDiff, row.IsPlayer);
             if (classRows) HudTable.ClassFill(p, box, cls, dim);
             else if (classBorder) p.Fill(box, HudPalette.Alpha(cls, 22));
-            HudTable.Row(p, fitted, box, row.CarIdx, cls, emphasis, dim, font, tint, stripes && !classBorder && i % 2 == 1, style, classRows, !classBorder, !classRows);
+            _fx.Under(p, v, box, row.CarIdx, row.LapDiff, row.IsPlayer, dim);
+            if (row.CarIdx == closing) ClosingFast.Under(p, box, dim);
+            if (_fx.LapHatch(p, v, row.LapDiff, row.IsPlayer) is { } hatch) Hatch(p, box, hatch, dim);
+            var basis = p.P;
+            if (emphasis == 1 && myPalette is not null) p.P = myPalette;
+            HudTable.Row(p, fitted, box, row.CarIdx, cls, emphasis, dim, row.IsPlayer ? myFont : font, tint, stripes && !classBorder && i % 2 == 1, style, classRows, !classBorder, !classRows);
+            if (i > 0) TableLooks.Divide(p, box);
+            _fx.Over(p, box, row.CarIdx, row.IsPlayer);
+            if (row.CarIdx == closing) ClosingFast.Over(p, box, dim);
+            p.P = basis;
             if (battleMark && !row.IsPlayer && row.LapDiff == 0 && classId == myClass && row.Gap is { } g && Math.Abs(g) <= close) Fight(p, box);
             p.Unclip(clip);
             if (classBorder) _runs.Add(classId, cls, box);
@@ -1132,11 +1342,285 @@ internal sealed class RelativeWidget : HudWidget
             _hits.Add((row.CarIdx, box));
             y += rowH;
         }
+        bool alone = rows.Count == 1;
+        if (_pins.Count > 0) DrawPins(p, v, fitted, pinsArea, pinsArea.Y, rowH, rows, font, style, closing);
         _runs.Outline(p);
         HudTable.Track(p, fitted, RectangleF.FromLTRB(area.X, area.Y, area.Right, Math.Max(y, area.Y + rowH)));
-        if (rows.Count == 1 && ahead + behind > 0 && y + rowH <= area.Bottom + 1)
+        if (alone && _pins.Count == 0 && ahead + behind > 0 && y + rowH <= area.Bottom + 1)
             p.Text("No other cars near you", p.Small, p.P.Faint, new RectangleF(area.X, y, area.Width, rowH), HAlign.Center);
-        if (o.Bool("flagEdge")) HudTable.FlagEdge(p, f, o.Int("flagWidth"));
+    }
+
+    private readonly List<int> _pins = new();
+
+    private float DrawPins(HudPainter p, HudView v, List<(Column Col, float Width)> fitted, RectangleF area, float y, float rowH, List<RelativeRow> rows, Font font, RowStyle style, int closing)
+    {
+        var f = v.Frame;
+        float room = PinnedRows.Room(p);
+        if (y + room + rowH > area.Bottom + 1) return y;
+        PinnedRows.Divider(p, area, y);
+        p.Region("pins", new RectangleF(area.X, y, area.Width, room));
+        y += room;
+        foreach (int car in _pins)
+        {
+            if (y + rowH > area.Bottom + 1) break;
+            var row = PinnedRows.RowOf(f, car, v.Race.Profile);
+            rows.Add(row);
+            var box = new RectangleF(area.X, y, area.Width, rowH - p.RowGap);
+            bool dim = _fx.Dim(car, f.CarOnPitRoad[car]) || _fx.LapDim(row.LapDiff, false);
+            var cls = p.ClassColor(f.Session, FieldOrder.ClassOf(f, car));
+            _fx.Under(p, v, box, car, row.LapDiff, false, dim);
+            if (car == closing) ClosingFast.Under(p, box, dim);
+            HudTable.Row(p, fitted, box, car, cls, car == v.Race.SelectedCar ? 2 : 0, dim, font, _fx.LapTint(p, v, row.LapDiff, false), false, style);
+            if (car == closing) ClosingFast.Over(p, box, dim);
+            _hits.Add((car, box));
+            y += rowH;
+        }
+        return y;
+    }
+
+    private static Column GapBarColumn(HudPainter p, HudView v, List<RelativeRow> rows, double close)
+    {
+        var f = v.Frame;
+        double most = 1;
+        foreach (var r in rows) if (!r.IsPlayer && r.Gap is { } g) most = Math.Max(most, Math.Abs(g));
+        int myClass = FieldOrder.ClassOf(f, f.PlayerCarIdx);
+        return new Column(GapBar, "", "MMMMMM", HAlign.Right, _ => Cell.Blank(p.P))
+        {
+            Draw = (painter, car, box, dim) =>
+            {
+                if (car == f.PlayerCarIdx) return;
+                RelativeRow? row = null;
+                foreach (var r in rows) if (r.CarIdx == car) { row = r; break; }
+                if (row?.Gap is not { } gap) return;
+                float t = MathF.Max(2, MathF.Round(3 * painter.Density));
+                float y = MathF.Round(box.Y + (box.Height - t) / 2);
+                var track = new RectangleF(box.X + 2, y, Math.Max(0, box.Width - 4), t);
+                painter.Fill(track, HudPalette.Alpha(painter.P.LineStrong, dim ? 25 : 45));
+                float w = Math.Max(t, track.Width * (float)Math.Min(1, Math.Abs(gap) / most));
+                bool battle = row.Value.LapDiff == 0 && FieldOrder.ClassOf(f, car) == myClass && Math.Abs(gap) <= close;
+                var c = battle ? painter.P.Warn : painter.P.Muted;
+                painter.Fill(new RectangleF(track.Right - w, y, w, t), HudPalette.Alpha(c, dim ? 120 : 220));
+            },
+        };
+    }
+
+    public const string GapBar = "gapbar";
+
+    internal static void Hatch(HudPainter p, RectangleF box, Color c, bool dim)
+    {
+        float step = MathF.Max(5, MathF.Round(7 * p.Density));
+        var ink = HudPalette.Alpha(c, dim ? 28 : 46);
+        float w = box.Width, h = box.Height;
+        for (float t = step / 2; t < w + h; t += step)
+        {
+            float x1 = box.X + t, y1 = box.Y, x2 = box.X + t - h, y2 = box.Bottom;
+            if (x1 > box.Right) { y1 = box.Y + (x1 - box.Right); x1 = box.Right; }
+            if (x2 < box.X) { y2 = box.Bottom - (box.X - x2); x2 = box.X; }
+            if (y2 - y1 < 1) continue;
+            p.Line(x1, y1, x2, y2, ink, 1);
+        }
+    }
+
+    private static Func<int, bool> ShownCars(HudView v)
+    {
+        var f = v.Frame;
+        string pits = v.Options.Choice("hidePits");
+        int player = f.PlayerCarIdx;
+        return car => v.ClassShown(car) && !(pits == "stall" && car != player && f.CarSurface[car] == TrackSurface.InPitStall);
+    }
+
+    private static readonly string[] ThreeParts = { "ahead", "you", "behind" };
+
+    private void DrawThree(HudPainter p, HudView v, RectangleF area, float around)
+    {
+        var f = v.Frame;
+        var o = v.Options;
+        float d = p.Density, gap = MathF.Round(3 * d);
+        float least = p.LineHeight(p.Bold) * 1.5f;
+        p.Need(Math.Max(220, p.Measure("P00  Driver Lastname  +00.0", p.Bold) + 40 * d) + around, around + least * 3 + gap * 2);
+        var rows = FieldOrder.Relative(f, 1, 1, o.Choice("hidePits") == "true", ShownCars(v), v.Race.Profile);
+        RelativeRow? ahead = null, mine = null, behind = null;
+        foreach (var r in rows)
+        {
+            if (r.IsPlayer) mine = r;
+            else if (r.TrackDistance > 0) ahead = r;
+            else behind = r;
+        }
+        Span<RectangleF> boxes = stackalloc RectangleF[3];
+        p.Arrange(v, "relative.three", area, false, gap, ThreeParts, stackalloc float[] { 0, 0, 0 }, boxes);
+        Span<int> behindCar = stackalloc int[] { behind?.CarIdx ?? -1 };
+        int closing = ClosingFast.Car(p, v, behindCar);
+        double close = o.Number("close");
+        bool lapColors = o.Bool("lapColors") && f.SessionKind == SessionKind.Race;
+        for (int i = 0; i < 3; i++)
+        {
+            var box = boxes[i];
+            if (box.Height < 2) continue;
+            var row = i == 0 ? ahead : i == 1 ? mine : behind;
+            if (row is not { } r)
+            {
+                p.Fill(box, HudPalette.Alpha(p.P.Heading, 6));
+                p.Text(i == 0 ? "No car ahead" : i == 2 ? "No car behind" : "", p.Small, p.P.Faint, box, HAlign.Center, VAlign.Center);
+                continue;
+            }
+            box.Y = _glideY.To(r.CarIdx, box.Y, p.ReducedMotion);
+            ThreeRow(p, v, box, r, close, lapColors);
+            if (r.CarIdx == closing) ClosingFast.Over(p, box, false);
+            if (r.IsPlayer) p.Region("myrow", box);
+            _hits.Add((r.CarIdx, box));
+        }
+    }
+
+    private static void ThreeRow(HudPainter p, HudView v, RectangleF box, RelativeRow r, double close, bool lapColors)
+    {
+        var f = v.Frame;
+        var pal = p.P;
+        float d = p.Density;
+        int car = r.CarIdx;
+        bool dim = f.CarOnPitRoad[car] && !r.IsPlayer;
+        var cls = p.ClassColor(f.Session, FieldOrder.ClassOf(f, car));
+        if (r.IsPlayer) p.YouRow(box);
+        else p.Fill(box, HudPalette.Alpha(pal.Heading, 9));
+        float edge = MathF.Round(4 * d);
+        p.Fill(new RectangleF(box.X, box.Y, edge, box.Height), dim ? HudPalette.Alpha(cls, 150) : cls);
+        var big = p.Fitting("P00", 999, box.Height * 0.8f, p.Huge, p.Big, p.Bold);
+        var nameFont = p.Fitting("Ag", 999, box.Height * 0.42f, p.Big, p.Bold, p.SmallBold);
+        Color A(Color c) => dim ? HudPalette.Alpha(c, 150) : c;
+        Color? tint = lapColors && r.LapDiff != 0 && !r.IsPlayer ? RowLooks.LapColor(p, v, r.LapDiff > 0) : null;
+        var ink = r.IsPlayer ? pal.PlayerText : tint ?? pal.Heading;
+        float x = box.X + edge + 10 * d, right = box.Right - 10 * d;
+        int pos = v.Race.StandingOf(car)?.ClassPosition ?? f.CarClassPosition[car];
+        string posText = RaceFormat.Pos(pos);
+        float pw = Math.Max(p.Measure("P00", big), p.Measure(posText, big));
+        p.Text(posText, big, A(r.IsPlayer ? pal.PlayerText : cls), new RectangleF(x, box.Y, pw + 2, box.Height), HAlign.Left, VAlign.Center, false);
+        x += pw + 12 * d;
+        string gapText = r.IsPlayer ? "" : r.Gap is { } g ? RaceFormat.Abs(g, Math.Max(1, v.Options.Int("decimals"))) : RaceFormat.Missing;
+        if (r.IsPlayer && f.CarLastLap[car] > 0) gapText = RaceFormat.LapTime(f.CarLastLap[car]);
+        var gapFont = r.IsPlayer ? nameFont : big;
+        float gw = p.Measure(gapText, gapFont);
+        bool battle = !r.IsPlayer && r.LapDiff == 0 && FieldOrder.ClassOf(f, car) == FieldOrder.ClassOf(f, f.PlayerCarIdx) && r.Gap is { } bg && Math.Abs(bg) <= close;
+        if (gw > 0) p.Text(gapText, gapFont, A(r.IsPlayer ? pal.PlayerText : battle ? pal.WarnText : r.Gap is { } fg ? RowLooks.GapInk(p, v, fg, pal.Heading) : pal.Heading), new RectangleF(right - gw - 2, box.Y, gw + 2, box.Height), HAlign.Right, VAlign.Center, false);
+        float nameRight = right - gw - 12 * d;
+        if (nameRight - x < 30 * d) return;
+        var dr = f.Session.ByCar.GetValueOrDefault(car);
+        string name = r.IsPlayer ? "You" : dr is null ? PooledText.Number("Car ", car) : RaceFormat.Name(dr.Name.Length > 0 ? dr.Name : dr.TeamName, v.Options.Choice("nameFormat"), v.Options.Bool("noDigits"));
+        string? note = r.IsPlayer ? (f.CarLastLap[car] > 0 ? "Last lap" : null)
+            : r.LapDiff != 0 ? HudTable.LapsText(p, r.LapDiff) : f.CarOnPitRoad[car] ? "In the pits" : dr is { CarNumber.Length: > 0 } ? PooledText.Concat("#", dr.CarNumber) : null;
+        float nh = p.LineHeight(nameFont), sh = p.LineHeight(p.Small);
+        bool two = note is not null && box.Height >= nh + sh + 4 * d;
+        float top = two ? box.Y + (box.Height - nh - sh) / 2 : box.Y;
+        p.Text(name, nameFont, A(ink), new RectangleF(x, top, nameRight - x, two ? nh : box.Height), HAlign.Left, VAlign.Center);
+        if (two) p.Text(note!, p.Small, A(r.IsPlayer ? HudPalette.Alpha(pal.PlayerText, 200) : pal.Muted), new RectangleF(x, top + nh, nameRight - x, sh), HAlign.Left, VAlign.Center);
+    }
+
+    private readonly float[] _labelAt = new float[TelemetryFrame.MaxCars];
+    private readonly float[] _dotAt = new float[TelemetryFrame.MaxCars];
+    private readonly double[] _gapsSeen = new double[TelemetryFrame.MaxCars];
+
+    private void DrawScaled(HudPainter p, HudView v, RectangleF area, float around)
+    {
+        var f = v.Frame;
+        var o = v.Options;
+        var pal = p.P;
+        float d = p.Density;
+        float rowH = p.LineHeight(p.Body) * 1.3f * d, lh = rowH - p.RowGap;
+        int fit = Math.Max(1, (int)(area.Height / rowH));
+        int ahead = o.Int("ahead"), behind = o.Int("behind");
+        while (ahead + behind + 1 > fit && (ahead > 0 || behind > 0))
+        {
+            if (ahead >= behind && ahead > 0) ahead--;
+            else behind--;
+        }
+        string unit = Units.S;
+        float scaleW = p.Measure(PooledText.Concat("00 ", unit), p.Tiny) + 4 * d;
+        p.Need(Math.Max(260, scaleW + 38 * d + p.Measure("P00  Driver Lastname  00.0", p.Body)) + around, around + (o.Int("ahead") + o.Int("behind") + 1) * rowH);
+        var rows = FieldOrder.Relative(f, ahead, behind, o.Choice("hidePits") == "true", ShownCars(v), v.Race.Profile);
+        int n = Math.Min(rows.Count, _labelAt.Length);
+        int seen = 0;
+        for (int i = 0; i < n; i++) if (!rows[i].IsPlayer && rows[i].Gap is { } g) _gapsSeen[seen++] = g;
+        double range = Math.Max(0.5, _scaleGlide.To(0, TimeScale.Range(_gapsSeen.AsSpan(0, seen)), p.ReducedMotion));
+        float axis = area.X + scaleW + 6 * d;
+        float top = area.Y + lh / 2, bottom = area.Bottom - lh / 2;
+        float centre = (top + bottom) / 2, half = (bottom - top) / 2;
+        double close = o.Number("close");
+        int me = f.PlayerCarIdx, myClass = FieldOrder.ClassOf(f, me);
+        if (close > 0)
+        {
+            float y0 = TimeScale.At(Math.Min(close, range), range, centre, half), y1 = TimeScale.At(-Math.Min(close, range), range, centre, half);
+            p.Fill(RectangleF.FromLTRB(axis - 3 * d, y0, axis + 3 * d, y1), HudPalette.Alpha(pal.Warn, 40));
+        }
+        p.Line(axis, area.Y, axis, area.Bottom, HudPalette.Alpha(pal.LineStrong, 150), Math.Max(1, d));
+        double step = TimeScale.Step(range);
+        string tickUnit = PooledText.Concat(" ", unit);
+        for (double t = step; t <= range + 1e-6; t += step)
+        {
+            string label = PooledText.Number("", (long)Math.Round(t), tickUnit);
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                float y = TimeScale.At(sign * t, range, centre, half);
+                p.Line(axis - 3 * d, y, axis, y, HudPalette.Alpha(pal.LineStrong, 150), 1);
+                p.Text(label, p.Tiny, pal.Faint, new RectangleF(area.X, y - p.LineHeight(p.Tiny) / 2, scaleW, p.LineHeight(p.Tiny)), HAlign.Right, VAlign.Center, false);
+            }
+        }
+        p.Line(axis - 5 * d, centre, axis, centre, pal.Accent, Math.Max(1, d));
+        float last = centre;
+        for (int i = 0; i < n; i++)
+        {
+            var r = rows[i];
+            float y = r.IsPlayer ? centre : r.Gap is { } g ? TimeScale.At(g, range, centre, half) : last;
+            _dotAt[i] = y;
+            _labelAt[i] = y;
+            last = y;
+        }
+        TimeScale.Spread(_labelAt.AsSpan(0, n), rowH, top, bottom);
+        for (int i = 0; i < n; i++) _labelAt[i] = _glideY.To(rows[i].CarIdx, _labelAt[i], p.ReducedMotion);
+        float labelX = axis + 30 * d;
+        bool lapColors = o.Bool("lapColors") && f.SessionKind == SessionKind.Race;
+        int decimals = o.Int("decimals");
+        string nameFormat = o.Choice("nameFormat");
+        bool noDigits = o.Bool("noDigits");
+        var bold = p.BoldOf(p.Body);
+        float posW = p.Measure("P00", bold);
+        for (int i = 0; i < n; i++)
+        {
+            var r = rows[i];
+            int car = r.CarIdx;
+            bool dim = f.CarOnPitRoad[car] && !r.IsPlayer;
+            var cls = p.ClassColor(f.Session, FieldOrder.ClassOf(f, car));
+            var box = new RectangleF(labelX, _labelAt[i] - lh / 2, area.Right - labelX, lh);
+            p.Line(axis + 4 * d, _dotAt[i], labelX - 2 * d, _labelAt[i], HudPalette.Alpha(pal.LineStrong, dim ? 90 : 170), 1);
+            float dot = MathF.Round(3.5f * d);
+            if (r.IsPlayer)
+            {
+                p.Dot(axis, _dotAt[i], dot + 1.5f * d, pal.Accent);
+                p.YouRow(box);
+            }
+            else
+            {
+                p.Dot(axis, _dotAt[i], dot, dim ? HudPalette.Alpha(cls, 150) : cls);
+                if (i % 2 == 1) p.Fill(box, HudPalette.Alpha(pal.Heading, 7));
+            }
+            p.Fill(new RectangleF(box.X, box.Y, HudTable.ClassEdge + 1, box.Height), dim ? HudPalette.Alpha(cls, 150) : cls);
+            Color? tint = lapColors && r.LapDiff != 0 && !r.IsPlayer ? RowLooks.LapColor(p, v, r.LapDiff > 0) : null;
+            Color A(Color c) => dim ? HudPalette.Alpha(c, 150) : c;
+            var ink = r.IsPlayer ? pal.PlayerText : tint ?? pal.Text;
+            float x = box.X + HudTable.ClassEdge + 7 * d;
+            int pos = v.Race.StandingOf(car)?.ClassPosition ?? f.CarClassPosition[car];
+            p.Text(pos > 0 ? PooledText.Number("P", pos) : RaceFormat.Missing, bold, A(r.IsPlayer ? pal.PlayerText : pal.Heading), new RectangleF(x, box.Y, posW + 2, box.Height), HAlign.Left, VAlign.Center, false);
+            x += posW + 8 * d;
+            string gapText = r.IsPlayer ? "" : r.Gap is { } g ? RaceFormat.Abs(g, decimals) : RaceFormat.Missing;
+            float gw = gapText.Length > 0 ? p.Measure(gapText, bold) : 0;
+            bool battle = !r.IsPlayer && r.LapDiff == 0 && FieldOrder.ClassOf(f, car) == myClass && r.Gap is { } bg && Math.Abs(bg) <= close;
+            if (gw > 0) p.Text(gapText, bold, A(battle ? pal.WarnText : tint ?? (r.Gap is { } fg ? RowLooks.GapInk(p, v, fg, pal.Heading) : pal.Heading)), new RectangleF(box.Right - gw - 6 * d, box.Y, gw + 2, box.Height), HAlign.Right, VAlign.Center, false);
+            var dr = f.Session.ByCar.GetValueOrDefault(car);
+            string name = r.IsPlayer ? "You" : dr is null ? PooledText.Number("Car ", car) : RaceFormat.Name(dr.Name.Length > 0 ? dr.Name : dr.TeamName, nameFormat, noDigits);
+            float nameR = box.Right - gw - 14 * d;
+            if (nameR - x > 16 * d) p.Text(name, r.IsPlayer ? bold : p.Body, A(ink), new RectangleF(x, box.Y, nameR - x, box.Height), HAlign.Left, VAlign.Center);
+            if (r.IsPlayer) p.Region("myrow", box);
+            _hits.Add((car, box));
+        }
+        if (rows.Count == 1 && ahead + behind > 0)
+            p.Text("No other cars near you", p.Small, pal.Faint, new RectangleF(labelX, centre + lh / 2, area.Right - labelX, rowH), HAlign.Center);
     }
 
     private static void Fight(HudPainter p, RectangleF row)
@@ -1186,7 +1670,7 @@ internal sealed class RelativeWidget : HudWidget
         RelativeRow? row = null;
         foreach (var r in rows) if (r.CarIdx == car) { row = r; break; }
         if (row?.Gap is not { } gap) return new Cell(RaceFormat.Missing, p.P.Faint);
-        return new Cell(RaceFormat.Abs(gap, v.Options.Int("decimals")), p.P.Heading, true);
+        return new Cell(RaceFormat.Abs(gap, v.Options.Int("decimals")), RowLooks.GapInk(p, v, gap, p.P.Heading), true);
     }
 
     public static string Remaining(HudView v) => Strips.Remaining(v);
@@ -1206,6 +1690,12 @@ internal sealed class RelativeWidget : HudWidget
 
 internal sealed class StandingsWidget : HudWidget
 {
+    private readonly RowEffects _fx = new();
+
+    public override bool Animating => _fx.Busy || _gapGlide.Busy || _rangeGlide.Busy;
+
+    private readonly Glide _gapGlide = new(TelemetryFrame.MaxCars, 8), _rangeGlide = new(64, 4);
+
     private readonly List<(int Car, RectangleF Row)> _hits = new();
     private readonly ClassRuns _runs = new();
     private readonly List<Column> _cols = new();
@@ -1265,13 +1755,19 @@ internal sealed class StandingsWidget : HudWidget
         return _blocks;
     }
 
+    public const string Table = "table", Tower = "tower", GapLine = "gapline";
+
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
+        HudOption.Choice("style", "Style", Table,
+            new HudChoice(Table, "Table"),
+            new HudChoice(Tower, "TV tower", "A tall position tower with a class color edge, short names and the gap, the broadcast look"),
+            new HudChoice(GapLine, "Gap timeline", "The field drawn on a line by gap to the leader, one line per class")),
         HudOption.Columns("columns", "Columns", "cpos,num,name,pit,last,int,gap",
             FieldColumns.Pos, FieldColumns.ClassPos, FieldColumns.Change, FieldColumns.Number, FieldColumns.Logo, FieldColumns.Name, FieldColumns.Team,
-            FieldColumns.Badge, FieldColumns.IRatingChange, new HudChoice("gap", "Gap"), new HudChoice("int", "Interval (car ahead)"),
+            FieldColumns.Badge, FieldColumns.IRatingChange, FieldColumns.IRatingYou, new HudChoice("gap", "Gap"), new HudChoice("int", "Interval (car ahead)"),
             new HudChoice("gapme", "Gap to you"), FieldColumns.LapsDone, FieldColumns.Last, FieldColumns.Best, FieldColumns.AvgLap, FieldColumns.PaceDelta,
-            FieldColumns.Pit, FieldColumns.OutLap, FieldColumns.Stint, FieldColumns.Tire, FieldColumns.Incidents, FieldColumns.Flag),
+            FieldColumns.Pit, FieldColumns.Pitted, FieldColumns.OutLap, FieldColumns.Stint, FieldColumns.Tire, FieldColumns.Incidents, FieldDataColumns.Stops, FieldDataColumns.Pace),
         FieldColumns.LastLaps,
         HudOption.Bool("group", "Group by class", true, "Multiclass: one block per class, positions within the class."),
         HudOption.Choice("classOrder", "Class order", "fastest", new HudChoice("position", "By their leader's position"), new HudChoice("fastest", "Fastest class first")),
@@ -1283,27 +1779,34 @@ internal sealed class StandingsWidget : HudWidget
         HudOption.Bool("title", "Title row", true, "Session name and time or laps left"),
         HudOption.Bool("progress", "Session progress bar", true, "Under the title row"),
         HudOption.Choice("gapTo", "Gap to", "leader", new HudChoice("leader", "Leader (class leader when grouped)"), new HudChoice("interval", "Car ahead"), new HudChoice("player", "You")),
+        HudOption.Bool("gapClick", "Click the gap heading to swap", false, "Swaps the gap column between the leader and the car ahead until you click again"),
+        HudOption.Bool("brackets", "Battle brackets", false, "Races: a bracket beside cars of the same class running close together"),
+        HudOption.Number("bracketGap", "Bracket gap", 1.0, 0.2, 3, 0.1, Units.S, "Cars within this gap of the car ahead share a bracket"),
+        HudOption.Bool("cycle", "Cycle through classes", false, "Multiclass: one class at a time, the next every few seconds"),
+        HudOption.Int("cycleSeconds", "Seconds per class", 8, 3, 30, Units.S),
         Editors.HudClassFilter.Scope,
         Editors.HudClassFilter.List,
         HudOption.Int("top", "Leaders", 5, 1, 20, help: "This many from the top of your class, then the cars around you."),
         HudOption.Int("around", "Cars around you", 6, 0, 30, help: "Your class: the cars just ahead of and behind you, under the leaders. The widget grows to fit them."),
         HudOption.Int("otherTop", "Leaders per other class", 3, 1, 20, help: "Multiclass: shown from the top of every other class."),
         HudOption.Int("otherRows", "Cars per other class", 0, 0, 30, help: "Multiclass: at most this many cars of each class but yours (0 = no limit)."),
-        FieldColumns.MarksOption,
+        FieldColumns.MarksOption, FieldColumns.FlagMarksOption,
         HudOption.Bool("retired", "Show cars that left", true, "Cars no longer in the session stay in the list, dimmed."),
         HudOption.Bool("showHeader", "Column headings", true),
         HudOption.Columns("header", "Header", "", Strips.Header),
         HudOption.Columns("footer", "Footer", "classFastest,best,last", Strips.Footer),
         HudOption.Bool("highlightMe", "Highlight my row", true, "Your row tinted in the accent color, your position in a block"),
         HudOption.Bool("stripes", "Row shading", true),
-    }.Concat(FieldColumns.Shared).Select(o => o.Key == "decimals" ? o with { Default = "2" } : o).ToArray();
+        RowLooks.LapColors,
+        RowLooks.LapPattern,
+    }.Concat(FieldColumns.Shared).Concat(RowLooks.Shared).Concat(TableLooks.Shared).Concat(FieldDataColumns.Options).Concat(ClosingFast.Options).Concat(PinnedRows.Options).Append(TableLooks.ClassHeadLook).Select(o => o.Key == "decimals" ? o with { Default = "2" } : o).ToArray();
 
     private static readonly string[] PlusTemplates = { "+00", "+00.0", "+00.00", "+00.000" };
     private static readonly string[] GapTemplates = { "+000", "+000.0", "+000.00", "+000.000" };
 
     public override void Draw(HudPainter p, HudView v)
     {
-        p.Inset(0, 0, HudTable.FastestRoom(p, v, 1.38f), 0);
+        p.Inset(0, 0, HudTable.FastestRoom(p, v, 1.38f * TableLooks.RowScale(v)), 0);
         try { DrawStandings(p, v); }
         finally { p.EndInset(); }
     }
@@ -1314,6 +1817,9 @@ internal sealed class StandingsWidget : HudWidget
         var f = v.Frame;
         var o = v.Options;
         _hits.Clear();
+        _drawn.Clear();
+        _gapHead = RectangleF.Empty;
+        int cycleClass = CycleClass(v);
         float pad = 6 * p.Density, sep = p.PieceGap, pill = p.PillHeight;
         float minRows = p.LineHeight(p.Body) * 1.38f * p.Density * 4;
         var box = p.Bounds;
@@ -1322,21 +1828,21 @@ internal sealed class StandingsWidget : HudWidget
         bool split = o.Bool("group") && (f.Session.NumCarClasses > 1 || tiers);
         var headerItems = o.Columns("header");
         var footerItems = o.Columns("footer");
-        bool titleShown = o.Bool("title");
+        bool titleShown = o.Bool("title") && p.TitleRowShown;
         float belowTitle = box.Height - (titleShown ? pill + sep : 0);
         bool headerShown = headerItems.Count > 0 && belowTitle - pill - sep - pad * 2 > minRows;
         float belowHeader = belowTitle - (headerShown ? pill + sep : 0);
         bool footShown = footerItems.Count > 0 && belowHeader - pill - sep - pad * 2 > minRows;
         var whole = box;
-        p.Panel(whole);
         Span<RectangleF> parts = stackalloc RectangleF[4];
         p.Arrange(v, "standings.blocks", box, false, sep, BlockParts,
             stackalloc float[] { titleShown ? pill : -1, headerShown ? pill : -1, 0, footShown ? pill : -1 }, parts);
         var (tr, headRow, footRow) = (parts[0], parts[1], parts[3]);
+        p.TitledPanel(whole, titleShown ? tr : RectangleF.Empty);
         box = parts[2];
         if (titleShown)
         {
-            p.TitleText(tr, "Standings", f.SessionKind == SessionKind.Race ? RelativeWidget.Remaining(v) : PooledText.Concat(v.Race.SessionLabel, " · ", RelativeWidget.Remaining(v)));
+            p.TitleText(tr, cycleClass != int.MinValue ? ClassName(f, cycleClass) : "Standings", f.SessionKind == SessionKind.Race ? RelativeWidget.Remaining(v) : PooledText.Concat(v.Race.SessionLabel, " · ", RelativeWidget.Remaining(v)));
             HudTable.BlockSeam(p, whole, tr);
             p.Region("title", tr);
             if (o.Bool("progress") && Progress(f) is { } done)
@@ -1357,12 +1863,17 @@ internal sealed class StandingsWidget : HudWidget
         bool multi = f.Session.NumCarClasses > 1;
         bool group = o.Bool("group") && (multi || tiers);
         string gapTo = o.Choice("gapTo");
+        if (o.Bool("gapClick") && _swapGap) gapTo = gapTo == "interval" ? "leader" : "interval";
         int me = f.PlayerCarIdx;
         bool retired = o.Bool("retired");
         var standings = _shown;
         standings.Clear();
-        foreach (var s in v.Race.Standings)
-            if (v.ClassShown(s.CarIdx) && (retired || f.CarActive(s.CarIdx))) standings.Add(s);
+        var all = v.Race.Standings;
+        for (int i = 0; i < all.Count; i++)
+        {
+            var s = all[i];
+            if (v.ClassShown(s.CarIdx) && (retired || f.CarActive(s.CarIdx)) && (cycleClass == int.MinValue || FieldOrder.ClassOf(f, s.CarIdx) == cycleClass)) standings.Add(s);
+        }
         var None = Cell.Empty(p.P);
 
         Cell Gap(int car)
@@ -1397,8 +1908,34 @@ internal sealed class StandingsWidget : HudWidget
             if (leader) return new Cell(race ? "Leader" : RaceFormat.LapTime(f.CarBestLap[car] > 0 ? f.CarBestLap[car] : null), p.P.Muted);
             if (laps > 0 && gapTo != "interval") return new Cell(HudTable.LapsText(p, laps), p.P.Slate);
             if (g is null) return new Cell(RaceFormat.Missing, p.P.Faint);
-            return new Cell(gapTo == "player" ? RaceFormat.Gap(g, Math.Max(1, decimals)) : RaceFormat.Plus(g, decimals), p.P.Heading, true);
+            return new Cell(gapTo == "player" ? RaceFormat.Gap(g, Math.Max(1, decimals)) : RaceFormat.Plus(g, decimals), gapTo == "leader" ? p.P.Heading : RowLooks.GapInk(p, v, g.Value, p.P.Heading), true);
         }
+
+        string look = o.Choice("style");
+        _fx.Begin(p, v, multi, look is Table or Tower);
+        TableLooks.Begin(p, v);
+        if (look is Tower or GapLine)
+        {
+            var inner = box.Inflated(-pad, -pad);
+            p.Region("rows", inner);
+            float below = pad + (footShown ? pill + sep : 0);
+            if (look == Tower)
+            {
+                List<List<StandingRow>> towerBlocks;
+                if (group) towerBlocks = Blocks(f, standings, o.Choice("classOrder") == "fastest", tiers ? modes : default);
+                else
+                {
+                    _single.Clear();
+                    _single.Add(standings);
+                    towerBlocks = _single;
+                }
+                DrawTower(p, v, inner, towerBlocks, Gap, below, tiers ? modes : default);
+            }
+            else DrawGapLine(p, v, inner, standings, below);
+            return;
+        }
+        bool brackets = o.Bool("brackets") && race;
+        if (brackets) area = new RectangleF(area.X, area.Y, area.Width - MathF.Round(7 * p.Density), area.Height);
 
         var cols = _cols;
         cols.Clear();
@@ -1407,27 +1944,40 @@ internal sealed class StandingsWidget : HudWidget
             Column? c = id switch
             {
                 "int" => new Column(id, "INT", PlusTemplates[Math.Clamp(o.Int("decimals"), 0, PlusTemplates.Length - 1)], HAlign.Right, car => v.Race.StandingOf(car) is { } s && (group ? s.ClassInterval : s.Interval) is { } i
-                    ? new Cell(RaceFormat.Plus(i, o.Int("decimals")), p.P.Muted) : None),
+                    ? new Cell(RaceFormat.Plus(i, o.Int("decimals")), RowLooks.GapInk(p, v, i, p.P.Muted)) : None),
                 "gapme" => new Column(id, "YOU", "+00.0", HAlign.Right, car => car == me || (uint)me >= TelemetryFrame.MaxCars ? None
-                    : FieldOrder.GapSeconds(f, me, car, v.Race.Profile) is { } g2 ? new Cell(RaceFormat.Gap(-g2), p.P.Muted) : new Cell(RaceFormat.Missing, p.P.Faint)),
+                    : FieldOrder.GapSeconds(f, me, car, v.Race.Profile) is { } g2 ? new Cell(RaceFormat.Gap(-g2), RowLooks.GapInk(p, v, g2, p.P.Muted)) : new Cell(RaceFormat.Missing, p.P.Faint)),
                 _ => FieldColumns.Make(id, p, v, Gap, gapTo == "interval" ? "INT" : gapTo == "player" ? "TO YOU" : "GAP S"),
             };
             if (c is null) continue;
             if (id == "gap" && gapTo != "player") c = c with { Template = GapTemplates[Math.Clamp(o.Int("decimals"), 0, GapTemplates.Length - 1)] };
+            if (id == "name")
+            {
+                bool pitShown = o.Columns("columns").Contains("pit");
+                c = c with
+                {
+                    PitTag = _fx.PitTags && !pitShown ? car => f.CarOnPitRoad[car] ? "PIT" : null : null,
+                    PitTagShown = _fx.PitShown,
+                    Moved = _fx.Moved,
+                };
+            }
             cols.Add(c);
         }
         FieldColumns.InlineBadge(cols, p, v);
+        TableLooks.Apply(cols, p, v);
         var font = p.Body;
-        float natural = FieldColumns.AddOlderLaps(cols, p, v, font, area.Width);
-        var fitted = HudTable.Fit(p, cols, area.Width, font);
+        var fitFont = RowLooks.OwnFont(v) ? RowLooks.MyFont(p, v, font) : font;
+        float natural = FieldColumns.AddOlderLaps(cols, p, v, fitFont, area.Width);
+        var fitted = HudTable.Fit(p, cols, area.Width, fitFont);
         var style = RowStyle.Of(v);
-        float rowH = p.LineHeight(font) * 1.38f * p.Density;
+        float rowH = p.LineHeight(font) * 1.38f * TableLooks.RowScale(v) * p.Density;
         float y = area.Y;
         float headH = o.Bool("showHeader") ? p.LineHeight(p.Tiny) + 4 : 0;
         p.Region("rows", area);
         if (headH > 0 && !group)
         {
             HudTable.Header(p, fitted, new RectangleF(area.X, y, area.Width, headH));
+            _gapHead = HudTable.ColumnBox(fitted, new RectangleF(area.X, y, area.Width, headH), "gap");
             p.Region("headings", new RectangleF(area.X, y, area.Width, headH));
             y += headH;
         }
@@ -1497,9 +2047,22 @@ internal sealed class StandingsWidget : HudWidget
             fit = roomRows;
         }
         var shown = Pick(pickFrom, Math.Max(1, fit), top, otherTop, me, around);
+        if (PinnedRows.Any(v))
+            shown = PinnedRows.Standings(v, shown, blocks, pickFrom, less => Pick(pickFrom, Math.Max(1, fit - less), top, otherTop, me, Math.Max(0, around - less)),
+                o.Choice("divider") != "none" ? BreakRoom(p) / rowH : 0);
         bool highlight = o.Bool("highlightMe"), stripes = o.Bool("stripes");
         bool multiclass = f.Session.NumCarClasses > 1;
         bool classRows = multiclass && o.Bool("classRows"), classBorder = multiclass && o.Bool("classBorder");
+        var myPalette = _fx.MyPalette(p);
+        var myFont = RowLooks.MyFont(p, v, font);
+        int listedCount = 0;
+        foreach (var block in shown) listedCount += block.Count;
+        Span<int> listed = stackalloc int[Math.Min(listedCount, TelemetryFrame.MaxCars * 2)];
+        listedCount = 0;
+        foreach (var block in shown)
+            foreach (var (row, _) in block)
+                if (listedCount < listed.Length) listed[listedCount++] = row.CarIdx;
+        int closing = ClosingFast.Car(p, v, listed);
         int drawn = 0;
         bool firstBlock = true;
         for (int b = 0; b < blocks.Count; b++)
@@ -1527,6 +2090,7 @@ internal sealed class StandingsWidget : HudWidget
                 if (firstBlock && headH > 0)
                 {
                     HudTable.Header(p, fitted, new RectangleF(area.X, y, area.Width, headH));
+                    _gapHead = HudTable.ColumnBox(fitted, new RectangleF(area.X, y, area.Width, headH), "gap");
                     p.Region("headings", new RectangleF(area.X, y, area.Width, headH));
                     y += headH;
                 }
@@ -1558,12 +2122,12 @@ internal sealed class StandingsWidget : HudWidget
                 }
                 last = index;
                 if (y + rowH > area.Bottom + 1) break;
-                var rowBox = new RectangleF(area.X, y, area.Width, rowH - p.RowGap);
                 int car = row.CarIdx;
+                var rowBox = new RectangleF(area.X, _fx.RowY(car, y, rowH, area, rowH - p.RowGap), area.Width, rowH - p.RowGap);
                 int emphasis = car == me && highlight ? 1 : car == v.Race.SelectedCar ? 2 : 0;
-                bool dim = !f.CarActive(car) || f.CarOnPitRoad[car];
-                Color? tint = null;
-                if (race && LapsOnMe(f, car) is var lapsOnMe && lapsOnMe != 0) tint = lapsOnMe > 0 ? p.P.Lapping : p.P.Lapped;
+                int lapsOnMe = race ? LapsOnMe(f, car) : 0;
+                bool dim = !f.CarActive(car) || _fx.Dim(car, f.CarOnPitRoad[car]) || _fx.LapDim(lapsOnMe, car == me);
+                Color? tint = _fx.LapTint(p, v, lapsOnMe, car == me);
                 int classId = FieldOrder.ClassOf(f, car);
                 var cls = p.ClassColor(f.Session, classId);
                 bool outlined = classBorder && !group;
@@ -1572,23 +2136,332 @@ internal sealed class StandingsWidget : HudWidget
                 if (outlined) rowBox = HudTable.ClassGap(p, rowBox, runTop && i > 0, runBottom && i < shown[b].Count - 1);
                 var clip = p.ClipEnds(rowBox, HudTable.ClassRadius(p), runTop, runBottom);
                 if (classRows) HudTable.ClassFill(p, rowBox, cls, dim);
-                HudTable.Row(p, fitted, rowBox, car, cls, emphasis, dim, font, tint, stripes && drawn++ % 2 == 1, style, classRows, !outlined, multiclass && !classRows);
+                _fx.Under(p, v, rowBox, car, lapsOnMe, car == me, dim);
+                if (car == closing) ClosingFast.Under(p, rowBox, dim);
+                if (_fx.LapHatch(p, v, lapsOnMe, car == me) is { } hatch) RelativeWidget.Hatch(p, rowBox, hatch, dim);
+                var basis = p.P;
+                if (emphasis == 1 && myPalette is not null) p.P = myPalette;
+                HudTable.Row(p, fitted, rowBox, car, cls, emphasis, dim, car == me ? myFont : font, tint, stripes && drawn++ % 2 == 1, style, classRows, !outlined, multiclass && !classRows);
+                if (i > 0) TableLooks.Divide(p, rowBox);
+                _fx.Over(p, rowBox, car, car == me);
+                if (car == closing) ClosingFast.Over(p, rowBox, dim);
+                p.P = basis;
                 p.Unclip(clip);
                 if (classBorder && !group) _runs.Add(classId, cls, rowBox);
                 if (car == me) p.Region("myrow", rowBox);
                 _hits.Add((car, rowBox));
+                if (brackets) _drawn.Add((row, rowBox, b, index));
                 y += rowH;
             }
             if (group) y += blockPad + blockGap;
         }
+        if (brackets) Brackets(p, f, o.Number("bracketGap"), area.Right);
         _runs.Outline(p);
         float footH = footShown ? pill + sep : 0;
         p.Need(natural + pad * 2, y + (group ? 0 : pad) + footH);
         HudTable.Track(p, fitted, RectangleF.FromLTRB(area.X, area.Y, area.Right, Math.Max(y, area.Y + rowH)));
-        if (o.Bool("flagEdge")) HudTable.FlagEdge(p, f, o.Int("flagWidth"));
     }
 
     private static readonly string[] BlockParts = { "title", "header", "table", "footer" };
+
+    private readonly List<(StandingRow Row, RectangleF Box, int Block, int Index)> _drawn = new();
+    private RectangleF _gapHead;
+    private bool _swapGap;
+    private readonly int[] _cycleClasses = new int[16];
+
+    private int CycleClass(HudView v)
+    {
+        var f = v.Frame;
+        if (!v.Options.Bool("cycle") || f.Session.NumCarClasses < 2) return int.MinValue;
+        int count = 0;
+        var all = v.Race.Standings;
+        for (int i = 0; i < all.Count && count < _cycleClasses.Length; i++)
+        {
+            int cls = FieldOrder.ClassOf(f, all[i].CarIdx);
+            if (v.ClassShown(all[i].CarIdx) && Array.IndexOf(_cycleClasses, cls, 0, count) < 0) _cycleClasses[count++] = cls;
+        }
+        if (count < 2) return int.MinValue;
+        return _cycleClasses[ClassCycle.Index(Environment.TickCount64, v.Options.Int("cycleSeconds"), count)];
+    }
+
+    private static string ClassName(TelemetryFrame f, int classId)
+    {
+        var drivers = f.Session.Drivers;
+        for (int i = 0; i < drivers.Count; i++)
+            if (drivers[i].ClassId == classId && drivers[i].Races && drivers[i].ClassLabel.Length > 0) return drivers[i].ClassLabel;
+        return "Standings";
+    }
+
+    private bool[] _joined = new bool[TelemetryFrame.MaxCars];
+    private readonly (int First, int Last)[] _bracketRuns = new (int, int)[TelemetryFrame.MaxCars];
+
+    private void Brackets(HudPainter p, TelemetryFrame f, double within, float x0)
+    {
+        int n = _drawn.Count;
+        if (n < 2) return;
+        if (_joined.Length < n) _joined = new bool[n];
+        static double? Gap(StandingRow s) => s.ClassPosition == 1 ? 0 : s.GapToClassLeader;
+        for (int i = 0; i < n - 1; i++)
+        {
+            var (a, _, ba, ia) = _drawn[i];
+            var (b, _, bb, ib) = _drawn[i + 1];
+            _joined[i] = ba == bb && ib == ia + 1 && FieldOrder.ClassOf(f, a.CarIdx) == FieldOrder.ClassOf(f, b.CarIdx)
+                && f.CarActive(a.CarIdx) && f.CarActive(b.CarIdx) && GapGroups.Joined(Gap(a), Gap(b), a.ClassLapsDown, b.ClassLapsDown, within);
+        }
+        int runs = GapGroups.Runs(_joined.AsSpan(0, n - 1), _bracketRuns);
+        float d = p.Density, w = MathF.Max(1.5f, MathF.Round(2 * d)), x = x0 + MathF.Round(4 * d), tick = MathF.Round(3 * d), inset = MathF.Round(3 * d);
+        var c = p.P.Warn;
+        for (int k = 0; k < runs; k++)
+        {
+            var (first, last) = _bracketRuns[k];
+            float top = _drawn[first].Box.Y + inset, bottom = _drawn[last].Box.Bottom - inset;
+            p.Fill(new RectangleF(x, top, w, bottom - top), c);
+            p.Fill(new RectangleF(x - tick, top, tick, w), c);
+            p.Fill(new RectangleF(x - tick, bottom - w, tick, w), c);
+        }
+    }
+
+    [ThreadStatic] private static Dictionary<string, (string Full, string Three)>? _towerNames;
+
+    private static (string Full, string Three) TowerName(HudPainter p, TelemetryFrame f, int car)
+    {
+        if (!f.Session.ByCar.TryGetValue(car, out var d)) return (RaceFormat.Missing, RaceFormat.Missing);
+        string name = d.Name.Length > 0 ? d.Name : d.TeamName;
+        var known = _towerNames ??= new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+        if (known.TryGetValue(name, out var both)) return both;
+        if (known.Count >= 512) known.Clear();
+        string last = RaceFormat.Name(name, "last", true);
+        if (last.Length == 0) last = name;
+        string three = last.Length <= 3 ? last : last[..3];
+        return known[name] = (p.LabelText(last), p.LabelText(three));
+    }
+
+    private void DrawTower(HudPainter p, HudView v, RectangleF area, List<List<StandingRow>> blocks, Func<int, Cell> gap, float below, TierModes modes)
+    {
+        var f = v.Frame;
+        var o = v.Options;
+        var pal = p.P;
+        float d = p.Density;
+        var bold = p.Bold;
+        var font = p.Body;
+        float rowH = MathF.Round(p.LineHeight(bold) * 1.3f * d);
+        float posW = MathF.Ceiling(p.Measure("00", bold) + 14 * d), edge = MathF.Round(4 * d);
+        float gapW = Math.Max(p.Measure("+00.00", font), p.Measure("Leader", font));
+        float natural = posW + edge + 10 * d + p.Measure("WWW", bold) + 16 * d + gapW + 8 * d;
+        int filled = 0, total = 0;
+        foreach (var b in blocks) if (b.Count > 0) { filled++; total += b.Count; }
+        bool bands = filled > 1;
+        float bandH = bands ? MathF.Round(p.LineHeight(p.Label) + 7 * d) : 0, breakH = MathF.Round(6 * d);
+        int top = o.Int("top"), otherTop = o.Int("otherTop"), around = o.Int("around");
+        int want = Math.Min(total, top + around + 1 + (filled - 1) * otherTop);
+        p.Need(natural + 12 * d, area.Y + filled * bandH + Math.Max(1, want) * rowH + breakH * 2 + below);
+        p.NeedWidth(natural + 12 * d);
+        int fit = Math.Max(1, (int)((area.Height - filled * bandH - breakH * 2) / rowH));
+        var shown = Pick(blocks, fit, top, otherTop, f.PlayerCarIdx, around);
+        bool multi = f.Session.NumCarClasses > 1, grouped = o.Bool("group") && (multi || modes.Any);
+        bool marks = o.Bool("marks");
+        float y = area.Y;
+        int k = 0;
+        for (int b = 0; b < blocks.Count; b++)
+        {
+            if (shown[b].Count == 0) continue;
+            if (bands)
+            {
+                if (y + bandH + rowH > area.Bottom + 1) break;
+                int lead = blocks[b][0].CarIdx;
+                var bc = p.ClassColor(f.Session, FieldOrder.ClassOf(f, lead));
+                var tier = modes.Any ? ProAm.TierOf(f.Session, lead, modes) : LeagueTier.None;
+                string cname = ClassName(f, FieldOrder.ClassOf(f, lead));
+                string label = p.LabelText(tier == LeagueTier.None ? cname : multi ? PooledText.Concat(cname, " ", ProAm.Tier(tier)) : ProAm.Tier(tier));
+                var band = new RectangleF(area.X, y, area.Width, bandH - Math.Max(1, p.RowGap));
+                p.Fill(band, HudPalette.Alpha(bc, 45));
+                p.Fill(new RectangleF(band.X, band.Y, posW + edge, band.Height), HudPalette.Alpha(HudTable.MedalColor(tier) ?? bc, 200));
+                p.Text(label, p.Label, HudPalette.Mix(bc, pal.Heading, 0.35), new RectangleF(band.X + posW + edge + 10 * d, band.Y, band.Width - posW - edge - 14 * d, band.Height), HAlign.Left, VAlign.Center);
+                p.Region("classhead", band);
+                y += bandH;
+            }
+            int last = -1;
+            foreach (var (s, index) in shown[b])
+            {
+                if (last >= 0 && index > last + 1)
+                {
+                    p.Line(area.X + posW, y + breakH / 2 - 1, area.Right, y + breakH / 2 - 1, HudPalette.Alpha(pal.LineStrong, 140), 1);
+                    y += breakH;
+                }
+                last = index;
+                if (y + rowH > area.Bottom + 1) break;
+                float rowY = _fx.RowY(s.CarIdx, y, rowH, area, rowH - Math.Max(1, p.RowGap));
+                TowerRow(p, v, new RectangleF(area.X, rowY, area.Width, rowH - Math.Max(1, p.RowGap)), s, gap, posW, edge, grouped, modes, marks, k++);
+                y += rowH;
+            }
+        }
+    }
+
+    private void TowerRow(HudPainter p, HudView v, RectangleF row, StandingRow s, Func<int, Cell> gap, float posW, float edge, bool grouped, TierModes modes, bool marks, int k)
+    {
+        var f = v.Frame;
+        var pal = p.P;
+        float d = p.Density;
+        var bold = p.Bold;
+        var font = p.Body;
+        int car = s.CarIdx;
+        bool mine = car == f.PlayerCarIdx;
+        bool dim = !f.CarActive(car) || f.CarOnPitRoad[car];
+        Color A(Color c) => dim ? HudPalette.Alpha(c, 150) : c;
+        if (mine) p.YouRow(row);
+        else p.Fill(row, HudPalette.Alpha(pal.Heading, k % 2 == 0 ? 10 : 5));
+        var posBox = new RectangleF(row.X, row.Y, posW, row.Height);
+        var block = mine ? pal.Player : HudPalette.Alpha(pal.Heading, 225);
+        p.Fill(posBox, A(block));
+        int pos = !grouped ? s.Position : modes.Any ? FieldColumns.TierPosition(v, car, modes) : s.ClassPosition;
+        p.Text(pos > 0 ? PooledText.Number("", pos) : RaceFormat.Missing, bold, HudPalette.On(block), posBox, HAlign.Center, VAlign.Center, false);
+        var cls = p.ClassColor(f.Session, FieldOrder.ClassOf(f, car));
+        p.Fill(new RectangleF(posBox.Right, row.Y, edge, row.Height), A(cls));
+        float x = posBox.Right + edge + 10 * d;
+        var cell = gap(car);
+        bool inPit = f.CarOnPitRoad[car];
+        string tail = inPit ? "PIT" : cell.Text;
+        float tw = inPit ? HudTable.TagWidth(p, "PIT") : p.Measure(tail, font);
+        float tailX = row.Right - 8 * d - tw;
+        if (inPit)
+        {
+            float th = HudTable.TagHeight(p, row.Height);
+            HudTable.Tag(p, new RectangleF(tailX, row.Y + (row.Height - th) / 2, tw, th), "PIT", HudPalette.Alpha(pal.Heading, dim ? 170 : 225), HudPalette.On(pal.Heading));
+        }
+        else p.Text(tail, font, A(mine ? pal.PlayerText : cell.Color == pal.Heading ? pal.Text : cell.Color), new RectangleF(tailX - 2, row.Y, tw + 2, row.Height), HAlign.Right, VAlign.Center, false);
+        var (full, three) = TowerName(p, f, car);
+        float room = tailX - 10 * d - x;
+        string name = p.Measure(full, bold) <= room ? full : three;
+        if (room > 8 * d) p.Text(name, bold, A(mine ? pal.PlayerText : pal.Heading), new RectangleF(x, row.Y, room, row.Height), HAlign.Left, VAlign.Center);
+        if (marks && f.CarBestLap[car] > 0 && FieldColumns.Fastest(f, f.Session.NumCarClasses > 1 ? FieldOrder.ClassOf(f, car) : null) is { } fl && fl.Car == car)
+            p.Fill(new RectangleF(row.Right - MathF.Round(3 * d), row.Y, MathF.Round(3 * d), row.Height), pal.Fastest);
+        _fx.Over(p, row, car, mine);
+        if (mine) p.Region("myrow", row);
+        _hits.Add((car, row));
+    }
+
+    private void DrawGapLine(HudPainter p, HudView v, RectangleF area, List<StandingRow> standings, float below)
+    {
+        var f = v.Frame;
+        var pal = p.P;
+        float d = p.Density;
+        int count = 0;
+        for (int i = 0; i < standings.Count && count < _cycleClasses.Length; i++)
+        {
+            int cls = FieldOrder.ClassOf(f, standings[i].CarIdx);
+            if (Array.IndexOf(_cycleClasses, cls, 0, count) < 0) _cycleClasses[count++] = cls;
+        }
+        float tinyH = p.LineHeight(p.Tiny);
+        float lineH = MathF.Round(tinyH * 2 + 22 * d);
+        float gapY = MathF.Round(4 * d);
+        bool multi = f.Session.NumCarClasses > 1;
+        p.Need(320, area.Y + Math.Max(1, count) * lineH + Math.Max(0, count - 1) * gapY + below);
+        p.NeedWidth(260);
+        if (count == 0) return;
+        int myClass = FieldOrder.ClassOf(f, f.PlayerCarIdx);
+        int lines = Math.Clamp((int)((area.Height + gapY) / (lineH + gapY)), 1, count);
+        if (lines < count)
+        {
+            int mine = Array.IndexOf(_cycleClasses, myClass, 0, count);
+            if (mine >= lines) _cycleClasses[lines - 1] = myClass;
+        }
+        float pillW = 0;
+        if (multi)
+            for (int k = 0; k < lines; k++) pillW = Math.Max(pillW, p.Measure(ClassName(f, _cycleClasses[k]), p.Label));
+        if (pillW > 0) pillW += 12 * d;
+        float top = area.Y + Math.Max(0, (area.Height - lines * lineH - (lines - 1) * gapY) / 2);
+        for (int k = 0; k < lines; k++)
+            GapLineRow(p, v, new RectangleF(area.X, top + k * (lineH + gapY), area.Width, lineH), _cycleClasses[k], pillW, standings);
+    }
+
+    private void GapLineRow(HudPainter p, HudView v, RectangleF line, int classId, float pillW, List<StandingRow> standings)
+    {
+        var f = v.Frame;
+        var pal = p.P;
+        float d = p.Density;
+        var color = p.ClassColor(f.Session, classId);
+        p.Fill(line, HudPalette.Alpha(pal.Heading, 6));
+        float x0 = line.X + 8 * d;
+        if (pillW > 0)
+        {
+            float ph = p.LineHeight(p.Label) + 4 * d;
+            p.Pill(new RectangleF(x0, line.Y + (line.Height - ph) / 2, pillW, ph), ClassName(f, classId), color, p.Label);
+            x0 += pillW + 10 * d;
+        }
+        bool race = f.SessionKind == SessionKind.Race;
+        double most = 0;
+        int lapped = 0;
+        for (int i = 0; i < standings.Count; i++)
+        {
+            var s = standings[i];
+            if (FieldOrder.ClassOf(f, s.CarIdx) != classId) continue;
+            if (race && s.ClassLapsDown > 0) { lapped++; continue; }
+            if (s.GapToClassLeader is { } g) most = Math.Max(most, g);
+        }
+        double range = Math.Max(5, Math.Ceiling(_rangeGlide.To(classId & 63, most, p.ReducedMotion)));
+        string end = PooledText.Concat(PooledText.Number("+", (long)range), PooledText.Concat(" ", Units.S));
+        float lapZone = lapped > 0 ? p.Measure("+00L", p.Tiny) + 14 * d : 0;
+        float endW = p.Measure(end, p.Tiny);
+        float x1 = line.Right - 10 * d - lapZone - endW - 8 * d;
+        if (x1 - x0 < 40 * d) return;
+        float cy = MathF.Round(line.Y + line.Height / 2);
+        float tinyH = p.LineHeight(p.Tiny);
+        p.Line(x0, cy, x1, cy, HudPalette.Alpha(pal.LineStrong, 160), Math.Max(1, d));
+        p.Line(x0, cy - 3 * d, x0, cy + 3 * d, HudPalette.Alpha(pal.LineStrong, 160), 1);
+        p.Line(x1, cy - 3 * d, x1, cy + 3 * d, HudPalette.Alpha(pal.LineStrong, 160), 1);
+        p.Text(end, p.Tiny, pal.Faint, new RectangleF(x1 + 6 * d, cy - tinyH / 2, endW + 2, tinyH), HAlign.Left, VAlign.Center, false);
+        int me = f.PlayerCarIdx;
+        float r = MathF.Round(3.5f * d);
+        float aboveRight = float.NegativeInfinity, belowRight = float.NegativeInfinity;
+        int side = 0;
+        float meX = float.NaN;
+        var youFont = p.SmallBold;
+        float youW = p.Measure("You", youFont) + 8 * d;
+        for (int i = 0; i < standings.Count; i++)
+        {
+            var s = standings[i];
+            if (s.CarIdx != me || FieldOrder.ClassOf(f, me) != classId) continue;
+            bool down = race && s.ClassLapsDown > 0;
+            double g = s.ClassPosition == 1 ? 0 : s.GapToClassLeader ?? -1;
+            if (down || g >= 0) meX = _gapGlide.To(me, down ? x1 + endW + 14 * d + lapZone / 2 : x0 + (float)(Math.Min(1, g / range) * (x1 - x0)), p.ReducedMotion);
+        }
+        float youL = float.IsNaN(meX) ? float.NaN : meX - youW / 2, youR = youL + youW;
+        for (int i = 0; i < standings.Count; i++)
+        {
+            var s = standings[i];
+            if (FieldOrder.ClassOf(f, s.CarIdx) != classId) continue;
+            int car = s.CarIdx;
+            bool down = race && s.ClassLapsDown > 0;
+            double g = s.ClassPosition == 1 ? 0 : s.GapToClassLeader ?? -1;
+            if (!down && g < 0) continue;
+            float x = _gapGlide.To(car, down ? x1 + endW + 14 * d + lapZone / 2 : x0 + (float)(Math.Min(1, g / range) * (x1 - x0)), p.ReducedMotion);
+            bool dim = !f.CarActive(car) || f.CarOnPitRoad[car];
+            if (car == me) continue;
+            p.Dot(x, cy, r, dim ? HudPalette.Alpha(color, 140) : color);
+            string label = down ? HudTable.LapsText(p, s.ClassLapsDown) : f.Session.ByCar.TryGetValue(car, out var dr) && dr.CarNumber.Length > 0 ? PooledText.Concat("#", dr.CarNumber) : "";
+            if (label.Length == 0) continue;
+            float lw = p.Measure(label, p.Tiny);
+            bool up = side % 2 == 0;
+            float left = x - lw / 2;
+            ref float right = ref up ? ref aboveRight : ref belowRight;
+            if (left < right + 3 * d) continue;
+            if (!up && !float.IsNaN(youL) && left < youR + 3 * d && left + lw > youL - 3 * d) continue;
+            right = left + lw;
+            side++;
+            float ly = up ? cy - r - 2 * d - tinyH : cy + r + 2 * d;
+            p.Text(label, p.Tiny, dim ? pal.Faint : pal.Muted, new RectangleF(left, ly, lw + 2, tinyH), HAlign.Left, VAlign.Center, false);
+        }
+        if (!float.IsNaN(meX))
+        {
+            p.Dot(meX, cy, r + 2 * d, pal.Accent);
+            p.Dot(meX, cy, r - 0.5f * d, pal.PlayerText);
+            var you = new RectangleF(youL, cy + r + 2 * d, youW, p.LineHeight(youFont));
+            p.Fill(you, pal.Player);
+            p.Text("You", p.SmallBold, pal.PlayerText, you, HAlign.Center, VAlign.Center, false);
+            p.Region("myrow", you);
+        }
+    }
+
     internal static int LapsOnMe(TelemetryFrame f, int car)
     {
         int me = f.PlayerCarIdx;
@@ -1619,11 +2492,7 @@ internal sealed class StandingsWidget : HudWidget
         float d = p.Density, gap = 8 * d;
         var f = v.Frame;
         var show = v.Options.Columns("classInfo");
-        p.Fill(new RectangleF(hr.X, hr.Y, MathF.Round(3 * d), hr.Height), bar, 1);
-        float x = hr.X + MathF.Round(3 * d) + gap;
-        float nameW = Math.Min(p.Measure(name, p.SmallBold) + 2, Math.Max(0, hr.Right - x));
-        p.Text(name, p.SmallBold, ink, new RectangleF(x, hr.Y, nameW, hr.Height), HAlign.Left, VAlign.Center);
-        x += nameW + gap;
+        float x = TableLooks.ClassName(p, v, hr, name, ink, bar);
         float right = hr.Right;
         if (show.Contains("fastest") && FieldColumns.Fastest(f, FieldOrder.ClassOf(f, block[0].CarIdx)) is { } fl)
         {
@@ -1819,6 +2688,11 @@ internal sealed class StandingsWidget : HudWidget
 
     public override bool Click(PointF at, HudView v)
     {
+        if (v.Options.Bool("gapClick") && _gapHead.Width > 0 && _gapHead.Contains(at))
+        {
+            _swapGap = !_swapGap;
+            return true;
+        }
         foreach (var (car, row) in _hits)
             if (row.Contains(at))
             {
@@ -1854,7 +2728,6 @@ internal static class Strips
     private static void Line(HudPainter p, HudView v, IReadOnlyList<string> fields, RectangleF r, string key)
     {
         var f = v.Frame;
-        var u = v.Units;
         var items = _items ??= new List<(string, string, Color?)>();
         var ids = _ids ??= new List<string>();
         var pointers = _pointers ??= new List<(double, Color)?>();
@@ -1926,14 +2799,14 @@ internal static class Strips
                         if (dr.Races) { all++; if (dr.ClassId == myClass) same++; }
                     items.Add(("CARS", all == 0 ? missing : f.Session.NumCarClasses > 1 && same > 0 ? PooledText.Number("", same, " / ", all) : all.ToString(CultureInfo.InvariantCulture), null));
                     break;
-                case "air": items.Add(("AIR", f.AirTemp is { } air ? RaceFormat.Temp(air, u) : missing, null)); break;
-                case "track": items.Add(("TRACK", f.TrackTemp is { } tt ? RaceFormat.Temp(tt, u) : missing, null)); break;
+                case "air": items.Add(("AIR", f.AirTemp is { } air ? RaceFormat.Temp(air, v.TempUnits) : missing, null)); break;
+                case "track": items.Add(("TRACK", f.TrackTemp is { } tt ? RaceFormat.Temp(tt, v.TempUnits) : missing, null)); break;
                 case "wind":
                     double? to = f.WindDir is { } from ? from + Math.PI : null;
-                    items.Add(("WIND", f.WindSpeed is { } ws ? PooledText.Concat(PooledText.Number("", RaceFormat.SpeedValue(ws, u), "0", CultureInfo.CurrentCulture, " "), RaceFormat.SpeedUnit(u), PooledText.Concat(" ", RaceFormat.Compass(to))) : missing, null));
+                    items.Add(("WIND", f.WindSpeed is { } ws ? PooledText.Concat(PooledText.Number("", RaceFormat.SpeedValue(ws, v.PlainSpeedUnits), "0", CultureInfo.CurrentCulture, " "), RaceFormat.SpeedUnit(v.PlainSpeedUnits), PooledText.Concat(" ", RaceFormat.Compass(to))) : missing, null));
                     break;
                 case "windarrow":
-                    string windSpeed = f.WindSpeed is { } wsp ? PooledText.Concat(PooledText.Number("", RaceFormat.SpeedValue(wsp, u), "0", CultureInfo.CurrentCulture, " "), RaceFormat.SpeedUnit(u)) : missing;
+                    string windSpeed = f.WindSpeed is { } wsp ? PooledText.Concat(PooledText.Number("", RaceFormat.SpeedValue(wsp, v.PlainSpeedUnits), "0", CultureInfo.CurrentCulture, " "), RaceFormat.SpeedUnit(v.PlainSpeedUnits)) : missing;
                     if (f.WindDir is { } blowsFrom && f.YawNorth is { } heading && f.WindSpeed is > WindArrow.CalmBelow)
                     {
                         while (pointers.Count < items.Count) pointers.Add(null);
@@ -1946,7 +2819,7 @@ internal static class Strips
                 case "clock": items.Add(("", RaceFormat.TimeOfDay(DateTime.Now, v.Settings.Clock24h), null)); break;
                 case "bias": items.Add(("BB", f.BrakeBias is { } bb ? PooledText.Number("", bb, "0.0", CultureInfo.InvariantCulture, "%") : missing, null)); break;
                 case "trackname": items.Add(("", f.Session.TrackDisplayName is { Length: > 0 } tn ? tn : f.Session.TrackName is { Length: > 0 } tn2 ? tn2 : missing, null)); break;
-                case "fuellevel": items.Add(("FUEL", f.Fuel is { } inTank ? RaceFormat.Fuel(inTank, u) : missing, null)); break;
+                case "fuellevel": items.Add(("FUEL", f.Fuel is { } inTank ? RaceFormat.Fuel(inTank, v.FuelUnits) : missing, null)); break;
                 case "rain": items.Add(("RAIN", f.Precipitation is { } pr ? PooledText.Number("", pr * 100, "0", CultureInfo.CurrentCulture, "%") : missing, f.Precipitation is > 0 ? p.P.ClutchInput : null)); break;
                 case "classpos":
                     int inClass = 0, myCls = f.Session.Player?.ClassId ?? int.MinValue;

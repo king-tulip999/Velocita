@@ -51,6 +51,7 @@ internal static class HudNight
     {
         Colors = look.Colors, Custom = look.Custom, Background = Math.Max(look.Background, 90), FontScale = look.FontScale,
         Density = look.Density, Corner = look.Corner, ReducedMotion = look.ReducedMotion, Outline = true, Font = look.Font,
+        Readable = look.Readable, Calm = look.Calm, MotionFeel = look.MotionFeel,
     };
 
     internal static HudPalette Build(Color tint)

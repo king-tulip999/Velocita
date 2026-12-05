@@ -19,6 +19,8 @@ internal static class BurnZonesEditor
                 O("tiles") with { ShowIf = Is(Widgets.BurnZonesWidget.Map) },
                 O("sectors") with { ShowIf = Is(Widgets.BurnZonesWidget.Bar) },
                 O("tip") with { ShowIf = Is(Widgets.BurnZonesWidget.Bar) },
+                O("liftList") with { ShowIf = Is(Widgets.BurnZonesWidget.Bar) },
+                O("saved") with { ShowIf = o => Is(Widgets.BurnZonesWidget.Bar)(o) || Is(Widgets.BurnZonesWidget.Map)(o) && o.Bool("tiles") },
                 O("rate") with { ShowIf = Is(Widgets.BurnZonesWidget.Gears) },
                 O("shift") with { ShowIf = Is(Widgets.BurnZonesWidget.Gears) },
                 O("foot") with { ShowIf = Is(Widgets.BurnZonesWidget.Gears) }),

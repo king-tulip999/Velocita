@@ -13,6 +13,7 @@ internal abstract record HudSetting(string Id)
     public bool InlineHelp { get; init; }
     public bool Dropdown { get; init; }
     public Func<HudOptions, bool>? ShowIf { get; init; }
+    public Func<HudOptions, string, string?>? Unavailable { get; init; }
     public bool Visible(HudOptions o) => ShowIf?.Invoke(o) ?? true;
 }
 
@@ -39,6 +40,11 @@ internal sealed record LanesSetting(string Id, string Title, IReadOnlyList<(stri
 internal sealed record TogglesSetting(string Id, string Title, IReadOnlyList<string> Toggles) : HudSetting(Id)
 {
     public override IReadOnlyList<string> Keys => Toggles;
+}
+
+internal sealed record ColorsSetting(string Id, string Title, IReadOnlyList<string> Colors) : HudSetting(Id)
+{
+    public override IReadOnlyList<string> Keys => Colors;
 }
 
 internal sealed record ClassFilterSetting() : HudSetting(HudClassFilter.ScopeKey)

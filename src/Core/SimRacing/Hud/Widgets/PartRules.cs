@@ -28,12 +28,96 @@ internal static class PartRules
         ("stretch", "Scale with the widget"),
     };
 
+    public static readonly (string Id, string Label)[] Fills =
+    {
+        ("plain", "Plain"),
+        ("gradient", "Gradient"),
+        ("carbon", "Carbon fiber"),
+    };
+
+    public static readonly (string Id, string Label)[] Clips =
+    {
+        ("box", "Box"),
+        ("circle", "Circle"),
+        ("hexagon", "Hexagon"),
+        ("slant", "Slant"),
+    };
+
+    public static readonly (string Id, string Label)[] ColorRules =
+    {
+        ("never", "Never"),
+        ("track", "On track"),
+        ("pits", "In the pits"),
+        ("yellow", "Under yellow"),
+        ("off", "After going off"),
+        ("garage", "In the garage"),
+        ("last", "In the last laps"),
+        ("value", "When a value…"),
+    };
+
+    public static readonly (string Id, string Label)[] ColorTargets =
+    {
+        ("border", "Border"),
+        ("background", "Background"),
+        ("text", "Text"),
+        ("bordertext", "Border and text"),
+        ("all", "Background, border and text"),
+    };
+
+    public static readonly (string Id, string Label)[] ColorTones =
+    {
+        ("danger", "Red"),
+        ("warn", "Amber"),
+        ("good", "Green"),
+        ("accent", "Accent"),
+        ("plum", "Purple"),
+        ("slate", "Grey"),
+    };
+
+    public static readonly (string Id, string Label)[] Animations =
+    {
+        ("none", "None"),
+        ("pulse", "Pulse"),
+        ("flash", "Flash"),
+        ("slide", "Slide in"),
+        ("fade", "Fade in"),
+        ("grow", "Grow"),
+    };
+
+    public static readonly (string Id, string Label)[] Triggers =
+    {
+        ("appears", "When it shows up"),
+        ("change", "When a value changes"),
+        ("color", "While its rule color is on"),
+        ("always", "All the time"),
+    };
+
+    public static string? Known((string Id, string Label)[] list, string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        for (int i = 1; i < list.Length; i++)
+            if (string.Equals(list[i].Id, id, StringComparison.OrdinalIgnoreCase)) return list[i].Id;
+        return null;
+    }
+
+    public static string Label((string Id, string Label)[] list, string? id)
+    {
+        foreach (var (key, label) in list)
+            if (key == id) return label;
+        return list[0].Label;
+    }
+
     public static string Tag(string? id) => All.FirstOrDefault(r => r.Id == id).Tag ?? "";
 
-    public static bool Met(Config.HudWidgetConfig part, HudView v)
+    public static bool Met(Config.HudWidgetConfig part, HudView v) => Test(part.ShowWhen, part.RuleSource ?? "fuelLaps", part.RuleAbove, part.RuleValue, v);
+
+    public static bool ColorMet(Config.HudWidgetConfig part, HudView v) =>
+        part.ColorWhen is not null && Test(part.ColorWhen, part.ColorSource ?? "deltaBest", part.ColorAbove, part.ColorValue, v);
+
+    public static bool Test(string? when, string source, bool above, double limit, HudView v)
     {
         var f = v.Frame;
-        return part.ShowWhen switch
+        return when switch
         {
             "track" => f.IsOnTrack && !f.OnPitRoad && !f.IsInGarage,
             "pits" => f.OnPitRoad || f.PlayerSurface is TrackSurface.InPitStall,
@@ -41,8 +125,12 @@ internal static class PartRules
             "off" => f.PlayerSurface is TrackSurface.OffTrack,
             "garage" => f.IsInGarage,
             "last" => v.Race.LapsToGo(f) is { } left && left <= LastLaps,
-            "value" => HudElements.Source(part.RuleSource ?? "fuelLaps").Get(v) is { } x && (part.RuleAbove ? x > part.RuleValue : x < part.RuleValue),
+            "value" => SourceOf(source).Get(v) is { } x && (above ? x > limit : x < limit),
             _ => true,
         };
     }
+
+    private static readonly Dictionary<string, ValueSource> BySource = HudElements.Sources.ToDictionary(s => s.Id, StringComparer.Ordinal);
+
+    public static ValueSource SourceOf(string? id) => id is not null && BySource.TryGetValue(id, out var s) ? s : HudElements.Sources[0];
 }

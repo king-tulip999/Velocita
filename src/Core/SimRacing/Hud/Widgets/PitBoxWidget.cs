@@ -9,7 +9,7 @@ namespace Core.SimRacing.Hud.Widgets;
 
 internal sealed class PitBoxWidget : HudWidget
 {
-    public const string Summary = "summary", Countdown = "countdown", Lane = "lane", Stop = "stop";
+    public const string Summary = "summary", Countdown = "countdown", Lane = "lane", Stop = "stop", Limiter = "limiter", Lollipop = "lollipop";
     public const double W = 340, H = 190;
     private const PitServices Tyres = PitServices.LeftFront | PitServices.RightFront | PitServices.LeftRear | PitServices.RightRear;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -32,7 +32,9 @@ internal sealed class PitBoxWidget : HudWidget
             new HudChoice(Summary, "Summary", "Meters to your box, your speed against the limit in words and where you'll rejoin"),
             new HudChoice(Countdown, "Countdown", "Meters to your box, your speed against the limit and the lane"),
             new HudChoice(Lane, "Lane drawing", "The pit lane with its ends, the cars in it and your box"),
-            new HudChoice(Stop, "Stop progress", "The stop counting down, each service and where you'll rejoin")),
+            new HudChoice(Stop, "Stop progress", "The stop counting down, each service and where you'll rejoin"),
+            new HudChoice(Limiter, "Limiter sign", "A big round speed limit sign with your speed beside it"),
+            new HudChoice(Lollipop, "Lollipop", "A board at your box: the distance on the way in, Stop while you're serviced, Go when it's done")),
         TitleRow,
         HudOption.Bool("chip", "Status tag", true, "Limiter on or off, Fueling, Service done and the like in the title row"),
         HudOption.Bool("verdict", "Speed verdict", true, "Under, on or over the limit in words"),
@@ -90,12 +92,14 @@ internal sealed class PitBoxWidget : HudWidget
             return;
         }
         if (live) Gather(p, v);
-        else Sample(p, style == Stop);
+        else Sample(p, style is Stop or Lollipop, p.ReducedMotion ? 0.3 : v.Now % 12.0 / 12.0);
         switch (style)
         {
             case Summary: DrawSummary(p, v); break;
             case Countdown: DrawCountdown(p, v); break;
             case Lane: DrawLane(p, v); break;
+            case Limiter: DrawLimiter(p, v); break;
+            case Lollipop: DrawLollipop(p, v); break;
             default: DrawStop(p, v); break;
         }
     }
@@ -235,20 +239,22 @@ internal sealed class PitBoxWidget : HudWidget
         }
     }
 
-    private void Sample(HudPainter p, bool stall)
+    private void Sample(HudPainter p, bool stall, double t)
     {
         _sample = true;
         _inStall = _stopActive = stall;
         _limiter = true;
-        _speedKph = stall ? 0 : 58;
+        double run = stall ? 0 : t;
+        double toBox = 150 - run * 260;
+        _speedKph = stall ? 0 : 56 + 3.5 * Math.Sin(t * Math.Tau * 3);
         _limitKph = 60;
-        _laneTime = stall ? 14.6 : 6.8;
+        _laneTime = stall ? 8 + t * 12 : 3 + t * 9;
         _hasBox = _entryKnown = _exitKnown = true;
-        _toBox = stall ? 0 : 84;
-        _passedBox = false;
-        _toExit = stall ? 228 : 312;
+        _passedBox = !stall && toBox < 0;
+        _toBox = stall ? 0 : Math.Max(0, toBox);
+        _toExit = stall ? 228 : 380 - run * 260;
         _boxFrac = 0.62f;
-        _meFrac = stall ? 0.62f : 0.38f;
+        _meFrac = stall ? 0.62f : (float)(0.2 + run * 0.7);
         _others = 2;
         _otherFrac[0] = 0.18f;
         _otherColor[0] = p.P.Attack;
@@ -258,9 +264,9 @@ internal sealed class PitBoxWidget : HudWidget
         _otherNumber[1] = "#7";
         _services = PitServices.Fuel | Tyres;
         _fuelRequest = 30;
-        _fuelLeft = stall ? 12.6 : 30;
-        _fuelProgress = stall ? 0.58 : null;
-        _fuelSeconds = stall ? 5.3 : null;
+        _fuelLeft = stall ? 30 * (1 - t) : 30;
+        _fuelProgress = stall ? t : null;
+        _fuelSeconds = stall ? 12.0 * (1 - t) : null;
         _repairLeft = _repairTotal = _optLeft = null;
         _exitPos = RaceFormat.About("P8");
         _exitColor = p.P.Heading;
@@ -350,6 +356,11 @@ internal sealed class PitBoxWidget : HudWidget
         ? PitLane.State(s, l) switch { SpeedState.Over => p.P.DangerText, SpeedState.Near => p.P.WarnText, _ => p.P.Heading }
         : p.P.Heading;
 
+    private bool OverLimit => _speedKph is { } s && _limitKph is { } l && PitLane.State(s, l) == SpeedState.Over && !_inStall;
+
+    private Color BlinkingSpeedTone(HudPainter p, HudView v, Color calm) =>
+        !OverLimit ? calm : !p.NoFlash && (long)Math.Floor(v.Now * 4) % 2 == 1 ? p.P.Heading : p.P.DangerText;
+
     private string SpeedNow(HudView v) => _inStall ? "0" : SpeedText(v);
 
     private static string HeroLabel(string label) => label == "To box" ? "To your box" : label;
@@ -395,7 +406,7 @@ internal sealed class PitBoxWidget : HudWidget
         float sideH = CarPanelKit.HeroHeight(p, side);
         string speedLabel = PooledText.Concat(RaceFormat.SpeedUnit(v.SpeedUnits), " · ", PooledText.Concat("Limit ", LimitText(v)));
         CarPanelKit.Hero(p, new RectangleF(halves[1].X, hero.Bottom - sideH, halves[1].Width, sideH), SpeedNow(v), "", speedLabel,
-            HudPalette.Mix(p.P.Heading, p.P.Muted, 0.3), side, targetLeft ? HAlign.Right : HAlign.Left);
+            BlinkingSpeedTone(p, v, HudPalette.Mix(p.P.Heading, p.P.Muted, 0.3)), side, targetLeft ? HAlign.Right : HAlign.Left);
         if (sizes[1] >= 0) DrawVerdict(p, v, new RectangleF(area.X, parts[1].Y, area.Width, verdictH));
         if (sizes[2] >= 0) Tiles(p, v, new RectangleF(area.X, parts[2].Y, area.Width, tileH), "pitbox.summary.tiles", SummaryTiles, "Rejoin");
     }
@@ -442,7 +453,7 @@ internal sealed class PitBoxWidget : HudWidget
         bool distance = unit == Units.M || unit == Units.Ft;
         BigTile(p, cells[0], distance || unit.Length == 0 ? num : PooledText.Concat(num, unit), TileLabel(label, unit), ServiceDone ? p.P.GoodText : p.P.Heading, px);
         string speedUnit = RaceFormat.SpeedUnit(v.SpeedUnits);
-        BigTile(p, cells[1], SpeedNow(v), PooledText.Concat("Your ", speedUnit), SpeedTone(p), px);
+        BigTile(p, cells[1], SpeedNow(v), PooledText.Concat("Your ", speedUnit), BlinkingSpeedTone(p, v, SpeedTone(p)), px);
         BigTile(p, cells[2], LimitText(v), PooledText.Concat("Limit ", speedUnit), p.P.Heading, px);
         if (lane) LaneDrawing(p, new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, laneH), v.Options.Bool("numbers"));
         if (foot) DrawVerdict(p, v, new RectangleF(parts[2].X, parts[2].Y, parts[2].Width, footH));
@@ -682,7 +693,7 @@ internal sealed class PitBoxWidget : HudWidget
             else
             {
                 double left = _fuelLeft ?? _fuelRequest ?? 0;
-                string text = PooledText.Number("+", RaceFormat.FuelValue(left, v.Units), "0.0", Inv, PooledText.Concat(" ", RaceFormat.FuelUnit(v.Units)));
+                string text = PooledText.Number("+", RaceFormat.FuelValue(left, v.FuelUnits), "0.0", Inv, PooledText.Concat(" ", RaceFormat.FuelUnit(v.FuelUnits)));
                 p.Number(text, valueFont, fuel == Service.Active ? p.P.Heading : p.P.Text, valueBox, HAlign.Right, VAlign.Center);
             }
         }
@@ -738,6 +749,94 @@ internal sealed class PitBoxWidget : HudWidget
             p.Text(RaceFormat.Missing, valueFont, p.P.Faint, valueBox, HAlign.Right, VAlign.Center, false);
         }
         else Quiet(p, (_services & PitServices.FastRepair) != 0 ? "Fast repair set" : "None needed", midX, midW, valueW, repairRow);
+    }
+
+    private void NarrowVerdict(HudPainter p, HudView v, RectangleF r)
+    {
+        var (text, right, tone, ink) = Verdict(p, v);
+        bool both = p.Measure(text, p.SmallBold) + p.Measure(right, p.Bold) + 30 * p.Density <= r.Width;
+        CarPanelKit.Verdict(p, r, text, both ? right : "", tone, ink);
+    }
+
+    private static readonly string[] LimiterParts = { "sign", "speed" };
+    private static readonly string[] LollipopParts = { "board", "info" };
+
+    private void DrawLimiter(HudPainter p, HudView v)
+    {
+        float d = p.Density, gap = 14 * d;
+        var area = p.Header(Phase);
+        HeaderChip(p, v);
+        p.NeedBelow(area, 104 * d);
+        float size = Math.Min(area.Height, area.Width * 0.42f);
+        Span<RectangleF> cells = stackalloc RectangleF[2];
+        p.Arrange(v, "pitbox.limiter", area, true, gap, LimiterParts, stackalloc float[] { size, 0 }, cells);
+        var sign = new RectangleF(cells[0].X, area.Y + (area.Height - size) / 2, size, size);
+        float cx = sign.X + size / 2, cy = sign.Y + size / 2, r = size / 2 - d;
+        bool over = _speedKph is { } sp && _limitKph is { } lk && PitLane.State(sp, lk) == SpeedState.Over && !_inStall;
+        bool flash = over && !p.NoFlash && (long)Math.Floor(v.Now * 4) % 2 == 0;
+        if (p.P.Dark && !p.ReducedGlow) p.Dot(cx, cy, r + 4 * d, HudPalette.Alpha(p.P.Danger, over ? 90 : 40));
+        p.Dot(cx, cy, r, flash ? HudPalette.Mix(p.P.Danger, Color.White, 0.25) : p.P.Danger);
+        var face = p.P.Night ? p.P.Bg : HudPalette.FlagWhite;
+        p.Dot(cx, cy, r * 0.78f, face);
+        string limit = LimitText(v);
+        var ink = p.P.Night ? p.P.Heading : HudPalette.On(face);
+        float px = Math.Clamp(size * 0.36f / d, 12f, 60f);
+        var ls = p.DisplaySize(limit, px);
+        if (ls.Width > r * 1.3f && ls.Width > 0) px *= r * 1.3f / ls.Width;
+        p.Display(limit, px, ink, new RectangleF(cx - r, cy - r, r * 2, r * 2), HAlign.Center, VAlign.Center);
+        var col = cells[1];
+        if (col.Width < 60 * d) return;
+        float heroH = CarPanelKit.HeroHeight(p, 40f), verdictH = CarPanelKit.VerdictHeight(p);
+        bool verdict = v.Options.Bool("verdict") && col.Height >= heroH + verdictH + 8 * d;
+        float top = col.Y + Math.Max(0, (col.Height - heroH - (verdict ? verdictH + 8 * d : 0)) / 2);
+        if (_inStall)
+        {
+            var (num, unit, label) = Target(v);
+            CarPanelKit.Hero(p, new RectangleF(col.X, top, col.Width, heroH), num, unit, HeroLabel(label), ServiceDone ? p.P.GoodText : p.P.Heading, 40f, HAlign.Left);
+        }
+        else CarPanelKit.Hero(p, new RectangleF(col.X, top, col.Width, heroH), SpeedNow(v), RaceFormat.SpeedUnit(v.SpeedUnits), "Your speed", SpeedTone(p), 40f, HAlign.Left);
+        if (verdict) NarrowVerdict(p, v, new RectangleF(col.X, top + heroH + 8 * d, col.Width, verdictH));
+    }
+
+    private void DrawLollipop(HudPainter p, HudView v)
+    {
+        float d = p.Density, gap = 14 * d;
+        var area = p.Header(Phase);
+        HeaderChip(p, v);
+        p.NeedBelow(area, 110 * d);
+        float boardW = Math.Min(area.Height * 0.78f, area.Width * 0.4f);
+        Span<RectangleF> cells = stackalloc RectangleF[2];
+        p.Arrange(v, "pitbox.lollipop", area, true, gap, LollipopParts, stackalloc float[] { boardW, 0 }, cells);
+        var board = cells[0];
+        float r = Math.Min(board.Width / 2, area.Height * 0.36f) - d, cx = board.X + board.Width / 2, cy = area.Y + r + 2 * d;
+        float stickW = Math.Max(3 * d, r * 0.14f);
+        p.Fill(new RectangleF(cx - stickW / 2, cy + r - 2 * d, stickW, area.Bottom - cy - r + 2 * d), HudPalette.Alpha(p.P.Heading, 150));
+        bool go = ServiceDone, stop = _inStall && !go;
+        bool coming = !_inStall && _hasBox && !_passedBox && _toBox is not null;
+        Color tone = go ? p.P.Good : stop ? p.P.Danger : coming ? p.P.Warn : p.P.LineStrong;
+        string word = go ? "GO" : stop ? "STOP" : coming ? Distance(_toBox!.Value, v.Units).Number : "PIT";
+        if (p.P.Dark && !p.ReducedGlow) p.Dot(cx, cy, r + 5 * d, HudPalette.Alpha(tone, 55));
+        p.Dot(cx, cy, r, tone);
+        p.G.DrawEllipse(p.Pen(HudPalette.Alpha(Color.White, 170), Math.Max(1.5f, 2 * d)), cx - r + 2 * d, cy - r + 2 * d, (r - 2 * d) * 2, (r - 2 * d) * 2);
+        var ink = HudPalette.On(tone);
+        float px = Math.Clamp(r * 0.62f / d, 10f, 44f);
+        var ws = p.DisplaySize(word, px);
+        if (ws.Width > r * 1.5f && ws.Width > 0) px *= r * 1.5f / ws.Width;
+        p.Display(word, px, ink, new RectangleF(cx - r, cy - r, r * 2, r * 2), HAlign.Center, VAlign.Center);
+        if (coming)
+        {
+            string unit = p.LabelText(Distance(0, v.Units).Unit == Units.Ft ? "Feet" : "Meters");
+            float lh = p.LineHeight(p.Label);
+            p.Text(unit, p.Label, HudPalette.Alpha(ink, 210), new RectangleF(cx - r, cy + ws.Height / 2 + 2 * d, r * 2, lh), HAlign.Center, VAlign.Center, false);
+        }
+        var col = cells[1];
+        if (col.Width < 60 * d) return;
+        var (num, numUnit, label) = Target(v);
+        float heroH = CarPanelKit.HeroHeight(p, 34f), verdictH = CarPanelKit.VerdictHeight(p);
+        bool verdict = v.Options.Bool("verdict") && col.Height >= heroH + verdictH + 8 * d;
+        float top = col.Y + Math.Max(0, (col.Height - heroH - (verdict ? verdictH + 8 * d : 0)) / 2);
+        CarPanelKit.Hero(p, new RectangleF(col.X, top, col.Width, heroH), num, numUnit, HeroLabel(label), go ? p.P.GoodText : p.P.Heading, 34f, HAlign.Left);
+        if (verdict) NarrowVerdict(p, v, new RectangleF(col.X, top + heroH + 8 * d, col.Width, verdictH));
     }
 
     private static void Lead(HudPainter p, string name, Service state, float x, float y, float rowH, float nameW, float r)

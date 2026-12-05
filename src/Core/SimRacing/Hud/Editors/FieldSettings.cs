@@ -7,11 +7,11 @@ internal static class FieldSettings
     public static readonly HudCategory[] ColumnCategories =
     {
         new("Position", "pos", "cpos", "change"),
-        new("Driver", "num", "logo", "name", "team", "badge", "irchange"),
+        new("Driver", "num", "logo", "name", "team", "badge", "irchange", "iryou"),
         new("Gaps", "gap", "int", "gapme", "laps", "trend"),
-        new("Lap times", "last", "best", "avglap", "delta"),
-        new("Race", "lapsdone", "inc", "flag"),
-        new("Pit", "pit", "out", "stint", "tire"),
+        new("Lap times", "last", "best", "avglap", "delta", "pace"),
+        new("Race", "lapsdone", "inc"),
+        new("Pit", "pit", "pitted", "out", "stint", "stops", "tire"),
     };
 
     public static readonly HudCategory[] StripCategories =
@@ -34,6 +34,8 @@ internal static class FieldSettings
         ["columns:gap"] = new[] { "gapTo", "decimals" },
         ["columns:int"] = new[] { "decimals" },
         ["columns:pit"] = new[] { "pitShow", "pitTime" },
+        ["columns:inc"] = new[] { "incWarn" },
+        ["columns:pace"] = new[] { "paceLaps" },
     };
 
     public static Func<HudOptions, bool> Has(string key, string id) => o => o.Columns(key).Contains(id);
@@ -46,18 +48,6 @@ internal static class FieldSettings
         new("Tint", V(("highlightMe", true), ("posBlock", false)), "Your row tinted in the accent color"),
         new("Tint + block", V(("highlightMe", true), ("posBlock", true)), "Your row tinted in the accent color, your position on an accent block"),
     });
-
-    public static readonly MergedSetting FlagBorder = new("flagBorder", "Flag border", new[] { "flagEdge", "flagWidth" }, new MergedChoice[]
-    {
-        new("Off", V(("flagEdge", false))),
-        new("2 px", V(("flagEdge", true), ("flagWidth", 2))),
-        new("4 px", V(("flagEdge", true), ("flagWidth", 4))),
-        new("6 px", V(("flagEdge", true), ("flagWidth", 6))),
-    })
-    {
-        Extra = o => o.Bool("flagEdge") ? new MergedChoice($"{o.Int("flagWidth")} px", V(("flagEdge", true), ("flagWidth", o.Int("flagWidth")))) : null,
-        Help = "A border in the flag's color while a yellow, red, blue, white or checkered flag is out",
-    };
 
     public static readonly HudCategory[] NoCategories = Array.Empty<HudCategory>();
 }

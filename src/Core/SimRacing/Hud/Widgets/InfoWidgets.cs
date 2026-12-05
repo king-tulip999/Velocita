@@ -12,10 +12,13 @@ internal sealed partial class WeatherWidget : HudWidget
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
         TitleRow,
-        HudOption.Choice("look", "Style", PanelLook, new HudChoice(PanelLook, "Panel", "The sky, a compass with the wind and what it means, a row per value and the track's surface"), new HudChoice(StripLook, "Strip", "The sky, temperatures, humidity and wind side by side")),
+        HudOption.Choice("look", "Style", PanelLook, new HudChoice(PanelLook, "Panel", "The sky, a compass with the wind and what it means, a row per value and the track's surface"), new HudChoice(StripLook, "Strip", "The sky, temperatures, humidity and wind side by side"),
+            new HudChoice(ChipsLook, "Chip row", "Temperatures, wind, humidity and the track's surface as one row of chips")),
         HudOption.Columns("rows", "Rows", "track,air,humidity,rain,rubber",
             new HudChoice("track", "Track temperature"), new HudChoice("air", "Air temperature"), new HudChoice("wind", "Wind"), new HudChoice("humidity", "Humidity"),
-            new HudChoice("rain", "Rain"), new HudChoice("fog", "Fog"), new HudChoice("rubber", "Rubber", "From the session information"), new HudChoice("trend", "Track temperature change (10 min)")),
+            new HudChoice("rain", "Rain"), new HudChoice("fog", "Fog"), new HudChoice("rubber", "Rubber", "From the session information"), new HudChoice("trend", "Track temperature change (10 min)"),
+            new HudChoice(RainTrendRow, "Rain trend", "Whether the rain got heavier or eased over the last 10 minutes. iRacing doesn't publish a forecast or a chance of rain"),
+            new HudChoice(TrackGraphRow, "Track temperature graph", "The track temperature since the session started, as a small line")),
         HudOption.Bool("sky", "Sky", true, "The sky's icon and name with the track's state and rain"),
         HudOption.Bool("wetBar", "Track surface bar", true),
         HudOption.Bool("wetLevel", "Wetness as a level", true, "Adds 0/6 (dry) to 6/6 (extremely wet) after the track's state. iRacing reports these steps only, not a percentage."),
@@ -25,34 +28,56 @@ internal sealed partial class WeatherWidget : HudWidget
         HudOption.Bool("north", "North marker", true),
         HudOption.Bool("windWord", "Wind word", true, "Headwind, crosswind or tailwind under the compass"),
         HudOption.Bool("carried", "Rubber carried over", true, "Adds “carried over” to the rubber row when it comes from the session before"),
+        HudOption.Bool("trendArrow", "Track temperature trend", false, "An arrow beside the track temperature: up while it heats up, down while it cools, flat when steady. Shows after 5 minutes on track."),
+        HudOption.Choice(IconsKey, "Icons", IconsFilled, new HudChoice(IconsFilled, "Filled"), new HudChoice(IconsLine, "Line")),
     };
 
     private readonly (string Label, string Value)[] _cells = new (string, string)[3];
     private readonly WindDial _dial = new();
     private static readonly string[] StripParts = { "values", "wind" }, StripColumnParts = { "sky", "body" }, StripValueParts = { "air", "track", "humidity" };
 
+    private double? _air, _track, _humidity, _windSpeed;
+    private const double DriftPeriod = 9;
+
+    private void Drift(HudPainter p, HudView v)
+    {
+        var f = v.Frame;
+        _air = f.AirTemp;
+        _track = f.TrackTemp;
+        _humidity = f.Humidity;
+        _windSpeed = f.WindSpeed;
+        if (!p.IsPreview || !f.Simulated || p.ReducedMotion) return;
+        double phase = 2 * Math.PI * (v.Now % DriftPeriod) / DriftPeriod;
+        _air += 1.6 * Math.Sin(phase);
+        _track += 2.6 * Math.Sin(phase + 0.8);
+        _humidity = _humidity is { } h ? Math.Clamp(h + 0.04 * Math.Sin(phase + 2.1), 0, 1) : null;
+        _windSpeed = _windSpeed is { } w ? Math.Max(0, w + 2 * Math.Sin(phase + 1.4)) : null;
+    }
+
     public override void Draw(HudPainter p, HudView v)
     {
         if (DrawWaiting(p, v, "Weather")) return;
         var f = v.Frame;
-        var u = v.Units;
         float d = p.Density;
         string temp = v.Options.Choice("temp");
-        bool fahrenheit = temp == "f" || temp == "units" && u == HudUnits.Imperial;
+        bool fahrenheit = temp == "f" || temp == "units" && v.TempUnits == HudUnits.Imperial;
         string Temp(double? c) => temp == "both" && c is { } x && double.IsFinite(x)
             ? $"{x:0}° / {x * 9 / 5 + 32:0}°"
             : RaceFormat.Temp(c, fahrenheit ? HudUnits.Imperial : HudUnits.Metric);
-        if (v.Options.Choice("look") != StripLook)
+        Drift(p, v);
+        switch (v.Options.Choice("look"))
         {
-            DrawPanel(p, v, Temp);
-            return;
+            case ChipsLook: DrawChips(p, v, Temp); return;
+            case StripLook: break;
+            default: DrawPanel(p, v, Temp); return;
         }
         var bounds = p.Bounds;
-        _cells[0] = ("Air", Temp(f.AirTemp));
-        _cells[1] = ("Track", Temp(f.TrackTemp));
-        _cells[2] = ("Humidity", f.Humidity is { } h ? PooledText.Number("", h * 100, "0", CultureInfo.CurrentCulture, "%") : RaceFormat.Missing);
+        _cells[0] = ("Air", Temp(_air));
+        _cells[1] = ("Track", Temp(_track));
+        _cells[2] = ("Humidity", _humidity is { } h ? PooledText.Number("", h * 100, "0", CultureInfo.CurrentCulture, "%") : RaceFormat.Missing);
         var font = p.Big;
         float cellPad = 12 * d;
+        _trendRoom = TrendRoom(p, v);
         bool wind = v.Options.Bool("wind");
         float valuesW = 0;
         for (int i = 0; i < 3; i++) valuesW += CellWidth(p, i, font, cellPad);
@@ -119,12 +144,15 @@ internal sealed partial class WeatherWidget : HudWidget
             if (x > area.X + 0.5f) p.Divider(x, top - 2 * d, top + lh + vh + 2 * d);
             var cell = new RectangleF(x + cellPad, top, box.Width - cellPad * 1.5f, lh + vh);
             p.Number(_cells[i].Value, font, p.P.Heading, new RectangleF(cell.X, cell.Y, cell.Width, vh), HAlign.Left, VAlign.Center);
+            if (i == 1 && TrendRoom(p, v) > 0) TrendArrow(p, cell.X + Math.Min(p.Measure(_cells[i].Value, font) + 5 * d, cell.Width - 10 * d), cell.Y + vh / 2, 10 * d, v.Race.Weather.TrackPerWindow);
             p.Text(p.LabelText(_cells[i].Label), p.Label, p.LabelColor, new RectangleF(cell.X, cell.Y + vh, cell.Width, lh), HAlign.Left, VAlign.Top, false);
         }
     }
 
     private float CellWidth(HudPainter p, int i, Font font, float pad) =>
-        Math.Max(p.Measure(_cells[i].Value, font), p.Measure(p.LabelText(_cells[i].Label), p.Label)) + pad * 2;
+        Math.Max(p.Measure(_cells[i].Value, font) + (i == 1 ? _trendRoom : 0), p.Measure(p.LabelText(_cells[i].Label), p.Label)) + pad * 2;
+
+    private float _trendRoom;
 
     private static float DialSize(HudPainter p, float height) => Math.Clamp(height, 30 * p.Density, 56 * p.Density);
 
@@ -174,7 +202,7 @@ internal sealed partial class WeatherWidget : HudWidget
         float s = Math.Min(stacked ? 34 * d : inner.Height * 0.72f, inner.Height - 4 * d);
         var icon = new RectangleF(inner.X, inner.Y + (inner.Height - s) / 2, s * 1.15f, s);
         string sky = f.Session.Skies;
-        Icon(p, icon, sky, f.Precipitation is > 0, v.Now);
+        Icon(p, icon, sky, f.Precipitation is > 0, v.Now, LineIcons(v));
         bool wet = IsWet(f);
         string skyText = sky.Length > 0 ? SentenceCase(sky) : RaceFormat.Missing;
         float x = icon.Right + 10 * d, w = Math.Max(0, inner.Right - x);
@@ -203,8 +231,13 @@ internal sealed partial class WeatherWidget : HudWidget
         return shown;
     }
 
-    private static void Icon(HudPainter p, RectangleF r, string sky, bool raining, double now)
+    private static void Icon(HudPainter p, RectangleF r, string sky, bool raining, double now, bool line = false)
     {
+        if (line)
+        {
+            LineIcon(p, r, sky, raining, now);
+            return;
+        }
         float s = r.Height;
         bool clear = sky.Contains("clear", StringComparison.OrdinalIgnoreCase);
         bool sun = clear || sky.Contains("partly", StringComparison.OrdinalIgnoreCase);
@@ -245,7 +278,7 @@ internal sealed partial class WeatherWidget : HudWidget
         double? bearing = toward is { } tw ? tw - heading : null;
         _dial.Draw(p, ring, bearing, color, false, heading);
         var text = new RectangleF(ring.Right + 10 * d, r.Y, Math.Max(0, r.Right - ring.Right - 14 * d), r.Height);
-        string speed = f.WindSpeed is { } ws ? PooledText.Number("", RaceFormat.SpeedValue(ws, v.Units), "0", CultureInfo.InvariantCulture, PooledText.Concat(" ", RaceFormat.SpeedUnit(v.Units))) : RaceFormat.Missing;
+        string speed = f.WindSpeed is { } ws ? PooledText.Number("", RaceFormat.SpeedValue(ws, v.PlainSpeedUnits), "0", CultureInfo.InvariantCulture, PooledText.Concat(" ", RaceFormat.SpeedUnit(v.PlainSpeedUnits))) : RaceFormat.Missing;
         bool showWord = v.Options.Bool("windWord");
         float bh = p.LineHeight(p.Big), lh = showWord ? p.LineHeight(p.Label) : 0, top = text.Y + (text.Height - bh - lh) / 2;
         p.Number(speed, p.Big, p.P.Heading, new RectangleF(text.X, top, text.Width, bh), HAlign.Left, VAlign.Center);
@@ -279,8 +312,6 @@ internal sealed class WindDial
     public const string Headwind = "Headwind", Tailwind = "Tailwind", Crosswind = "Crosswind", FromRight = "Crosswind from the right", FromLeft = "Crosswind from the left", Calm = "Calm";
     private const string NorthLetter = "N";
     private static readonly (float X, float Y)[] ManyDots = Circle(36), FewDots = Circle(24);
-    private readonly PointF[] _car = new PointF[4], _head = new PointF[3];
-    private static readonly (float X, float Y)[] CarShape = { (0, -9), (5, 7), (0, 4), (-5, 7) };
 
     private static (float X, float Y)[] Circle(int count) => Enumerable.Range(0, count)
         .Select(i => ((float)Math.Sin(i * Math.PI * 2 / count), (float)-Math.Cos(i * Math.PI * 2 / count))).ToArray();
@@ -324,28 +355,7 @@ internal sealed class WindDial
             p.G.FillEllipse(i % quarter == 0 ? big : small, ex - dr, ey - dr, dr * 2, dr * 2);
         }
         if (showNorth) p.Text(NorthLetter, nf, p.P.Heading, new RectangleF(npx - nw / 2, npy - nw / 2, nw, nw), HAlign.Center, VAlign.Center, false);
-        if (bearing is { } b && p.P.Dark && !p.ReducedGlow)
-        {
-            float wedge = r - 4 * s;
-            float from = (float)((b + Math.PI) * 180 / Math.PI) - 90;
-            p.G.FillPie(p.Brush(HudPalette.Alpha(color, 44)), cx - wedge, cy - wedge, wedge * 2, wedge * 2, from - 16, 32);
-        }
-        float cs = Math.Max(0.6f, s);
-        for (int i = 0; i < _car.Length; i++) _car[i] = new PointF(cx + CarShape[i].X * cs, cy + CarShape[i].Y * cs);
-        p.G.FillPolygon(p.Brush(HudPalette.Alpha(p.P.Heading, 190)), _car);
-        if (bearing is not { } bb) return;
-        float ux = (float)Math.Sin(bb), uy = (float)-Math.Cos(bb);
-        float fx = cx - ux * (r - 8 * s), fy = cy - uy * (r - 8 * s);
-        float tx = cx + ux * r * 0.35f, ty = cy + uy * r * 0.35f;
-        float width = Math.Max(2f, 4 * s);
-        if (p.P.Dark && !p.ReducedGlow) p.G.DrawLine(p.Pen(HudPalette.Alpha(color, 60), width * 2.4f), fx, fy, tx, ty);
-        p.G.DrawLine(p.Pen(color, width), fx, fy, tx, ty);
-        double ha = Math.Atan2(uy, ux);
-        float tip = Math.Max(4, 8 * s), wing = Math.Max(6, 12 * s);
-        _head[0] = new PointF(tx + (float)Math.Cos(ha) * tip, ty + (float)Math.Sin(ha) * tip);
-        _head[1] = new PointF(tx + (float)Math.Cos(ha + 2.5) * wing, ty + (float)Math.Sin(ha + 2.5) * wing);
-        _head[2] = new PointF(tx + (float)Math.Cos(ha - 2.5) * wing, ty + (float)Math.Sin(ha - 2.5) * wing);
-        p.G.FillPolygon(p.Brush(color), _head);
+        if (bearing is { } bb) p.Pointer(cx, cy, r - 6 * s, bb, color);
     }
 }
 
@@ -403,10 +413,12 @@ internal sealed class WindWidget : HudWidget
         HudOption.Bool("word", "Wind word", true, "Headwind, crosswind or tailwind under the speed"),
         HudOption.Bool("north", "North marker", true),
         HudOption.Bool("title", "Title", false, "“Wind” over the dial"),
+        HudOption.Bool("straight", "Next straight", false, "Headwind, tailwind or crosswind on the next straight, from the track map. Needs a lap or so on track to line the map up with the compass"),
     };
 
-    private static readonly string[] Parts = { "dial", "speed", "word" };
+    private static readonly string[] Parts = { "dial", "speed", "word", "straight" };
     private readonly WindDial _dial = new();
+    private readonly StraightWind _straight = new();
     private const float SpeedPx = 26f;
 
     public override void Draw(HudPainter p, HudView v)
@@ -429,23 +441,35 @@ internal sealed class WindWidget : HudWidget
         double? shown = f.WindSpeed is not { } s ? null : unitChoice switch
         {
             "kmh" => s * 3.6, "mph" => s * 2.23694, "ms" => s,
-            _ => RaceFormat.SpeedValue(s, v.Units),
+            _ => RaceFormat.SpeedValue(s, v.PlainSpeedUnits),
         };
-        string unit = unitChoice switch { "kmh" => Units.Kmh, "mph" => Units.Mph, "ms" => Units.MetresPerSecond, _ => RaceFormat.SpeedUnit(v.Units) };
+        string unit = unitChoice switch { "kmh" => Units.Kmh, "mph" => Units.Mph, "ms" => Units.MetresPerSecond, _ => RaceFormat.SpeedUnit(v.PlainSpeedUnits) };
         string number = shown is { } x ? PooledText.Number("", x, "0", CultureInfo.InvariantCulture) : RaceFormat.Missing;
         var wordFont = p.SmallBold;
         float speedH = p.DisplaySize("0", SpeedPx).Height + 6 * d, wordH = p.LineHeight(wordFont) + 2 * d;
         bool word = o.Bool("word") && area.Height - speedH - wordH >= 44 * d;
+        bool straight = o.Bool("straight") && area.Height - speedH - wordH * (word ? 2 : 1) >= 40 * d;
         bool speed = area.Height - speedH >= 30 * d;
-        Span<RectangleF> boxes = stackalloc RectangleF[3];
-        Span<float> sizes = stackalloc float[3];
+        Span<RectangleF> boxes = stackalloc RectangleF[4];
+        Span<float> sizes = stackalloc float[4];
         sizes[0] = 0;
         sizes[1] = speed ? speedH : -1;
         sizes[2] = word ? wordH : -1;
+        sizes[3] = straight ? wordH : -1;
         p.Arrange(v, "wind", area, false, 0, Parts, sizes, boxes);
         var dialBox = boxes[0];
         float side = Math.Min(dialBox.Width, dialBox.Height);
-        _dial.Draw(p, new RectangleF(dialBox.X + (dialBox.Width - side) / 2, dialBox.Y + (dialBox.Height - side) / 2, side, side), bearing, color, o.Bool("north") && (!turn || f.YawNorth is not null), heading);
+        var square = new RectangleF(dialBox.X + (dialBox.Width - side) / 2, dialBox.Y + (dialBox.Height - side) / 2, side, side);
+        _dial.Draw(p, square, bearing, color, o.Bool("north") && (!turn || f.YawNorth is not null), heading);
+        if (straight)
+        {
+            var r = boxes[3];
+            var ahead = _straight.Ahead(p, f, out bool learning);
+            var straightColor = ahead is { } a ? WindArrow.ColorOf(p, a.Relation, o.Choice("colors")) : p.P.Muted;
+            string text = StraightWind.Text(ahead?.Relation, learning);
+            if (p.Measure(text, wordFont) > r.Width) text = StraightWind.Short(ahead?.Relation, learning);
+            p.Text(text, wordFont, straightColor, r, HAlign.Center, VAlign.Center, false);
+        }
         if (speed)
         {
             var r = boxes[1];
@@ -473,16 +497,61 @@ internal enum EventKind { Session, Pit, Flag, Incident, Gained, Lost, Best }
 
 internal sealed class EventsWidget : HudWidget
 {
+    public const string ListLook = "list", RulerLook = "ruler", TickerLook = "ticker";
+
     public static IReadOnlyList<HudOption> Options { get; } = new[]
     {
+        HudOption.Choice("style", "Style", ListLook,
+            new HudChoice(ListLook, "List", "Newest first, one event a row with its time"),
+            new HudChoice(RulerLook, "Lap ruler", "Events as marks along a line marked in laps, the newest named under it"),
+            new HudChoice(TickerLook, "Ticker", "The events scrolling across one line, newest first")),
         TitleRow,
+        HudOption.Set("kinds", "Events shown", "session,flag,pit,incident,gained,lost,best", null,
+            new HudChoice("session", "Session changes"), new HudChoice("flag", "Flags"), new HudChoice("pit", "Pit stops"), new HudChoice("incident", "Incidents and off tracks"),
+            new HudChoice("gained", "Places gained"), new HudChoice("lost", "Places lost"), new HudChoice("best", "Best laps")),
         HudOption.Int("count", "Events listed", 8, 3, 30),
         HudOption.Bool("timeLeft", "Times as time left", true, "Off: the time since the session started. Timed sessions only."),
         HudOption.Bool("newest", "Highlight the newest", true),
         HudOption.Bool("fade", "Fade older events", true, "Events more than 5 minutes old turn dimmer"),
     };
 
-    public const double FreshFor = 30, CurrentFor = 300;
+    public const double FreshFor = 30, CurrentFor = 300, TickerSpeed = 45;
+    public const int RulerLaps = 6;
+    private static readonly string[] KindIds = { "session", "pit", "flag", "incident", "gained", "lost", "best" };
+
+    public static bool Moves(HudOptions o) => o.Choice("style") == TickerLook;
+
+    private int _mask;
+
+    private bool Shows(EventKind kind) => (_mask & (1 << (int)kind)) != 0;
+
+    private void ReadMask(HudOptions o)
+    {
+        var on = o.Columns("kinds");
+        _mask = 0;
+        for (int i = 0; i < on.Count; i++)
+        {
+            int k = Array.IndexOf(KindIds, on[i]);
+            if (k >= 0) _mask |= 1 << k;
+        }
+    }
+
+    internal static double LapAt(double t, double now, double nowLaps, double? currentLap, IReadOnlyList<LapRecord> laps, double fallback)
+    {
+        fallback = fallback > 1 ? fallback : 90;
+        double lapStart = Math.Floor(nowLaps);
+        double start = now - (currentLap is > 0 and var c ? c : (nowLaps - lapStart) * fallback);
+        if (t >= start) return now - start > 0.001 ? lapStart + Math.Min(1, (t - start) / (now - start)) * (nowLaps - lapStart) : nowLaps;
+        for (int i = laps.Count - 1; i >= 0 && lapStart > 0; i--)
+        {
+            double len = laps[i].Time;
+            if (len <= 0) break;
+            start -= len;
+            lapStart -= 1;
+            if (t >= start) return lapStart + (t - start) / len;
+        }
+        return Math.Max(0, lapStart - (start - t) / fallback);
+    }
     private static readonly string[] ShortTimes = { "00:00" }, LongTimes = { "0:00:00" };
     private static readonly string[] Parts = { "newest", "older" };
     private readonly PointF[] _glyph = new PointF[3];
@@ -532,6 +601,32 @@ internal sealed class EventsWidget : HudWidget
         HudBits.Marker(p, cx, cy, s, c);
     }
 
+    private const int SampleHidden = 3;
+    private const double SampleStep = 3;
+    private readonly List<RaceEvent> _sample = new();
+
+    private IReadOnlyList<RaceEvent> Events(HudPainter p, HudView v)
+    {
+        var all = v.Race.Events;
+        if (!p.IsPreview || p.ReducedMotion || all.Count < 2) return all;
+        int pool = Math.Min(SampleHidden, all.Count - 1);
+        double now = v.Now;
+        long step = (long)Math.Floor(now / SampleStep);
+        int shown = (int)(step % (pool + 1));
+        double cycleStart = (step - shown) * SampleStep;
+        double session = v.Frame.SessionTime ?? now;
+        int keep = all.Count - pool;
+        _sample.Clear();
+        for (int i = 0; i < keep; i++) _sample.Add(all[i]);
+        for (int j = 0; j < shown; j++)
+        {
+            var e = all[keep + j];
+            double age = now - (cycleStart + (j + 1) * SampleStep);
+            _sample.Add(e with { SessionTime = session - age });
+        }
+        return _sample;
+    }
+
     private int BoldEnd(string text)
     {
         if (_split.TryGetValue(text, out int known)) return known;
@@ -549,8 +644,13 @@ internal sealed class EventsWidget : HudWidget
 
     public override void Draw(HudPainter p, HudView v)
     {
-        if (DrawWaiting(p, v, "Race events")) return;
-        var events = v.Race.Events;
+        string style = v.Options.Choice("style");
+        if (DrawWaiting(p, v, style == TickerLook ? null : "Race events")) return;
+        ReadMask(v.Options);
+        if (style == TickerLook) { DrawTicker(p, v); return; }
+        if (style == RulerLook) { DrawRuler(p, v); return; }
+        if (p.Bounds.Height < p.PillHeight + p.LineHeight(p.Small) + 11 * p.Density) { DrawTicker(p, v); return; }
+        var events = Events(p, v);
         var f = v.Frame;
         bool left = v.Options.Bool("timeLeft") && HudBits.TimeLeftAt(f, 0) is not null;
         var area = p.Header("Race events", left ? "time left · newest first" : "newest first", p.P.Muted);
@@ -558,19 +658,26 @@ internal sealed class EventsWidget : HudWidget
         float rowH = p.LineHeight(p.Small) + 11 * d;
         int count = v.Options.Int("count");
         p.NeedBelow(area, rowH * count);
-        if (events.Count == 0) { p.Text("Nothing yet", p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center); return; }
+        int matching = 0;
+        for (int i = events.Count - 1; i >= 0 && matching < 2; i--) if (Shows(KindOf(events[i]))) matching++;
+        if (matching == 0) { p.Text("Nothing yet", p.Small, p.P.Faint, area, HAlign.Center, VAlign.Center); return; }
         Span<RectangleF> boxes = stackalloc RectangleF[2];
-        p.Arrange(v, "events", area, false, 0, Parts, stackalloc float[] { rowH, events.Count > 1 ? 0 : -1 }, boxes);
+        p.Arrange(v, "events", area, false, 0, Parts, stackalloc float[] { rowH, matching > 1 ? 0 : -1 }, boxes);
         bool hours = false;
-        for (int i = events.Count - 1, n = 0; i >= 0 && n < count; i--, n++)
+        for (int i = events.Count - 1, n = 0; i >= 0 && n < count; i--)
+        {
+            if (!Shows(KindOf(events[i]))) continue;
+            n++;
             if ((left ? HudBits.TimeLeftAt(f, events[i].SessionTime) : events[i].SessionTime) >= 3600) { hours = true; break; }
+        }
         float timeW = p.Widest(hours ? LongTimes : ShortTimes, p.Small);
         double now = f.SessionTime ?? double.NaN;
         float glyphX = area.X + timeW + 12 * d, textX = glyphX + 12 * d, s = 9 * d;
         float y = 0;
         bool newest = v.Options.Bool("newest"), fade = v.Options.Bool("fade");
-        for (int i = events.Count - 1, n = 0; i >= 0 && n < count; i--, n++)
+        for (int i = events.Count - 1, n = 0; i >= 0 && n < count; i--)
         {
+            if (!Shows(KindOf(events[i]))) continue;
             var box = n == 0 ? boxes[0] : boxes[1];
             if (n <= 1) y = box.Y;
             if (y + rowH > box.Bottom + 1) break;
@@ -597,7 +704,154 @@ internal sealed class EventsWidget : HudWidget
             if (cut < e.Text.Length && room - hw > 12 * d)
                 p.Text(PooledText.Of(e.Text.AsSpan(cut)), p.Small, old ? p.P.Faint : p.P.Text, new RectangleF(textX + hw, y, room - hw, rowH), HAlign.Left, VAlign.Center);
             y += rowH;
+            n++;
         }
+    }
+
+    private float EventText(HudPainter p, in RaceEvent e, EventKind kind, float x, RectangleF row, bool measureOnly)
+    {
+        int cut = BoldEnd(e.Text);
+        string head = cut >= e.Text.Length ? e.Text : PooledText.Of(e.Text.AsSpan(0, cut));
+        string tail = cut < e.Text.Length ? PooledText.Of(e.Text.AsSpan(cut)) : "";
+        float hw = p.Measure(head, p.SmallBold) + 1, tw = tail.Length > 0 ? p.Measure(tail, p.Small) + 1 : 0;
+        if (measureOnly) return hw + tw;
+        var headColor = e.Level == AlertLevel.Critical ? p.P.DangerText : kind == EventKind.Best ? p.P.Fastest : p.P.Heading;
+        p.Text(head, p.SmallBold, headColor, new RectangleF(x, row.Y, hw, row.Height), HAlign.Left, VAlign.Center, false);
+        if (tw > 0) p.Text(tail, p.Small, p.P.Text, new RectangleF(x + hw, row.Y, tw, row.Height), HAlign.Left, VAlign.Center, false);
+        return hw + tw;
+    }
+
+    private static readonly string[] TickerParts = { "label", "ticker" };
+    private const string TickerLabel = "EVENTS";
+
+    private void DrawTicker(HudPainter p, HudView v)
+    {
+        float d = p.Density, w = p.Bounds.Width, rowH = Math.Min(p.Bounds.Height, MathF.Ceiling(p.LineHeight(p.Small) + 16 * d));
+        p.Need(w, rowH);
+        var row = new RectangleF(0, 0, w, rowH);
+        p.Panel(row);
+        var events = Events(p, v);
+        float labelW = p.Measure(TickerLabel, p.Label) + 2;
+        Span<RectangleF> cells = stackalloc RectangleF[2];
+        p.Arrange(v, "events.ticker", row.Inflated(-10 * d, 0), true, 10 * d, TickerParts, stackalloc float[] { labelW, 0 }, cells);
+        p.Text(TickerLabel, p.Label, p.P.AccentText, cells[0], HAlign.Left, VAlign.Center, false);
+        var lane = cells[1];
+        float s = 9 * d, itemGap = 26 * d;
+        int count = v.Options.Int("count");
+        float total = 0;
+        int shown = 0;
+        for (int i = events.Count - 1; i >= 0 && shown < count; i--)
+        {
+            var kind = KindOf(events[i]);
+            if (!Shows(kind)) continue;
+            total += s + 6 * d + EventText(p, events[i], kind, 0, lane, true) + itemGap;
+            shown++;
+        }
+        if (shown == 0) { p.Text("Nothing yet", p.Small, p.P.Faint, lane, HAlign.Left, VAlign.Center); return; }
+        bool scroll = !p.ReducedMotion && total - itemGap > lane.Width;
+        float offset = scroll ? (float)(v.Now * TickerSpeed * d % total) : 0;
+        var clip = p.G.Save();
+        p.G.SetClip(lane);
+        for (int pass = 0; pass < (scroll ? 2 : 1); pass++)
+        {
+            float x = lane.X - offset + pass * total;
+            int n = 0;
+            for (int i = events.Count - 1; i >= 0 && n < count && x < lane.Right; i--)
+            {
+                var e = events[i];
+                var kind = KindOf(e);
+                if (!Shows(kind)) continue;
+                n++;
+                float wide = s + 6 * d + EventText(p, e, kind, 0, lane, true);
+                if (x + wide > lane.X)
+                {
+                    Glyph(p, kind, x + s / 2, lane.Y + lane.Height / 2, s, GlyphColor(p, kind, e));
+                    EventText(p, e, kind, x + s + 6 * d, lane, false);
+                }
+                x += wide + itemGap;
+                if (x - itemGap / 2 > lane.X && x - itemGap / 2 < lane.Right) p.Dot(x - itemGap / 2, lane.Y + lane.Height / 2, 1.5f * d, p.P.Faint);
+            }
+        }
+        p.G.Restore(clip);
+    }
+
+    private static readonly string[] RulerParts = { "ruler", "newest" };
+
+    private void DrawRuler(HudPainter p, HudView v)
+    {
+        var f = v.Frame;
+        var events = Events(p, v);
+        float d = p.Density;
+        var area = p.Header("Race events", "by lap", p.P.Muted);
+        float rowH = p.LineHeight(p.Small) + 10 * d, rulerH = 66 * d;
+        p.NeedBelow(area, rulerH + rowH);
+        double nowLaps = (f.LapCompleted ?? 0) + Math.Clamp(f.LapDistPct ?? 0, 0, 1);
+        double now = f.SessionTime ?? v.Now;
+        double avg = LapMath.Stats(v.Race.Laps.Laps, 5)?.Average ?? 90;
+        int newest = -1;
+        for (int i = events.Count - 1; i >= 0; i--) if (Shows(KindOf(events[i]))) { newest = i; break; }
+        Span<RectangleF> parts = stackalloc RectangleF[2];
+        p.Arrange(v, "events.ruler", area, false, 4 * d, RulerParts, stackalloc float[] { 0, newest >= 0 ? rowH : -1 }, parts);
+        var r = parts[0];
+        var tickFont = p.Font(10.5f, true);
+        float labelH = p.LineHeight(tickFont);
+        float x0 = r.X + 8 * d, x1 = r.Right - 8 * d;
+        float axisY = MathF.Round(r.Bottom - labelH - 8 * d);
+        double end = Math.Max(1, nowLaps), start = Math.Max(0, end - RulerLaps), length = Math.Max(1, end - start);
+        if (end - start < RulerLaps) length = RulerLaps;
+        float X(double laps) => x0 + (float)((laps - start) / length * (x1 - x0));
+        p.Fill(new RectangleF(x0, axisY - 1 * d, x1 - x0, 2 * d), HudPalette.Alpha(p.P.Heading, 40));
+        for (int lap = (int)Math.Ceiling(start); lap <= start + length + 1e-9; lap++)
+        {
+            float lx = X(lap);
+            p.Fill(new RectangleF(lx - 0.5f * d, axisY - 4 * d, d, 8 * d), HudPalette.Alpha(p.P.Heading, 90));
+            string label = PooledText.Number("L", lap + 1);
+            float lw = p.Measure(label, tickFont) + 2;
+            if (lap < start + length - 0.01) p.Text(label, tickFont, p.P.Faint, new RectangleF(Math.Clamp(lx + 3 * d, x0, x1 - lw), axisY + 5 * d, lw, labelH), HAlign.Left, VAlign.Top, false);
+        }
+        float nx = X(nowLaps);
+        if (p.P.Dark && !p.ReducedGlow) p.Dot(nx, axisY, 6 * d, HudPalette.Alpha(p.P.Accent, 70));
+        p.Dot(nx, axisY, 3.5f * d, p.P.AccentText);
+        float s = 9 * d, laneStep = s + 5 * d;
+        int lanes = Math.Max(1, (int)((axisY - r.Y - 6 * d) / laneStep));
+        Span<float> laneRight = stackalloc float[Math.Min(lanes, 6)];
+        laneRight.Fill(float.NegativeInfinity);
+        int count = v.Options.Int("count"), n = 0;
+        for (int i = events.Count - 1; i >= 0 && n < count; i--)
+        {
+            var e = events[i];
+            var kind = KindOf(e);
+            if (!Shows(kind)) continue;
+            double at = LapAt(e.SessionTime, now, nowLaps, f.LapCurrent, v.Race.Laps.Laps, avg);
+            if (at < start - 0.05) break;
+            n++;
+            float ex = X(at);
+            int slot = 0;
+            while (slot < laneRight.Length && laneRight[slot] > ex - s - 2 * d) slot++;
+            if (slot >= laneRight.Length) continue;
+            laneRight[slot] = ex;
+            float cy = axisY - 10 * d - slot * laneStep;
+            p.Line(ex, cy + s / 2, ex, axisY - 2 * d, HudPalette.Alpha(p.P.Heading, 50), 1);
+            Glyph(p, kind, ex, cy, s, GlyphColor(p, kind, e));
+            if (i == newest && !p.ReducedGlow && p.P.Dark) p.G.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.Heading, 120), d), ex - s, cy - s, s * 2, s * 2);
+        }
+        if (newest < 0)
+        {
+            p.Text("Nothing yet", p.Small, p.P.Faint, new RectangleF(r.X, r.Y, r.Width, axisY - r.Y - 8 * d), HAlign.Center, VAlign.Center);
+            return;
+        }
+        var ne = events[newest];
+        var nk = KindOf(ne);
+        var line = new RectangleF(area.X, parts[1].Y, area.Width, rowH);
+        string clock = RaceFormat.Clock(v.Options.Bool("timeLeft") && HudBits.TimeLeftAt(f, 0) is not null ? HudBits.TimeLeftAt(f, ne.SessionTime) : ne.SessionTime);
+        float cw = p.Measure(clock, p.Small) + 2;
+        p.Text(clock, p.Small, p.P.Muted, new RectangleF(line.X, line.Y, cw, rowH), HAlign.Left, VAlign.Center, false);
+        Glyph(p, nk, line.X + cw + 8 * d + s / 2, line.Y + rowH / 2, s, GlyphColor(p, nk, ne));
+        float tx = line.X + cw + 8 * d + s + 8 * d;
+        var clip = p.G.Save();
+        p.G.SetClip(RectangleF.FromLTRB(tx, line.Y, line.Right, line.Bottom));
+        EventText(p, ne, nk, tx, line, false);
+        p.G.Restore(clip);
     }
 }
 
@@ -607,7 +861,9 @@ internal sealed class BlockWidget : HudWidget
     {
         new HudOption("source", "Value", HudOptionKind.Choice, "fuelLaps") { Choices = HudChannels.ByTopic().Select(c => new HudChoice(c.Id, c.Label, HudChannels.KindText(c.Kind), HudChannels.TopicOf(c.Id))).ToArray() },
         HudOption.Int("decimals", "Decimals", -1, -1, 4, help: "−1 = the value's own."),
-        HudOption.Choice("visual", "Show as", "number", new HudChoice("number", "Number"), new HudChoice("bar", "Number + bar"), new HudChoice("graph", "Number + graph")),
+        HudOption.Choice("visual", "Show as", "number", new HudChoice("number", "Number"), new HudChoice("bar", "Number + bar"), new HudChoice("graph", "Number + graph"),
+            new HudChoice("ring", "Ring", "A ring that fills from the low to the high end, the number beside it"),
+            new HudChoice("battery", "Battery", "The number inside a battery whose cells fill from the low to the high end")),
         HudOption.Number("min", "Bar / graph from", 0, -100000, 100000, 1),
         HudOption.Number("max", "Bar / graph to", 100, -100000, 100000, 1),
         HudOption.Number("warn", "Warning at", 0, -100000, 100000, 0.1, help: "0 with critical 0 = no coloring."),
@@ -615,7 +871,34 @@ internal sealed class BlockWidget : HudWidget
         HudOption.Bool("above", "Warn when above (else below)", true),
         HudOption.Bool("stripe", "Warning stripe", true, "A colored line down the left edge past Warning or Critical"),
         HudOption.Bool("percent", "Bar percent", true),
+        HudOption.Bool("marks", "Lowest and highest marks", false, "Faint marks at the lowest and highest value seen since the value was picked"),
+        HudOption.Bool("spark", "Recent values under the number", false, "A small line of the last 20 seconds, scaled to itself"),
     };
+
+    public static bool Scaled(string visual) => visual is "bar" or "graph" or "ring" or "battery";
+
+    private double _lo = double.NaN, _hi = double.NaN;
+    private string _seenFor = "";
+
+    internal static (double Lo, double Hi) Seen(double lo, double hi, double value) =>
+        double.IsNaN(lo) ? (value, value) : (Math.Min(lo, value), Math.Max(hi, value));
+
+    private void Sample(HudView v, double? value, string key)
+    {
+        if (!ReferenceEquals(key, _seenFor) && key != _seenFor)
+        {
+            _seenFor = key;
+            _lo = _hi = double.NaN;
+            _count = _head = 0;
+        }
+        if (value is not { } x || !double.IsFinite(x)) return;
+        (_lo, _hi) = Seen(_lo, _hi, x);
+        if (v.Now - _lastSample < 0.25 && v.Now >= _lastSample) return;
+        _lastSample = v.Now;
+        _history[_head] = (float)x;
+        _head = (_head + 1) % _history.Length;
+        _count = Math.Min(_history.Length, _count + 1);
+    }
 
     private readonly float[] _history = new float[90];
     private int _head, _count;
@@ -627,15 +910,15 @@ internal sealed class BlockWidget : HudWidget
     {
         var o = v.Options;
         var channel = HudChannels.Find(o.Choice("source")) ?? HudChannels.All[0];
-        if (p.Terminal && o.Choice("visual") != "graph") { DrawPlate(p, v, channel); return; }
+        if (p.Terminal && o.Choice("visual") is "number" or "bar" && !(o.Choice("visual") == "number" && o.Bool("spark"))) { DrawPlate(p, v, channel); return; }
         p.Panel();
         var b = p.Bounds;
         float d = p.Density;
         var area = new RectangleF(10 * d, 7 * d, b.Width - 20 * d, b.Height - 15 * d);
         string label = channel.Label;
         double? raw = v.Frame.Status == SimStatus.Connected ? channel.Read(v) : null;
-        double? value = raw is { } r ? HudChannels.Convert(r, channel.Unit, v.Units) : null;
-        string unit = HudChannels.UnitText(channel.Unit, v.Units);
+        double? value = raw is { } r ? HudChannels.Convert(r, channel.Unit, HudChannels.UnitsFor(channel.Unit, v)) : null;
+        string unit = HudChannels.UnitText(channel.Unit, HudChannels.UnitsFor(channel.Unit, v));
         int decimals = o.Int("decimals") is >= 0 and var dc ? dc : channel.Decimals;
         string text = value is not { } x ? RaceFormat.Missing
             : channel.Text is { } named ? named(x)
@@ -651,8 +934,14 @@ internal sealed class BlockWidget : HudWidget
         string visual = o.Choice("visual");
         float minV = (float)o.Number("min"), maxV = (float)o.Number("max");
         double frac = value is { } fv && maxV > minV ? (fv - minV) / (maxV - minV) : 0;
+        Sample(v, value, channel.Id);
+        bool marks = o.Bool("marks") && !double.IsNaN(_lo) && maxV > minV;
+        float Frac(double x) => (float)Math.Clamp((x - minV) / (maxV - minV), 0, 1);
+        if (visual == "ring") { DrawRing(p, v, area, channel.Label, text, unit, channel, color, tone, frac, marks ? Frac(_lo) : -1, marks ? Frac(_hi) : -1); return; }
+        if (visual == "battery") { DrawBattery(p, v, area, channel.Label, text, unit, channel, color, tone, frac, marks ? Frac(_lo) : -1, marks ? Frac(_hi) : -1); return; }
+        bool spark = visual == "number" && o.Bool("spark");
         float headH = p.LineHeight(p.Label) + 2 * d, bodyH = Math.Max(0, area.Height - headH);
-        float lowerH = visual == "bar" ? 12 * d : visual == "graph" ? Math.Max(14 * d, bodyH * 0.42f) : -1;
+        float lowerH = visual == "bar" ? 12 * d : visual == "graph" ? Math.Max(14 * d, bodyH * 0.42f) : spark ? Math.Max(10 * d, bodyH * 0.3f) : -1;
         Span<RectangleF> parts = stackalloc RectangleF[3];
         Span<float> heights = stackalloc float[3];
         heights[0] = headH;
@@ -675,9 +964,115 @@ internal sealed class BlockWidget : HudWidget
         if (visual == "bar")
         {
             float bh = Math.Min(8 * d, lower.Height);
-            p.Bar(new RectangleF(lower.X, lower.Y + (lower.Height - bh) / 2, lower.Width, bh), frac, tone);
+            var barBox = new RectangleF(lower.X, lower.Y + (lower.Height - bh) / 2, lower.Width, bh);
+            p.Bar(barBox, frac, tone);
+            if (marks)
+            {
+                Tick(p, barBox.X + barBox.Width * Frac(_lo), barBox.Y - 2 * d, barBox.Bottom + 2 * d);
+                Tick(p, barBox.X + barBox.Width * Frac(_hi), barBox.Y - 2 * d, barBox.Bottom + 2 * d);
+            }
         }
-        if (visual == "graph") Graph(p, v, value, minV, maxV, lower, critical ? p.P.DangerText : warning ? p.P.WarnText : p.P.AccentText);
+        if (visual == "graph") Graph(p, minV, maxV, lower, critical ? p.P.DangerText : warning ? p.P.WarnText : p.P.AccentText, marks);
+        if (spark) Spark(p, lower.Inflated(-lower.Width * 0.12f, 0), critical ? p.P.DangerText : warning ? p.P.WarnText : p.P.AccentText);
+    }
+
+    private static void Tick(HudPainter p, float x, float top, float bottom) => p.Fill(new RectangleF(x - 0.75f * p.Density, top, 1.5f * p.Density, bottom - top), HudPalette.Alpha(p.P.Heading, 120));
+
+    private void Spark(HudPainter p, RectangleF box, Color line)
+    {
+        if (_count < 2 || box.Width < 8 || box.Height < 4) return;
+        float lo = float.MaxValue, hi = float.MinValue;
+        for (int i = 0; i < _count; i++)
+        {
+            float val = _history[(_head - _count + i + _history.Length) % _history.Length];
+            lo = Math.Min(lo, val);
+            hi = Math.Max(hi, val);
+        }
+        if (_points.Length != _count) { _points = new PointF[_count]; _area = new PointF[_count + 2]; }
+        float span = hi - lo;
+        for (int i = 0; i < _count; i++)
+        {
+            float val = _history[(_head - _count + i + _history.Length) % _history.Length];
+            float y = span > 1e-6f ? box.Bottom - (val - lo) / span * box.Height : box.Y + box.Height / 2;
+            _points[i] = new PointF(box.Right - box.Width * (_count - 1 - i) / (_history.Length - 1), y);
+        }
+        p.G.DrawLines(p.Pen(HudPalette.Alpha(line, 200), 1.3f * p.Density), _points);
+        var end = _points[_count - 1];
+        p.Dot(end.X, end.Y, 2 * p.Density, line);
+    }
+
+    private static readonly string[] RingParts = { "ring", "value" };
+
+    private void DrawRing(HudPainter p, HudView v, RectangleF area, string label, string text, string unit, HudChannel channel, Color color, Color tone, double frac, float lo, float hi)
+    {
+        float d = p.Density;
+        float size = Math.Min(area.Height, area.Width * 0.48f);
+        Span<RectangleF> cells = stackalloc RectangleF[2];
+        p.Arrange(v, "block.ring", area, true, 8 * d, RingParts, stackalloc float[] { size, 0 }, cells);
+        var dial = new RectangleF(cells[0].X, area.Y + (area.Height - size) / 2, size, size);
+        float stroke = Math.Max(4 * d, size * 0.13f);
+        var ring = dial.Inflated(-stroke / 2 - d, -stroke / 2 - d);
+        p.G.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.Text, 24), stroke), ring);
+        float sweep = (float)(360 * Math.Clamp(frac, 0, 1));
+        if (sweep > 0.5f)
+        {
+            if (p.P.Dark && !p.ReducedGlow) p.G.DrawArc(p.Pen(HudPalette.Alpha(tone, 45), stroke + 4 * d), ring, -90, sweep);
+            p.G.DrawArc(p.Pen(tone, stroke), ring, -90, sweep);
+        }
+        float cx = ring.X + ring.Width / 2, cy = ring.Y + ring.Height / 2, rOut = ring.Width / 2 + stroke / 2 + d, rIn = ring.Width / 2 - stroke / 2 - d;
+        foreach (float m in stackalloc float[] { lo, hi })
+        {
+            if (m < 0) continue;
+            double a = (m * 360 - 90) * Math.PI / 180;
+            p.Line(cx + (float)Math.Cos(a) * rIn, cy + (float)Math.Sin(a) * rIn, cx + (float)Math.Cos(a) * rOut, cy + (float)Math.Sin(a) * rOut, HudPalette.Alpha(p.P.Heading, 150), 1.5f * d);
+        }
+        if (ring.Width > 34 * d && frac >= 0)
+        {
+            string pct = PooledText.Number("", Math.Clamp(frac, 0, 1) * 100, "0", CultureInfo.InvariantCulture, "%");
+            p.Text(pct, p.Small, p.P.Muted, ring, HAlign.Center, VAlign.Center, false);
+        }
+        var col = cells[1];
+        float lh = p.LineHeight(p.Label);
+        p.Text(p.LabelText(p.Shortened(label, p.Label, col.Width)), p.Label, p.LabelColor, new RectangleF(col.X, col.Y, col.Width, lh), HAlign.Left, VAlign.Center);
+        string shownUnit = unit.Length > 0 && channel.Unit != ChannelUnit.LapTime && channel.Text is null ? unit : "";
+        float unitW = shownUnit.Length > 0 ? p.Measure(shownUnit, p.SmallBold) + 4 : 0;
+        var main = RectangleF.FromLTRB(col.X, col.Y + lh, col.Right, col.Bottom);
+        var font = p.Fitting(text, main.Width - unitW, main.Height + 4, p.Font(26f, true), p.Big, p.Bold, p.SmallBold);
+        p.Number(text, shownUnit, font, color, main, HAlign.Left, VAlign.Center);
+    }
+
+    private static readonly string[] BatteryParts = { "label", "battery" };
+    private const int BatteryCells = 5;
+
+    private void DrawBattery(HudPainter p, HudView v, RectangleF area, string label, string text, string unit, HudChannel channel, Color color, Color tone, double frac, float lo, float hi)
+    {
+        float d = p.Density;
+        float headH = p.LineHeight(p.Label) + 2 * d;
+        Span<RectangleF> parts = stackalloc RectangleF[2];
+        p.Arrange(v, "block.battery", area, false, 2 * d, BatteryParts, stackalloc float[] { headH, 0 }, parts);
+        p.Text(p.LabelText(p.Shortened(label, p.Label, parts[0].Width)), p.Label, p.LabelColor, parts[0], HAlign.Center, VAlign.Center);
+        var room = parts[1];
+        float nub = Math.Max(3 * d, room.Height * 0.12f), edge = Math.Max(1.5f, 1.5f * d);
+        var body = RectangleF.FromLTRB(room.X, room.Y + d, room.Right - nub - d, room.Bottom - d);
+        float radius = p.Look.Corner > 0 ? Math.Min(5 * d, body.Height / 4) : 0;
+        p.Outline(body, HudPalette.Alpha(p.P.Heading, 150), edge, radius);
+        p.Fill(new RectangleF(body.Right + d, body.Y + body.Height * 0.3f, nub, body.Height * 0.4f), HudPalette.Alpha(p.P.Heading, 150), p.Look.Corner > 0 ? 2 * d : 0);
+        var inner = body.Inflated(-edge - 2 * d, -edge - 2 * d);
+        float gap = 2 * d, cw = (inner.Width - gap * (BatteryCells - 1)) / BatteryCells;
+        double f = Math.Clamp(frac, 0, 1) * BatteryCells;
+        for (int i = 0; i < BatteryCells; i++)
+        {
+            var cell = new RectangleF(inner.X + i * (cw + gap), inner.Y, cw, inner.Height);
+            p.Fill(cell, HudPalette.Alpha(p.P.Text, 14));
+            double part = Math.Clamp(f - i, 0, 1);
+            if (part > 0.01) p.Fill(new RectangleF(cell.X, cell.Y, cw * (float)part, cell.Height), HudPalette.Alpha(tone, 150));
+        }
+        foreach (float m in stackalloc float[] { lo, hi })
+            if (m >= 0) Tick(p, inner.X + inner.Width * m, body.Y - 1 * d, body.Bottom + 1 * d);
+        string shownUnit = unit.Length > 0 && channel.Unit != ChannelUnit.LapTime && channel.Text is null ? unit : "";
+        float unitW = shownUnit.Length > 0 ? p.Measure(shownUnit, p.SmallBold) + 4 : 0;
+        var font = p.Fitting(text, inner.Width - unitW - 6 * d, inner.Height + 4, p.Font(26f, true), p.Big, p.Bold, p.SmallBold);
+        p.Number(text, shownUnit, font, color, inner, HAlign.Center, VAlign.Center);
     }
 
     private static void DrawPlate(HudPainter p, HudView v, HudChannel channel)
@@ -686,8 +1081,8 @@ internal sealed class BlockWidget : HudWidget
         var b = p.Bounds;
         float d = p.Density;
         double? raw = v.Frame.Status == SimStatus.Connected ? channel.Read(v) : null;
-        double? value = raw is { } r ? HudChannels.Convert(r, channel.Unit, v.Units) : null;
-        string unit = HudChannels.UnitText(channel.Unit, v.Units);
+        double? value = raw is { } r ? HudChannels.Convert(r, channel.Unit, HudChannels.UnitsFor(channel.Unit, v)) : null;
+        string unit = HudChannels.UnitText(channel.Unit, HudChannels.UnitsFor(channel.Unit, v));
         int decimals = o.Int("decimals") is >= 0 and var dc ? dc : channel.Decimals;
         string text = value is not { } x ? RaceFormat.Missing
             : channel.Text is { } named ? named(x)
@@ -729,18 +1124,17 @@ internal sealed class BlockWidget : HudWidget
         if (bar) p.Bar(new RectangleF(plate.X + padX, y + valueH + barGap, plate.Width - 2 * padX, barH), frac, tone, p.PanelAlpha < 128 ? HudPalette.Alpha(p.P.Heading, 80) : null);
     }
 
-    private void Graph(HudPainter p, HudView v, double? value, float minV, float maxV, RectangleF lower, Color line)
+    private void Graph(HudPainter p, float minV, float maxV, RectangleF lower, Color line, bool marks)
     {
         float d = p.Density;
-        if (v.Now - _lastSample >= 0.25 && value is { } gv)
-        {
-            _lastSample = v.Now;
-            _history[_head] = (float)gv;
-            _head = (_head + 1) % _history.Length;
-            _count = Math.Min(_history.Length, _count + 1);
-        }
         var box = lower.Inflated(0, -2 * d);
         float Y(float val) => box.Bottom - (maxV > minV ? Math.Clamp((val - minV) / (maxV - minV), 0, 1) : 0.5f) * box.Height;
+        if (marks)
+        {
+            float ly = MathF.Round(Y((float)_lo)) + 0.5f, hy = MathF.Round(Y((float)_hi)) + 0.5f;
+            p.Line(box.X, ly, box.Right, ly, HudPalette.Alpha(p.P.Heading, 70), 1);
+            p.Line(box.X, hy, box.Right, hy, HudPalette.Alpha(p.P.Heading, 70), 1);
+        }
         if (minV < 0 && maxV > 0)
         {
             float zy = MathF.Round(Y(0)) + 0.5f, dash = 3 * d;

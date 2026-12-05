@@ -7,7 +7,7 @@ namespace Core.SimRacing.Hud.Widgets;
 
 internal sealed partial class RadarWidget
 {
-    public const string Lanes = "lanes", TrackStyle = "track", HaloStyle = "halo";
+    public const string Lanes = "lanes", TrackStyle = "track", HaloStyle = "halo", SidesStyle = "sides", ArcStyle = "arc";
     private const int HaloSectors = 16;
 
     private readonly RadarAround _around = new();
@@ -19,7 +19,7 @@ internal sealed partial class RadarWidget
     private TrackMap? _lineFor;
     private RectangleF _clipFor;
 
-    public static bool Round(HudOptions o) => o.Choice("style") != Lanes;
+    public static bool Round(HudOptions o) => o.Choice("style") is TrackStyle or HaloStyle;
 
     private void DrawAround(HudPainter p, HudView v, string style)
     {
@@ -27,8 +27,14 @@ internal sealed partial class RadarWidget
         float d = p.Density;
         double range = v.Options.Number("range");
         var map = style == TrackStyle ? _maps.Get(p, f) : null;
-        _around.Build(f, map, range * RadarAroundDraw.ArrowReach, v.Options.Bool("sideLanes"), v.Options.Bool("offTrack"), v.Race.Radar.CarLength, v.Now, p.IsPreview || p.ReducedMotion);
+        _around.Build(f, map, range * RadarAroundDraw.ArrowReach, v.Options.Bool("sideLanes"), v.Options.Bool("offTrack"), v.Race.Radar.CarLength, v.Now, p.ReducedMotion);
         bool onMap = style == TrackStyle && _around.HasMap;
+        if (!onMap && p.IsPreview && !p.ReducedMotion)
+        {
+            double at = SampleOffset(p, v.Now), carLength = v.Race.Radar.CarLength ?? RadarAround.DefaultCarLength;
+            bool alongside = Math.Abs(at) < carLength;
+            _around.AddSample(new RadarBlip { CarIdx = SampleCar, Offset = at, Side = alongside ? -1 : 0, Lateral = -RadarAround.LaneMetres }, alongside ? Telemetry.CarSides.Left : _around.Sides);
+        }
 
         var parts = WordParts(p, v, "radar.round", p.Bounds);
         var b = parts.Radar;
@@ -45,10 +51,14 @@ internal sealed partial class RadarWidget
 
         if (onMap) TrackRibbon(p, map!, view);
         else HaloLanes(p, cx, cy, radius, ppm);
-        if (v.Options.Bool("rings")) RadarAroundDraw.Rings(p, cx, cy, ppm, range, v.Units, p.Bounds, radius - 16 * d);
+        if (v.Options.Bool("rings")) RadarAroundDraw.Rings(p, cx, cy, ppm, range, v.Units, p.Bounds, radius - 16 * d, v.Options.Int("ringCount"), RadarRingLook.Alpha(v.Options));
 
-        bool byClass = v.Options.Choice("carColors") == "class", glow = v.Options.Bool("glow"), arrows = v.Options.Bool("arrows");
+        bool byClass = v.Options.Choice("carColors") == "class", steps = RadarSteps.On(v.Options), glow = v.Options.Bool("glow"), arrows = v.Options.Bool("arrows");
         var edge = RadarAroundDraw.Edge(p);
+        int body = Body(v);
+        bool closing = v.Options.Bool("closingArrows");
+        double closingAt = RadarClosing.MetresPerSecond(v.Options), now = v.Now;
+        bool sampled = false;
         Array.Clear(_heat);
         foreach (var blip in _around.Blips)
         {
@@ -63,11 +73,18 @@ internal sealed partial class RadarWidget
             float dx = at.X - cx, dy = at.Y - cy;
             double dist = Math.Sqrt(dx * dx + dy * dy) / ppm;
             float angle = MathF.Atan2(dy, dx);
-            var color = RadarAroundDraw.CarColor(p, f, blip.CarIdx, blip.Side, dist, range, byClass);
+            var color = steps ? RadarSteps.For(p, v.Options, blip.Side != 0 ? 0 : Math.Max(0, dist - length)) : RadarAroundDraw.CarColor(p, f, blip.CarIdx, blip.Side, dist, range, byClass);
+            bool fast = closing && blip.Offset < 0 && blip.Side == 0 && (p.IsPreview ? !sampled : RadarClosing.Fast(Rate(blip.CarIdx, blip.Offset, now), closingAt));
+            sampled |= fast;
             if (dist <= range * 1.3)
             {
-                RadarAroundDraw.Shape(p, at.X, at.Y, degrees, carLen, carWid, color, edge);
+                RadarAroundDraw.Shape(p, at.X, at.Y, degrees, carLen, carWid, color, edge, null, body);
                 if (blip.OffTrack) RadarAroundDraw.OffRing(p, at.X, at.Y, Math.Max(carLen * 0.6f, 8 * d));
+                if (fast)
+                {
+                    float rad = degrees * MathF.PI / 180, size = Math.Clamp(carWid * 0.6f, 4 * d, 8 * d), ahead = carLen / 2 + size;
+                    RadarClosing.Draw(p, at.X + MathF.Sin(rad) * ahead, at.Y - MathF.Cos(rad) * ahead, degrees, size, _chevron);
+                }
             }
             if (dist <= range)
             {
@@ -80,15 +97,15 @@ internal sealed partial class RadarWidget
                 else if (glow) RadarAroundDraw.Glow(p, cx, cy, radius - 4 * d, angle, closeness, color);
             }
             else if (arrows && dist <= range * RadarAroundDraw.ArrowReach)
-                RadarAroundDraw.Arrow(p, cx, cy, radius - 9 * d, angle, 1 - (dist - range) / (range * (RadarAroundDraw.ArrowReach - 1)), _chevron);
+                RadarAroundDraw.Arrow(p, cx, cy, radius - 9 * d, angle, 1 - (dist - range) / (range * (RadarAroundDraw.ArrowReach - 1)), _chevron, fast ? p.P.Warn : null);
         }
-        if (!onMap && glow) HaloRing(p, f, cx, cy, radius, range, byClass);
+        if (!onMap && glow) HaloRing(p, v, cx, cy, radius, range, steps ? length : -1);
         if (p.P.Dark) RadarAroundDraw.Shape(p, cx, cy, 0, carLen + 4 * d, carWid + 4 * d, HudPalette.Alpha(p.P.Player, 60), HudPalette.Alpha(p.P.Player, 0));
-        RadarAroundDraw.Shape(p, cx, cy, 0, carLen, carWid, p.P.Heading, edge, p.P.Player);
+        RadarAroundDraw.Shape(p, cx, cy, 0, carLen, carWid, p.P.Heading, edge, p.P.Player, body);
         g.Restore(state);
         g.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.LineStrong, 160), 1), cx - radius, cy - radius, radius * 2, radius * 2);
         if (v.Options.Bool("sideMarks")) SideArcs(p, _around.Sides, cx, cy, radius - 5 * d);
-        Word(p, parts.Word, _around.Sides, false);
+        Word(p, parts.Word, _around.Sides, false, v.Options.Bool("overlap") ? Overlap(v, v.Race.Radar.Gather(f, range), v.Race.Radar.CarLength) : null);
     }
 
     private static void SideArcs(HudPainter p, Telemetry.CarSides sides, float cx, float cy, float r)
@@ -160,14 +177,15 @@ internal sealed partial class RadarWidget
         if (sides is Telemetry.CarSides.Right or Telemetry.CarSides.LeftRight or Telemetry.CarSides.TwoRight) p.Fill(new RectangleF(cx + lane * 0.5f, cy - radius, lane, radius * 2), wash);
     }
 
-    private void HaloRing(HudPainter p, Telemetry.TelemetryFrame f, float cx, float cy, float radius, double range, bool byClass)
+    private void HaloRing(HudPainter p, HudView v, float cx, float cy, float radius, double range, double stepsLength)
     {
         float d = p.Density, r = radius - 5 * d, gap = 2f;
         float sweep = 360f / HaloSectors;
         for (int i = 0; i < HaloSectors; i++)
         {
             double t = Math.Round(_heat[i] * 8) / 8;
-            var color = t > 0 ? HudPalette.Alpha(RadarAroundDraw.CarColor(p, f, -1, 0, (1 - t) * range, range, false), (int)(255 * (0.35 + 0.6 * t))) : HudPalette.Alpha(p.P.LineStrong, 60);
+            var hue = stepsLength >= 0 ? RadarSteps.For(p, v.Options, Math.Max(0, (1 - t) * range - stepsLength)) : RadarAroundDraw.CarColor(p, v.Frame, -1, 0, (1 - t) * range, range, false);
+            var color = t > 0 ? HudPalette.Alpha(hue, (int)(255 * (0.35 + 0.6 * t))) : HudPalette.Alpha(p.P.LineStrong, 60);
             p.G.DrawArc(p.Pen(color, 6 * d), cx - r, cy - r, r * 2, r * 2, (i - 0.5f) * sweep + gap / 2, sweep - gap);
         }
     }

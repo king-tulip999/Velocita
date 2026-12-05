@@ -57,6 +57,12 @@ internal sealed class RaceState
 
     public WeatherTrend Weather { get; } = new();
 
+    public SlowCarAhead SlowCars { get; } = new();
+
+    private double _tireSignature = double.NaN;
+    private TireRanges _tireRanges;
+    private string? _tireProblem;
+
     public TrackMaps.TurnNames Turns { get; private set; } = TrackMaps.TurnNames.None;
 
     public Func<SessionInfo, bool, Task<TrackMaps.TrackMap?>>? MapLoader { get; init; }
@@ -502,6 +508,8 @@ internal sealed class RaceState
         Duels.Clear();
         TrackLimits.Clear();
         Weather.Clear();
+        SlowCars.Clear();
+        _tireSignature = double.NaN;
         _pitExit.Reset();
         _spotter.Reset();
         _startPositions.Clear();
@@ -774,6 +782,8 @@ internal sealed class RaceState
         Alerts.Set("flag.penalty", penalty != FlagKind.None, now, RaceControl.Label(penalty), RaceControl.Meaning(penalty));
         if (f.Incidents is { } inc && f.Session.NextIncidentLimit(inc) is { } lim)
             Alerts.Set("incidents.limit", inc >= lim - Alerts.Threshold("incidents.limit"), now, detail: $"{inc}x of {lim}x");
+        CheckSlowCar(f, s, now);
+        CheckTires(f, s, now);
         var bad = f.Warnings & (EngineWarnings.WaterTemp | EngineWarnings.OilTemp | EngineWarnings.OilPressure | EngineWarnings.FuelPressure);
         Alerts.Set("engine.warning", bad != EngineWarnings.None && f.Driving, now, detail: RaceFormat.Warnings(bad));
         if (s.Fuel.MaxStintMinutes > 0 && StintStart is { } st && f.SessionTime is { } t)
@@ -850,6 +860,36 @@ internal sealed class RaceState
     {
         s.Alerts.TryGetValue(def.Id, out var a);
         return new AlertChoice(a?.Enabled ?? def.OnByDefault, a?.Cooldown ?? def.DefaultCooldown,
-            a?.Threshold ?? def.Threshold, a?.Duration ?? 6);
+            a?.Threshold ?? def.Threshold, a?.Duration ?? 6, a?.Text);
+    }
+
+    private void CheckSlowCar(TelemetryFrame f, RaceHudSettings s, double now)
+    {
+        bool on = Alerts.ChoiceFor("car.slow").Enabled;
+        if (on && !f.IsReplayPlaying) SlowCars.Update(f, Alerts.Threshold("car.slow"));
+        int car = on && f.Driving && (f.Flags & (RaceFlags.Caution | RaceFlags.CautionWaving)) == 0 ? SlowCars.Car : -1;
+        if (car < 0)
+        {
+            Alerts.Set("car.slow", false, now);
+            return;
+        }
+        string who = f.Session.ByCar.TryGetValue(car, out var d) && d.CarNumber.Length > 0 ? "#" + d.CarNumber : "A car";
+        string what = SlowCars.Kph < SlowCarAhead.StoppedKph ? "stopped" : "slow";
+        Alerts.Set("car.slow", true, now, title: SlowCars.Kph < SlowCarAhead.StoppedKph ? "Stopped car ahead" : null,
+            detail: $"{who} {what} · {RaceFormat.Distance(Math.Round(SlowCars.Metres / 10) * 10, s.Units)} ahead");
+    }
+
+    private void CheckTires(TelemetryFrame f, RaceHudSettings s, double now)
+    {
+        s.Alerts.TryGetValue("tires.range", out var setting);
+        var ranges = TireRangeCheck.Of(setting);
+        double sig = TireRangeCheck.Signature(f);
+        if (sig != _tireSignature || ranges != _tireRanges)
+        {
+            _tireSignature = sig;
+            _tireRanges = ranges;
+            _tireProblem = TireRangeCheck.Problem(f, ranges, s.Units);
+        }
+        Alerts.Set("tires.range", _tireProblem is not null, now, detail: _tireProblem);
     }
 }

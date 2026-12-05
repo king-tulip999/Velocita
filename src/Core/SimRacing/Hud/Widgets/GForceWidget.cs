@@ -8,7 +8,8 @@ namespace Core.SimRacing.Hud.Widgets;
 
 internal sealed class GForceWidget : HudWidget
 {
-    public const string Circle = "circle", Bars = "bars", Compare = "compare";
+    public const string Circle = "circle", Bars = "bars", Compare = "compare", Level = "level";
+    public const string TrailLine = "line", TrailDots = "dots", TrailOff = "off";
     public const double W = 340, H = 168;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private static readonly string[] CircleParts = { "circle", "tiles" };
@@ -22,14 +23,19 @@ internal sealed class GForceWidget : HudWidget
         HudOption.Choice("style", "Style", Compare,
             new HudChoice(Circle, "Friction circle", "A dot with a fading trail, rings and your best lap"),
             new HudChoice(Bars, "Bars and trace", "Bars from a center line and a 10 s trace"),
-            new HudChoice(Compare, "Compare", "A small circle with this lap's peaks against your best lap")),
+            new HudChoice(Compare, "Compare", "A small circle with this lap's peaks against your best lap"),
+            new HudChoice(Level, "Bubble level", "A bubble that drifts like a spirit level toward the way the car is pushed, with the numbers beside it")),
         TitleRow,
         HudOption.Bool("best", "Best lap outline", true, "The dashed shape of your best lap's peaks on the circle"),
         HudOption.Bool("tiles", "Numbers beside the circle", true),
         HudOption.Bool("peak", "Peak marks", true, "The white mark on each bar at this lap's peak"),
         HudOption.Bool("footer", "Peak this lap", true, "The line under the trace"),
         HudOption.Bool("verdict", "Where you're softer", true, "The line under the table"),
+        HudOption.Choice("trail", "Trail", TrailLine, new HudChoice(TrailLine, "Line"), new HudChoice(TrailDots, "Fading dots"), new HudChoice(TrailOff, "Off")),
+        HudOption.Bool("maxRings", "Session highs", false, "Marks at your highest cornering left and right, braking and accelerating this session"),
     };
+
+    public static bool Circled(string style) => style is Circle or Compare or Level;
 
     private readonly double[] _lat = new double[GForceLog.TraceCapacity], _lon = new double[GForceLog.TraceCapacity], _age = new double[GForceLog.TraceCapacity];
     private readonly PointF[] _points = new PointF[GForceLog.TraceCapacity];
@@ -54,6 +60,7 @@ internal sealed class GForceWidget : HudWidget
         {
             case Circle: DrawCircle(p, v); break;
             case Bars: DrawBars(p, v); break;
+            case Level: DrawLevel(p, v); break;
             default: DrawCompare(p, v); break;
         }
     }
@@ -137,7 +144,12 @@ internal sealed class GForceWidget : HudWidget
         var box = tiles ? new RectangleF(parts[0].X, parts[0].Y + (area.Height - s) / 2, s, s) : new RectangleF(area.X + (area.Width - s) / 2, area.Y, s, s);
         Friction(p, v, box, true, true, best);
         if (!tiles) return;
-        var col = new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, area.Height);
+        CircleNumbers(p, v, new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, area.Height), gap);
+    }
+
+    private static void CircleNumbers(HudPainter p, HudView v, RectangleF col, float gap)
+    {
+        float d = p.Density;
         float baseH = CarPanelKit.StatHeight(p, p.Font(17f, true));
         float th = Math.Min(baseH * 1.2f, (col.Height - gap * 2) / 3.15f), first = th * 1.15f;
         var big = th >= baseH ? p.Font(24f, true) : p.Font(18f, true);
@@ -174,6 +186,7 @@ internal sealed class GForceWidget : HudWidget
         p.Line(cx, cy - outer + 4 * d, cx, cy + outer - 4 * d, HudPalette.Alpha(p.P.Text, 30));
         var log = v.Race.GForce;
         if (best && log.HasBest) Envelope(p, cx, cy, r, scale, log.Best, Dashed(HudPalette.Alpha(p.P.Heading, 190), 1.5f * d));
+        if (v.Options.Bool("maxRings") && log.Session.Any) Highs(p, cx, cy, r, scale, log.Session, false);
         if (labels && r >= 40 * d)
         {
             var tiny = p.Font(10f, true);
@@ -193,14 +206,20 @@ internal sealed class GForceWidget : HudWidget
             if (len > 1) { x /= len; y /= len; }
             return new PointF(cx + (float)(x * r), cy + (float)(y * r));
         }
-        if (trail)
+        string mode = v.Options.Choice("trail");
+        if (trail && mode != TrailOff)
         {
             int n = log.Trail(v.Now, _lat, _lon, _age);
             for (int i = 1; i < n; i++)
             {
-                var a = At(_lat[i - 1], _lon[i - 1]);
                 var b = At(_lat[i], _lon[i]);
                 double fresh = Math.Round((1 - Math.Clamp(_age[i] / GForceLog.TrailSeconds, 0, 1)) * TrailSteps) / TrailSteps;
+                if (mode == TrailDots)
+                {
+                    if (i % 2 == 0) p.Dot(b.X, b.Y, Math.Max(1f, 2.6f * d * (float)(0.35 + 0.65 * fresh)), HudPalette.Alpha(p.P.AccentText, (int)(15 + 200 * fresh)));
+                    continue;
+                }
+                var a = At(_lat[i - 1], _lon[i - 1]);
                 p.Line(a.X, a.Y, b.X, b.Y, HudPalette.Alpha(p.P.AccentText, (int)(20 + 180 * fresh)), MathF.Round(Math.Max(1f, 3.5f * d * (float)(0.3 + 0.7 * fresh)) * 2) / 2);
             }
         }
@@ -215,6 +234,102 @@ internal sealed class GForceWidget : HudWidget
     }
 
     private const int TrailSteps = 6;
+
+    private static void Highs(HudPainter p, float cx, float cy, float r, double scale, GLap high, bool flipLong)
+    {
+        float d = p.Density, half = 5 * d, w = 2 * d;
+        var c = HudPalette.Alpha(p.P.Warn, 220);
+        float Rad(double g) => (float)(r * Math.Clamp(g / scale, 0, 1));
+        float up = flipLong ? -1 : 1;
+        if (high.Left > 0.05) { float x = cx - Rad(high.Left); p.Line(x, cy - half, x, cy + half, c, w); }
+        if (high.Right > 0.05) { float x = cx + Rad(high.Right); p.Line(x, cy - half, x, cy + half, c, w); }
+        if (high.Brake > 0.05) { float y = cy - up * Rad(high.Brake); p.Line(cx - half, y, cx + half, y, c, w); }
+        if (high.Accel > 0.05) { float y = cy + up * Rad(high.Accel); p.Line(cx - half, y, cx + half, y, c, w); }
+        float rx = Math.Max(Rad(high.Left), Rad(high.Right)), ry = Math.Max(Rad(high.Brake), Rad(high.Accel));
+        if (rx > 2 && ry > 2) p.G.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.Warn, 60), d), cx - rx, cy - ry, rx * 2, ry * 2);
+    }
+
+    private static readonly string[] LevelParts = { "level", "tiles" };
+    private float _bubbleX, _bubbleY;
+    private double _bubbleAt = double.NaN;
+
+    internal static float Ease(float from, float to, double seconds, double settle) =>
+        seconds <= 0 || double.IsNaN(seconds) ? from : from + (to - from) * (float)(1 - Math.Exp(-seconds / settle));
+
+    private void DrawLevel(HudPainter p, HudView v)
+    {
+        float d = p.Density, gap = 10 * d, tileW = 120 * d;
+        var area = p.Header("G-force");
+        p.NeedBelow(area, 150 * d);
+        float s = Math.Min(area.Height, area.Width);
+        bool tiles = v.Options.Bool("tiles") && area.Width - s - gap >= tileW * 0.8f;
+        if (tiles) s = Math.Min(area.Height, area.Width - gap - tileW);
+        Span<RectangleF> parts = stackalloc RectangleF[2];
+        p.Arrange(v, "gforce.level", area, true, gap, LevelParts, stackalloc float[] { tiles ? s : 0, tiles ? 0 : -1 }, parts);
+        var box = tiles ? new RectangleF(parts[0].X, area.Y + (area.Height - s) / 2, s, s) : new RectangleF(area.X + (area.Width - s) / 2, area.Y, s, s);
+        float cx = box.X + s / 2, cy = box.Y + s / 2, outer = s / 2 - d;
+        if (outer >= 12 * d)
+        {
+            double scale = Scale(v);
+            float rim = Math.Max(2, outer * 0.06f), r = outer - rim;
+            p.Dot(cx, cy, outer, HudPalette.Mix(p.P.Surface, p.P.Heading, 0.18));
+            p.Dot(cx, cy, r, p.Solid(HudPalette.Mix(p.Sunken(0.4), p.P.Good, 0.16), 240));
+            var ringPen = p.Pen(HudPalette.Alpha(p.P.Text, 34), d);
+            for (int ring = 1; ring <= scale; ring++)
+            {
+                float rr = (float)(r * ring / scale);
+                p.G.DrawEllipse(ringPen, cx - rr, cy - rr, rr * 2, rr * 2);
+            }
+            float target = Math.Max(6 * d, r * 0.16f);
+            p.G.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.Heading, 150), 1.5f * d), cx - target, cy - target, target * 2, target * 2);
+            p.Line(cx - r + 3 * d, cy, cx - target - 3 * d, cy, HudPalette.Alpha(p.P.Text, 50));
+            p.Line(cx + target + 3 * d, cy, cx + r - 3 * d, cy, HudPalette.Alpha(p.P.Text, 50));
+            p.Line(cx, cy - r + 3 * d, cx, cy - target - 3 * d, HudPalette.Alpha(p.P.Text, 50));
+            p.Line(cx, cy + target + 3 * d, cx, cy + r - 3 * d, HudPalette.Alpha(p.P.Text, 50));
+            var log = v.Race.GForce;
+            if (v.Options.Bool("maxRings") && log.Session.Any) Highs(p, cx, cy, r, scale, log.Session, true);
+            PointF At(double lat, double lon)
+            {
+                double x = -lat / scale, y = -lon / scale, len = Math.Sqrt(x * x + y * y);
+                if (len > 1) { x /= len; y /= len; }
+                return new PointF(cx + (float)(x * (r - target)), cy + (float)(y * (r - target)));
+            }
+            string mode = v.Options.Choice("trail");
+            if (mode != TrailOff)
+            {
+                int n = log.Trail(v.Now, _lat, _lon, _age);
+                for (int i = 1; i < n; i += mode == TrailDots ? 2 : 1)
+                {
+                    double fresh = Math.Round((1 - Math.Clamp(_age[i] / GForceLog.TrailSeconds, 0, 1)) * TrailSteps) / TrailSteps;
+                    var b = At(_lat[i], _lon[i]);
+                    if (mode == TrailDots) p.Dot(b.X, b.Y, Math.Max(1f, 2.4f * d * (float)(0.35 + 0.65 * fresh)), HudPalette.Alpha(p.P.Heading, (int)(15 + 150 * fresh)));
+                    else
+                    {
+                        var a = At(_lat[i - 1], _lon[i - 1]);
+                        p.Line(a.X, a.Y, b.X, b.Y, HudPalette.Alpha(p.P.Heading, (int)(15 + 120 * fresh)), Math.Max(1f, 2.5f * d * (float)(0.3 + 0.7 * fresh)));
+                    }
+                }
+            }
+            if (LatG(v) is { } la && LongG(v) is { } lo)
+            {
+                var at = At(la, lo);
+                double since = double.IsNaN(_bubbleAt) ? 1 : Math.Clamp(v.Now - _bubbleAt, 0, 1);
+                if (p.ReducedMotion || double.IsNaN(_bubbleAt) || v.Now < _bubbleAt) { _bubbleX = at.X - cx; _bubbleY = at.Y - cy; }
+                else
+                {
+                    _bubbleX = Ease(_bubbleX, at.X - cx, since, 0.08);
+                    _bubbleY = Ease(_bubbleY, at.Y - cy, since, 0.08);
+                }
+                _bubbleAt = v.Now;
+                float bx = cx + _bubbleX, by = cy + _bubbleY, br = Math.Max(5 * d, target * 0.85f);
+                if (!p.ReducedGlow) p.Dot(bx, by, br + 3 * d, HudPalette.Alpha(p.P.Heading, 40));
+                p.Dot(bx, by, br, HudPalette.Alpha(HudPalette.Mix(p.P.Text, p.P.Heading, 0.25), 205));
+                p.Dot(bx - br * 0.3f, by - br * 0.32f, br * 0.32f, p.P.Text);
+                p.G.DrawEllipse(p.Pen(HudPalette.Alpha(p.P.Heading, 120), d), bx - br, by - br, br * 2, br * 2);
+            }
+        }
+        if (tiles) CircleNumbers(p, v, new RectangleF(parts[1].X, parts[1].Y, parts[1].Width, area.Height), gap);
+    }
 
     private static void Envelope(HudPainter p, float cx, float cy, float r, double scale, GLap peaks, Pen pen)
     {

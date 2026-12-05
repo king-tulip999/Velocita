@@ -22,6 +22,14 @@ internal readonly record struct MapView(PointF Screen, PointF Centre, float Scal
         return Math.Max(0.0001f, Math.Min(room.Width / extent.Width, room.Height / extent.Height));
     }
 
+    public static float FitScale(RectangleF extent, SizeF room, float angle)
+    {
+        if (extent.Width <= 0 || extent.Height <= 0) return 0.0001f;
+        float cos = MathF.Abs(MathF.Cos(angle)), sin = MathF.Abs(MathF.Sin(angle));
+        float w = cos * extent.Width + sin * extent.Height, h = sin * extent.Width + cos * extent.Height;
+        return Math.Max(0.0001f, Math.Min(room.Width / w, room.Height / h));
+    }
+
     public static float UpAngle(PointF heading) => Wrap(-MathF.PI / 2 - MathF.Atan2(heading.Y, heading.X));
 
     public static float Ease(float from, float to, double seconds, double settle)
