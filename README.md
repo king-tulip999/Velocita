@@ -52,7 +52,7 @@ Already using SimHub? **[Velocita-SimHub.zip](https://github.com/king-tulip999/V
 
 ## Session Stats
 
-Your iRacing history, kept on your PC: result cards, ratings, personal bests, and lap-by-lap telemetry comparison.
+Your iRacing history, kept on your PC: ratings, personal bests, and lap-by-lap telemetry comparison.
 
 | Feature | What it does |
 | --- | --- |
