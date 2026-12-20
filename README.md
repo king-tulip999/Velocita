@@ -169,6 +169,7 @@ Velocita checks for updates in Settings → Updates. **Install and restart** dow
 | [Lucide](https://lucide.dev) | Icons (some adapted) | ISC |
 | [Saira](https://github.com/Omnibus-Type/Saira) by Omnibus-Type | The app font, wordmark and the iRacing Overlay's numbers | SIL Open Font License 1.1 |
 | [SIMRacingApps](https://github.com/SIMRacingApps/SIMRacingAppsServer) by Jeffrey Gilliam | Track centerline and pit lane routes for Session Stats' track maps | Apache 2.0 |
+| [Lovely Car Data](https://github.com/Lovely-Sim-Racing/lovely-car-data) by Lovely Sim Racing, ATSR and Gomez Sim Industries | Each car's RPM lights in the iRacing Overlay (the iRacing cars, repacked into one file) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
 | Track map drawings by [iRacing](https://www.iracing.com), collected in [racing-track-maps-vector](https://github.com/meowmachine/racing-track-maps-vector) by meowmachine | Track maps for Session Stats and the iRacing Overlay | © iRacing.com Motorsport Simulations, LLC |
 
 Full license texts ship with the components (for example `NOTICES.md` inside the track map library and `Saira-OFL.txt` beside the fonts). Thanks to the [GRR League](https://www.grassrootsracing.org) for letting Velocita use its site data and logo.
