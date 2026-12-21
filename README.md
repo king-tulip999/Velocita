@@ -70,14 +70,6 @@ Your iRacing history, kept on your PC: ratings, personal bests, and lap-by-lap t
 | **iRacing keybinds** | Every in-sim keybind per profile, with what's set, missing or changed |
 | **Trading Paints and Garage 61** | Start them with Velocita or when iRacing starts, and see your own paint on car pictures across the app |
 
-## GRR League
-
-Your league's next race, standings and results, if you race with GRR. Off unless you turn it on.
-
-| Feature | What it does |
-| --- | --- |
-| **Every series** | A countdown to the next race, the schedule, your championship position and season form, the title fight and the latest results |
-
 ## Light on your PC
 
 Measured with all six apps running side by side in the same live iRacing session for 10 minutes, each showing comparable standings or relative widgets. Every process an app starts is counted. Lower is better.
@@ -131,7 +123,7 @@ In VR, widgets are SteamVR overlays when SteamVR is running. With any other Open
 <summary><b>What does it send online?</b></summary>
 <br>
 
-An update check against GitHub releases (if you leave it on) and the GRR feed if you show that page. No accounts, no telemetry. Your stats stay on your PC.
+An update check against GitHub releases (if you leave it on). No accounts, no telemetry. Your stats stay on your PC.
 </details>
 
 <details>
@@ -172,7 +164,7 @@ Velocita checks for updates in Settings → Updates. **Install and restart** dow
 | [Lovely Car Data](https://github.com/Lovely-Sim-Racing/lovely-car-data) by Lovely Sim Racing, ATSR and Gomez Sim Industries | Each car's RPM lights in the iRacing Overlay (the iRacing cars, repacked into one file) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
 | Track map drawings by [iRacing](https://www.iracing.com), collected in [racing-track-maps-vector](https://github.com/meowmachine/racing-track-maps-vector) by meowmachine | Track maps for Session Stats and the iRacing Overlay | © iRacing.com Motorsport Simulations, LLC |
 
-Full license texts ship with the components (for example `NOTICES.md` inside the track map library and `Saira-OFL.txt` beside the fonts). Thanks to the [GRR League](https://www.grassrootsracing.org) for letting Velocita use its site data and logo.
+Full license texts ship with the components (for example `NOTICES.md` inside the track map library and `Saira-OFL.txt` beside the fonts).
 </details>
 
 <br>
