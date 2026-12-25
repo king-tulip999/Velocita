@@ -32,13 +32,12 @@ See every widget and Session Stats on the **[website](https://distrotv.pages.dev
 
 ## iRacing Overlay
 
-32 widgets: relative, standings, head to head, fuel and strategy, delta, radar, track map, inputs, tires, weather, pit box and rejoin helpers, a G-force meter, a stream cover and more. Drag them around in the car with `Ctrl+Alt+E`, save layouts per car or track, add any widget to OBS as a browser source, or show them in your VR headset.
+33 widgets: relative, standings, head to head, fuel and strategy, delta, radar, track map, inputs, tires, weather, a rejoin helper, a G-force meter, a stream cover and more. Drag them around in the car with `Ctrl+Alt+E`, save layouts per car or track, add any widget to OBS as a browser source, or show them in your VR headset.
 
 | Feature | What it does |
 | --- | --- |
 | **Pit exit** | Where a stop right now would put you, learned per track and car |
 | **Strategy** | Fuel saving to skip a stop |
-| **Track notes** | Notes per corner and track limits |
 | **VR** | Any widget in your headset through SteamVR or OpenXR, fixed in the cockpit or following your head, placed per widget or matched to the monitor |
 | **Widget editor** | Click any part of a widget to change it, drag its parts and columns into your own order, and pick when it shows |
 | **Night mode** | Black widgets in one color for night racing, switched on at sunset in iRacing or by keybind |
@@ -137,7 +136,7 @@ Only what you set up. Velocita backs up iRacing files before changing them.
 <summary><b>How do updates work?</b></summary>
 <br>
 
-Velocita checks for updates in Settings → Updates. **Install and restart** downloads, verifies and swaps the exe. Your settings are kept.
+Velocita checks for updates in Settings → Fix a problem or get help. **Install and restart** downloads, verifies and swaps the exe. Your settings are kept.
 </details>
 
 <details>
