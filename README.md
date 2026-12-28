@@ -32,7 +32,7 @@ See every widget and Session Stats on the **[website](https://distrotv.pages.dev
 
 ## iRacing Overlay
 
-33 widgets: relative, standings, head to head, fuel and strategy, delta, radar, track map, inputs, tires, weather, a rejoin helper, a G-force meter, a stream cover and more. Drag them around in the car with `Ctrl+Alt+E`, save layouts per car or track, add any widget to OBS as a browser source, or show them in your VR headset.
+35 widgets: relative, standings, head to head, fuel and strategy, delta, radar, track map, inputs, tires, weather, a rejoin helper, a G-force meter, a stream cover and more. Drag them around in the car with `Ctrl+Alt+E`, save layouts per car or track, add any widget to OBS as a browser source, or show them in your VR headset.
 
 | Feature | What it does |
 | --- | --- |
@@ -71,18 +71,19 @@ Your iRacing history, kept on your PC: ratings, personal bests, and lap-by-lap t
 
 ## Light on your PC
 
-Measured with all six apps running side by side in the same live iRacing session for 10 minutes, each showing comparable standings or relative widgets. Every process an app starts is counted. Lower is better.
+Measured with all six apps running side by side in the same live iRacing session for 20 minutes, each showing just its relative. Every process an app starts is counted. Lower is better.
 
 | App | CPU (average, % of one core) | Memory (average private) |
 | --- | ---: | ---: |
-| **Velocita 4.39** | **0.4%** | **242 MB** |
-| Pacelense 0.11.2 | 2.5% | 372 MB |
-| iOverlay 2.0.0.67 | 10.3% | 386 MB |
-| RaceLab 8.7.2 | 22.2% | 943 MB |
-| RacePulse 0.4.4 | 50.2% | 1,650 MB |
-| Edge Overlays 2.0.3 | 57.5% | 851 MB |
+| Pacelense 0.11.2 | 2.1% | 437 MB |
+| **Velocita 5.0.59** | **3.3%** | **151 MB** |
+| **Velocita 5.0.59 with live tire temps** | **3.8%** | **201 MB** |
+| iOverlay 2.0.1 | 9.2% | 364 MB |
+| RaceLab 8.9.0 | 12.2% | 966 MB |
+| RacePulse 0.6.0 | 24.3% | 1,608 MB |
+| Edge Overlays 2.0.3 | 45.5% | 909 MB |
 
-<sub>November 22, 2026. Ryzen 7 7800X3D, Radeon RX 7900 XTX, Windows 11.</sub>
+<sub>December 28, 2026. Live tire temps are an extra you can turn on. Velocita's own numbers were measured again later that day, after updates that made it lighter: 3 to 5 minutes at a time in another live session, with the other apps closed and only its relative showing. Ryzen 7 7800X3D, Radeon RX 7900 XTX, Windows 11.</sub>
 
 <br>
 
